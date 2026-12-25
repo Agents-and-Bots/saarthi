@@ -19,9 +19,9 @@ flowchart TD
     end
 
     subgraph Core["Sarvam AI Intelligence Layer"]
-        Saaras["Saaras ASR (22 Indic Languages + Hinglish)"]
-        Orchestrator["Sarvam Reasoning & Decision Engine"]
-        Bulbul["Bulbul TTS (Telephony Audio)"]
+        Saaras["Saaras v4 ASR (22 Indic Languages + English)"]
+        Orchestrator["Sarvam-105B Reasoning & Decision Engine"]
+        Bulbul["Bulbul v4 Flash TTS (Telephony Audio)"]
     end
 
     subgraph Memory["State & Preferences Store"]
@@ -39,7 +39,7 @@ flowchart TD
     end
 
     subgraph Execution["Action & Checkout Layer"]
-        Cowork["Sarvam Cowork (App Booking, Metro & Orders)"]
+        Cowork["Indus Cowork (App Booking, Metro & Orders)"]
         WAPay["WhatsApp Payment Interface"]
     end
 
@@ -73,12 +73,12 @@ flowchart TD
 
 ### 1. Interface Layer
 - **WhatsApp Gateway (Role Router):** Identifies the sender's phone number against the household directory and routes messages into either the **Owner / Admin** context or the **Helper / Cook** context. Supports text, regional voice notes, concise recommendation cards, and payment links.
-- **Sarvam Voice Agents (Samvaad):** Handles outbound confirmation calls when a commute booking or grocery cart is ready for approval. Supports natural barge-in (interruptions) and mid-call tool invocation so the Owner can adjust options live.
+- **Sarvam Voice Agents (Samvaad):** Handles outbound confirmation calls when a commute booking or grocery cart is ready for approval. Speaks 11 Indian languages plus English and supports natural barge-in (interruptions) and mid-call tool invocation so the Owner can adjust options live.
 
 ### 2. Sarvam AI Intelligence Layer
-- **Saaras (ASR):** Converts regional-language and code-mixed WhatsApp voice notes from Helpers — as well as real-time 8 kHz telephony audio during Owner calls — into clean, entity-normalized text.
-- **Sarvam Reasoning & Decision Engine:** Orchestrates intent parsing, departure-time planning, multi-modal cost-vs-time ranking, household-size quantity scaling, cross-platform SKU normalization, and concise spoken script generation.
-- **Bulbul (TTS):** Synthesizes low-latency, natural Indian-accented speech for confirmation calls, pronouncing rupee values, local street/station names, and Indian retail brands accurately.
+- **Saaras v4 (ASR):** Converts regional-language and code-mixed WhatsApp voice notes from Helpers — as well as real-time 8 kHz telephony audio during Owner calls — into clean, entity-normalized text. Covers 22 Indian languages plus English.
+- **Sarvam-105B Reasoning & Decision Engine:** Orchestrates intent parsing, departure-time planning, multi-modal cost-vs-time ranking, household-size quantity scaling, cross-platform SKU normalization, and concise spoken script generation.
+- **Bulbul v4 Flash (TTS):** Synthesizes low-latency, natural Indian-accented speech for confirmation calls in 11 languages, pronouncing rupee values, local street/station names, and Indian retail brands accurately.
 
 ### 3. External Context & Pricing Integrations
 - **Google Calendar API:** Provides daily schedule context (in-office vs. WFH days, first meeting, evening end time) to trigger proactive commute planning.
@@ -89,7 +89,7 @@ flowchart TD
   - **Zepto MCP:** Live inventory lookup, pricing, active deals, and cart composition.
 
 ### 4. Action & Execution Layer
-- **Sarvam Cowork:** Executes confirmed, multi-step real-world workflows — booking app-based rides (cab/auto), booking Metro tickets, or completing grocery orders.
+- **Indus Cowork:** Sarvam's agentic workspace. Executes confirmed, multi-step real-world workflows — booking app-based rides (cab/auto), booking Metro tickets, or completing grocery orders.
 - **WhatsApp Payment Interface:** Provides an alternative, zero-friction checkout link directly inside the Owner's WhatsApp thread when the Owner prefers manual payment approval.
 
 ### 5. State & Preferences Store
@@ -106,11 +106,11 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     participant Cal as "Google Calendar"
-    participant Core as "Sarvam Reasoning Engine"
+    participant Core as "Sarvam-105B Reasoning Engine"
     participant Maps as "Google Maps & Ride APIs"
     participant Voice as "Sarvam Voice Agent"
     participant Owner as "Owner / Admin"
-    participant Cowork as "Sarvam Cowork"
+    participant Cowork as "Indus Cowork"
 
     Cal->>Core: "Office day detected (First meeting 10:00 AM)"
     Core->>Maps: "Fetch live ETAs & fares (Cab, Auto, Metro + Last Mile)"
@@ -133,12 +133,12 @@ sequenceDiagram
 sequenceDiagram
     participant Helper as "Helper / Cook"
     participant WA as "WhatsApp Gateway"
-    participant Saaras as "Sarvam Saaras (ASR)"
-    participant Core as "Sarvam Reasoning Engine"
+    participant Saaras as "Saaras v4 (ASR)"
+    participant Core as "Sarvam-105B Reasoning Engine"
     participant MCP as "Zepto & Swiggy Instamart MCPs"
     participant Voice as "Sarvam Voice Agent"
     participant Owner as "Owner / Admin"
-    participant Exec as "Sarvam Cowork / WA Pay"
+    participant Exec as "Indus Cowork / WA Pay"
 
     Helper->>WA: "Regional voice note (Atta, oil, tomatoes out of stock)"
     WA->>Saaras: "Transcribe regional / code-mixed audio"

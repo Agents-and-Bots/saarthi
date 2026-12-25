@@ -58,10 +58,10 @@ At confirmation time, Saarthi doesn't bury you in a wall of WhatsApp text. A **S
 
 ---
 
-### 6. Execution via Sarvam Cowork
+### 6. Execution via Indus Cowork
 Once you confirm on the call:
-- **App-Based Rides:** **Sarvam Cowork** executes the ride booking workflow on the chosen cab or auto provider.
-- **Metro Ticketing:** **Sarvam Cowork** handles Metro ticket booking for the transit leg.
+- **App-Based Rides:** **Indus Cowork** executes the ride booking workflow on the chosen cab or auto provider.
+- **Metro Ticketing:** **Indus Cowork** handles Metro ticket booking for the transit leg.
 - **Post-Booking Summary:** Saarthi drops a single compact confirmation message on WhatsApp with booking details, pickup ETA, and the rupees saved compared to the default surge cab fare.
 
 ---
