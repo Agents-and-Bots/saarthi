@@ -19,12 +19,12 @@ Saarthi separates household communication into two distinct WhatsApp roles:
 
 ## Step-by-Step Refill Pipeline
 
-### 1. Regional Voice Memo Ingestion (Sarvam Saaras)
+### 1. Regional Voice Memo Ingestion (Saaras v4)
 Your cook or helper simply opens WhatsApp and sends a voice note in their natural language — Hindi, Marathi, Tamil, Telugu, Bengali, Kannada, Gujarati, or code-mixed Hinglish:
 
 > *"Didi, aata khatam ho gaya hai, sarson ka tel aur tamatar bhi mangwana hai. Kal subah ke liye doodh aur bread bhi nahi hai."*
 
-**Sarvam Saaras** transcribes the audio accurately (even with kitchen background noise and regional dialects), and Saarthi extracts structured refill intents:
+**Saaras v4** transcribes the audio accurately (even with kitchen background noise and regional dialects), and Saarthi extracts structured refill intents:
 - Staple items (`whole wheat atta`, `mustard oil`)
 - Fresh produce (`tomatoes`)
 - Urgent next-morning items (`milk`, `bread`)
@@ -63,7 +63,7 @@ Once the cart is ready, a **Sarvam Voice Agent** calls the Owner/Admin to confir
 
 ### 5. Order Execution & Payment
 Once confirmed on the call, Saarthi completes the order through your preferred path:
-- **Sarvam Cowork Execution:** Places the finalized cart directly on the selected platform via Cowork workflow execution.
+- **Indus Cowork Execution:** Places the finalized cart directly on the selected platform via Indus Cowork workflow execution.
 - **WhatsApp Payment Interface:** Sends a single, verified payment/checkout link right inside your WhatsApp chat so you authorize the final payment in one tap.
 
 ---
@@ -80,7 +80,7 @@ Once confirmed on the call, Saarthi completes the order through your preferred p
    >
    > **Owner:** *"Stick with Aashirvaad, and make the bread whole wheat."*
    >
-   > **Saarthi:** *"Got it — Aashirvaad atta and whole wheat bread. Final total is ₹948 on Swiggy Instamart. Placing via Cowork or should I send the WhatsApp payment link?"*
+   > **Saarthi:** *"Got it — Aashirvaad atta and whole wheat bread. Final total is ₹948 on Swiggy Instamart. Placing via Indus Cowork or should I send the WhatsApp payment link?"*
    >
    > **Owner:** *"Send the WhatsApp pay link."*
 4. **5:13 PM (WhatsApp):** Compact 5-line cart summary + one-tap payment button + **₹145 saved** logged to the Savings Ledger.
