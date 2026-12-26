@@ -1,6 +1,6 @@
 # System Architecture
 
-Saarthi is designed as an event-driven, Sarvam-native personal assistant that bridges two familiar Indian consumer channels — **WhatsApp** and **telephony voice calls** — with live urban mobility and quick-commerce ecosystems.
+Saarthi is an event-driven, Sarvam-native household inventory and grocery savings assistant that connects a flat's shared **Telegram group chat** and **telephony voice calls** with live Indian quick-commerce MCP servers.
 
 ---
 
@@ -9,50 +9,46 @@ Saarthi is designed as an event-driven, Sarvam-native personal assistant that br
 ```mermaid
 flowchart TD
     subgraph Users["Household Users"]
-        Owner["Owner / Admin"]
-        Helper["Helper / Cook"]
+        Flatmates["Flatmates & Admin (Any Language)"]
+        Cook["Cook / Helper (Any Language)"]
     end
 
     subgraph Interface["Interface Layer"]
-        WAGW["WhatsApp Gateway (Role Router)"]
-        VoiceAgent["Sarvam Voice Agents (Samvaad)"]
+        TGBot["Telegram Group Bot (Multilingual Text & Voice Router)"]
+        VoiceAgent["Sarvam Voice Agents (Samvaad Telephony)"]
     end
 
     subgraph Core["Sarvam AI Intelligence Layer"]
         Saaras["Saaras v4 ASR (22 Indic Languages + English)"]
         Orchestrator["Sarvam-105B Reasoning & Decision Engine"]
-        Bulbul["Bulbul v4 Flash TTS (Telephony Audio)"]
+        Bulbul["Bulbul v4 Flash TTS (11 Languages, 8 kHz Telephony)"]
     end
 
-    subgraph Memory["State & Preferences Store"]
-        Profile["Commute Budget & Office/WFH Cache"]
-        Household["Household Size & Brand Preferences"]
+    subgraph Memory["State & Inventory Store"]
+        Inventory["Household Inventory Ledger (Stock, Dates & Burn Rate)"]
+        Directory["Flatmate Directory & Language Preferences"]
+        Pantry["Recurring Non-Perishable Staples & Brand Rules"]
         Ledger["Savings Ledger & Audit Log"]
     end
 
-    subgraph Integrations["External Context & Pricing"]
-        GCal["Google Calendar API"]
-        GMaps["Google Maps Routes & Transit API"]
-        RideAPIs["Uber & Indian Cab / Auto APIs & MCPs"]
+    subgraph Integrations["Quick-Commerce MCPs"]
         SwiggyMCP["Swiggy Instamart MCP (mcp.swiggy.com/im)"]
         ZeptoMCP["Zepto MCP"]
     end
 
     subgraph Execution["Action & Checkout Layer"]
-        Cowork["Indus Cowork (App Booking, Metro & Orders)"]
-        WAPay["WhatsApp Payment Interface"]
+        Cowork["Indus Cowork (Scheduled Runs & Order Execution)"]
+        TGPay["Telegram Payment Checkout"]
     end
 
-    Owner <--> WAGW
-    Helper --> WAGW
-    Owner <--> VoiceAgent
+    Flatmates <--> TGBot
+    Flatmates <--> VoiceAgent
+    Cook <--> VoiceAgent
 
-    WAGW --> Saaras
+    TGBot --> Saaras
+    TGBot --> Orchestrator
     Saaras --> Orchestrator
     Orchestrator <--> Memory
-    Orchestrator <--> GCal
-    Orchestrator <--> GMaps
-    Orchestrator <--> RideAPIs
     Orchestrator <--> SwiggyMCP
     Orchestrator <--> ZeptoMCP
 
@@ -62,9 +58,11 @@ flowchart TD
 
     Orchestrator --> Cowork
     VoiceAgent --> Cowork
-    Orchestrator --> WAPay
+    Orchestrator --> TGPay
+    Cowork --> Inventory
     Cowork --> Ledger
-    WAPay --> Ledger
+    TGPay --> Inventory
+    TGPay --> Ledger
 ```
 
 ---
@@ -72,92 +70,95 @@ flowchart TD
 ## Architectural Layers
 
 ### 1. Interface Layer
-- **WhatsApp Gateway (Role Router):** Identifies the sender's phone number against the household directory and routes messages into either the **Owner / Admin** context or the **Helper / Cook** context. Supports text, regional voice notes, concise recommendation cards, and payment links.
-- **Sarvam Voice Agents (Samvaad):** Handles outbound confirmation calls when a commute booking or grocery cart is ready for approval. Speaks 11 Indian languages plus English and supports natural barge-in (interruptions) and mid-call tool invocation so the Owner can adjust options live.
+- **Telegram Group Bot (Multilingual Text & Voice Router):** Lives inside the flat's shared Telegram group. Identifies each onboarded flatmate, accepts text or voice notes in any Indian language or English, surfaces compact comparison and inventory cards, and delivers one-tap payment checkout links.
+- **Sarvam Voice Agents (Samvaad):** Handles outbound and interactive telephony calls in 11 Indian languages plus English — both for **proactive kitchen check-in calls with the cook** (with live inventory lookups) and **concise confirmation calls with flatmates** (with full barge-in and live mid-call cart edits).
 
 ### 2. Sarvam AI Intelligence Layer
-- **Saaras v4 (ASR):** Converts regional-language and code-mixed WhatsApp voice notes from Helpers — as well as real-time 8 kHz telephony audio during Owner calls — into clean, entity-normalized text. Covers 22 Indian languages plus English.
-- **Sarvam-105B Reasoning & Decision Engine:** Orchestrates intent parsing, departure-time planning, multi-modal cost-vs-time ranking, household-size quantity scaling, cross-platform SKU normalization, and concise spoken script generation.
-- **Bulbul v4 Flash (TTS):** Synthesizes low-latency, natural Indian-accented speech for confirmation calls in 11 languages, pronouncing rupee values, local street/station names, and Indian retail brands accurately.
+- **Saaras v4 (ASR):** Transcribes multilingual Telegram voice notes from flatmates and live 8 kHz telephony audio from cook and flatmate calls across 22 Indian languages plus English, with automatic language detection and keyterm prompting for household brands and regional ingredient names.
+- **Sarvam-105B Reasoning & Decision Engine:** Orchestrates multilingual intent extraction, live inventory duplicate detection, household-size quantity scaling, parallel MCP SKU and coupon comparison, non-perishable fee-avoidance selection, and concise spoken script generation. Uses `sarvam-105b-conversations` inside live voice calls.
+- **Bulbul v4 Flash (TTS):** Synthesizes low-latency (<250 ms first audio), natural Indian-accented 8 kHz telephony speech in 11 languages, pronouncing rupee values, local ingredient terms, and Indian retail brands accurately.
 
-### 3. External Context & Pricing Integrations
-- **Google Calendar API:** Provides daily schedule context (in-office vs. WFH days, first meeting, evening end time) to trigger proactive commute planning.
-- **Google Maps Routes & Transit API:** Supplies real-time travel durations across driving, two-wheeler/auto, Metro, bus, and multi-modal walking + transit legs.
-- **Ride-Hailing APIs / MCPs:** Fetches live fare estimates across Uber and other Indian cab/auto providers to evaluate cab-only, auto-only, and hybrid transit combinations.
-- **Quick-Commerce MCPs:**
-  - **Swiggy Instamart MCP (`mcp.swiggy.com/im`):** Live SKU search, pack pricing, coupon discovery, and cart simulation.
-  - **Zepto MCP:** Live inventory lookup, pricing, active deals, and cart composition.
+### 3. State & Inventory Store
+- **Household Inventory Ledger:** Records every delivered item, quantity, purchase timestamp, and estimated depletion curve scaled to the number of onboarded flatmates — enabling instant detection of recently bought items.
+- **Flatmate Directory & Language Preferences:** Tracks onboarded flatmates, household admin(s), the cook's phone number, and preferred languages (while still allowing anyone to switch languages dynamically at any point).
+- **Recurring Non-Perishable Staples & Brand Rules:** Stores the flat's trusted non-perishable items (salt, dal, detergent, dishwash liquid, tea, poha, spices) used by the fee-avoidance filler, alongside brand/quality preferences.
+- **Savings Ledger:** Logs cross-platform price/coupon savings, duplicate purchases prevented by inventory tracking, and delivery/handling fees avoided.
 
-### 4. Action & Execution Layer
-- **Indus Cowork:** Sarvam's agentic workspace. Executes confirmed, multi-step real-world workflows — booking app-based rides (cab/auto), booking Metro tickets, or completing grocery orders.
-- **WhatsApp Payment Interface:** Provides an alternative, zero-friction checkout link directly inside the Owner's WhatsApp thread when the Owner prefers manual payment approval.
+### 4. Quick-Commerce MCP Integrations
+- **Swiggy Instamart MCP (`mcp.swiggy.com/im`):** Live SKU search, pack-size pricing, active coupon discovery, fee calculation, and cart building.
+- **Zepto MCP:** Live inventory lookup, pricing, active deals, fee calculation, and cart composition.
 
-### 5. State & Preferences Store
-- **Commute Profile:** User's comfortable per-trip spend ceiling, home/office coordinates, preferred transit tolerance, and cached calendar patterns.
-- **Household Profile:** Number of household members, recurring staple brands, quality vs. budget preferences, and registered Helper phone numbers.
-- **Savings Ledger:** Records baseline estimated cost vs. confirmed spend for every commute and grocery order to surface transparent monthly savings.
+### 5. Action & Execution Layer
+- **Indus Cowork:** Sarvam's agentic workspace. Drives scheduled cook check-in runs and executes confirmed multi-step grocery order placements under human approval.
+- **Telegram Payment Checkout:** Delivers a verified payment/checkout link directly inside the flat's Telegram group so the confirming flatmate authorizes payment cleanly.
 
 ---
 
 ## Core Sequence Flows
 
-### Commute Planning, Voice Confirmation & Booking
+### Flow 1: Proactive Cook Call, Live Inventory Check, Fee-Avoidance & Confirmation
 
 ```mermaid
 sequenceDiagram
-    participant Cal as "Google Calendar"
-    participant Core as "Sarvam-105B Reasoning Engine"
-    participant Maps as "Google Maps & Ride APIs"
-    participant Voice as "Sarvam Voice Agent"
-    participant Owner as "Owner / Admin"
-    participant Cowork as "Indus Cowork"
+    participant Cowork as "Indus Cowork (Scheduler)"
+    participant Voice as "Sarvam Voice Agent (Samvaad)"
+    participant Cook as "Cook / Helper"
+    participant Inv as "Household Inventory Ledger"
+    participant Core as "Sarvam-105B Engine"
+    participant MCP as "Zepto & Swiggy Instamart MCPs"
+    participant Admin as "Flatmate / Admin"
+    participant TG as "Telegram Group & Payment"
 
-    Cal->>Core: "Office day detected (First meeting 10:00 AM)"
-    Core->>Maps: "Fetch live ETAs & fares (Cab, Auto, Metro + Last Mile)"
-    Maps-->>Core: "Route & fare matrix"
-    Core->>Core: "Rank options below user budget ceiling"
-    Core->>Voice: "Trigger brief confirmation call with top plan"
-    Voice->>Owner: "Metro + auto saves ₹180 and gets you in by 9:45 AM. Lock it in?"
-    Owner->>Voice: "Check auto-only price right now."
-    Voice->>Maps: "Live tool call: fetch current auto fare"
-    Maps-->>Voice: "Auto-only is ₹210 (42 min)"
-    Voice->>Owner: "Auto-only is ₹210 vs ₹115 for Metro + auto. Which one?"
-    Owner->>Voice: "Go with Metro + auto."
-    Voice->>Cowork: "Book Metro ticket + schedule pickup auto"
-    Cowork-->>Owner: "WhatsApp confirmation + ₹180 logged to Savings Ledger"
+    Cowork->>Voice: "Start scheduled kitchen check-in call"
+    Voice->>Cook: "Namaste Didi, kitchen mein kya khatam ho raha hai?"
+    Cook->>Voice: "Sarson ka tel, atta aur tamatar khatam hai."
+    Voice->>Inv: "Live check: mustard oil, atta, tomatoes"
+    Inv-->>Voice: "Mustard oil (2 L) delivered 3 days ago; atta & tomatoes needed"
+    Voice->>Cook: "Didi, 2 L sarson ka tel 3 din pehle aaya tha — check kijiye! Atta aur tamatar note kar liya."
+    Cook->>Voice: "Achha theek hai, bas atta aur tamatar mangwa dijiye."
+    Voice->>Core: "Confirmed needed items: atta, tomatoes"
+    Core->>MCP: "Parallel search, unit pricing, coupons & fees (scaled for 4 flatmates)"
+    MCP-->>Core: "Swiggy Instamart cheaper by ₹95, but ₹35 handling/delivery fee applies"
+    Core->>Core: "Add recurring non-perishable (1 kg salt / dishwash gel) to waive fee"
+    Core->>Voice: "Call flatmate to confirm cart & non-perishable filler"
+    Voice->>Admin: "Cook needs atta & tomatoes. Instamart saves ₹95; added ₹65 dishwash gel to waive ₹35 fee. Confirm?"
+    Admin->>Voice: "Confirmed, send the payment link."
+    Voice->>TG: "Send checkout card + payment link to Telegram group"
+    Admin->>TG: "Completes payment"
+    TG->>Inv: "Log delivered items & update Savings Ledger"
 ```
 
-### Helper Voice Memo, Cart Comparison & Order Execution
+### Flow 2: Flatmate Multilingual Chat Order in Telegram Group
 
 ```mermaid
 sequenceDiagram
-    participant Helper as "Helper / Cook"
-    participant WA as "WhatsApp Gateway"
+    participant Mate as "Any Flatmate (Any Language)"
+    participant TG as "Telegram Group Bot"
     participant Saaras as "Saaras v4 (ASR)"
-    participant Core as "Sarvam-105B Reasoning Engine"
+    participant Inv as "Household Inventory Ledger"
+    participant Core as "Sarvam-105B Engine"
     participant MCP as "Zepto & Swiggy Instamart MCPs"
-    participant Voice as "Sarvam Voice Agent"
-    participant Owner as "Owner / Admin"
-    participant Exec as "Indus Cowork / WA Pay"
+    participant Exec as "Indus Cowork / TG Pay"
 
-    Helper->>WA: "Regional voice note (Atta, oil, tomatoes out of stock)"
-    WA->>Saaras: "Transcribe regional / code-mixed audio"
-    Saaras-->>Core: "Structured item list"
-    Core->>Core: "Scale quantities for household member count"
-    Core->>MCP: "Parallel SKU search, pack pricing & coupon check"
-    MCP-->>Core: "Normalized cart totals (incl. delivery & handling)"
-    Core->>Voice: "Initiate Owner confirmation call"
-    Voice->>Owner: "Swiggy Instamart saves ₹145 after coupon. Keep Aashirvaad atta?"
-    Owner->>Voice: "Yes, place it."
-    Voice->>Exec: "Place order via Cowork or send WhatsApp payment link"
-    Exec-->>Owner: "Order confirmed + ₹145 logged to Savings Ledger"
+    Mate->>TG: "Voice/text in any language: Add coffee, oats, and 2 packs of bread"
+    TG->>Saaras: "Transcribe if voice message"
+    Saaras-->>Core: "Structured request: coffee, oats, bread (x2)"
+    Core->>Inv: "Check recent orders for duplicates"
+    Inv-->>Core: "Oats (1 kg) bought 2 days ago; coffee & bread needed"
+    Core->>TG: "Heads up: 1 kg oats was ordered 2 days ago — keeping coffee & bread. Comparing Zepto vs Instamart..."
+    Core->>MCP: "Parallel comparison (prices, coupons, handling & delivery fees)"
+    MCP-->>Core: "Zepto cheaper; adding ₹49 Tata Salt waives ₹30 small-cart fee"
+    Core->>TG: "Confirm cart (Zepto ₹412, saved ₹88 + avoided ₹30 fee with salt)?"
+    Mate->>TG: "Confirms (via chat or quick Samvaad call)"
+    Core->>Exec: "Place order via Indus Cowork or Telegram payment link"
+    Exec-->>Inv: "Update shared Inventory & Savings Ledger"
 ```
 
 ---
 
 ## Security, Privacy & Spend Guardrails
 
-1. **Strict Role Isolation:** Helper/Cook accounts can only submit refill requests and receive non-financial acknowledgments (*"Got it, sent to the household admin"*). They can never view budgets, authorize payments, or trigger bookings.
-2. **Explicit Confirmation Before Spend:** No ride booking, Metro ticket purchase, or grocery checkout is executed without explicit Owner confirmation over voice or WhatsApp.
-3. **Scoped OAuth & MCP Tokens:** Calendar, Maps, and Quick-Commerce MCP connections use least-privilege, user-authorized sessions (e.g., OAuth 2.1 with PKCE for MCP servers).
-4. **No Silent Overspend:** If live surge pricing pushes every viable option above the Owner's configured ceiling, Saarthi flags the overrun explicitly on the call instead of booking automatically.
+1. **Strict Role Isolation:** The cook can report low stock and receive inventory feedback on calls, but can never view flat finances, authorize payments, or place orders.
+2. **Explicit Confirmation Before Spend:** No grocery order is placed or charged until a flatmate explicitly confirms the final cart — including any non-perishable filler added to avoid fees.
+3. **Scoped OAuth & MCP Tokens:** Zepto MCP and Swiggy Instamart MCP connections use least-privilege, user-authorized sessions (such as OAuth 2.1 with PKCE).
+4. **Full Group Transparency:** Every completed order posts a compact receipt, updated inventory items, and rupee savings back to the Telegram group so every flatmate stays aligned.

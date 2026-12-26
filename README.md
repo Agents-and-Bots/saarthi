@@ -1,8 +1,8 @@
 # Saarthi
 
-**Your quiet, WhatsApp-native co-pilot for cutting daily urban spend — confirmed over a 20-second phone call like a real person.**
+**Your multilingual, Telegram-native & voice-powered household inventory and grocery savings co-pilot for shared flats.**
 
-Saarthi runs in the background on WhatsApp to eliminate the silent daily bleed of surge-priced commutes and fragmented quick-commerce grocery bills. Instead of making you juggle six apps, compare ten tabs, or decode kitchen restock messages in the middle of a workday, Saarthi does the legwork automatically, distills everything into pure signal, calls you briefly to confirm cost-vs-convenience trade-offs, and executes the booking or order once you give the nod.
+Saarthi lives inside your flat's Telegram group chat and quietly cuts recurring household grocery spend. After onboarding your flatmates, it tracks what is already in the kitchen, proactively calls your cook in their language to check what is running low, catches duplicate requests on the spot if an item was recently bought, compares **Zepto** and **Swiggy Instamart** carts in parallel, dodges extra delivery and handling fees with smart non-perishable staples, confirms over a brief phone call like a real person, and executes the order once you approve.
 
 Built end-to-end on the **Sarvam AI** stack: **Saaras v4** (speech-to-text), **Bulbul v4 Flash** (text-to-speech), **Sarvam Voice Agents (Samvaad)**, **Sarvam-105B** (LLM reasoning), and **Indus Cowork** (agentic execution).
 
@@ -10,35 +10,34 @@ Built end-to-end on the **Sarvam AI** stack: **Saaras v4** (speech-to-text), **B
 
 ## Why Saarthi
 
-Urban daily spending rarely leaks from big purchases — it leaks from small, repetitive friction:
+Shared flats and busy Indian households leak money on groceries every week through four avoidable traps:
 
-- **Commute surge tax:** Leaving 15 minutes too late or defaulting to a direct cab when a Metro + last-mile auto saves ₹180 and arrives around the same time.
-- **Quick-commerce price drift:** Ordering the same household staples on whichever app is open first, missing ₹100–₹250 per cart in pack-size pricing, coupons, and handling fee differences between Zepto and Swiggy Instamart.
-- **Household coordination friction:** Cooks and domestic helpers speak regional languages, while household admins are in meetings — leading to missed refills, wrong quantities, or impulsive last-minute orders.
+- **Duplicate buying:** Nobody remembers who ordered oil, atta, or spices three days ago, so the same staples get bought twice while perishables spoil.
+- **Quick-commerce price drift:** Ordering on whichever app is open first misses ₹100–₹250 per cart in pack-size pricing, coupons, and platform markups between Zepto and Swiggy Instamart.
+- **Hidden delivery & handling fees:** Small-cart, delivery, and handling charges quietly add ₹35–₹80 to every order — or push people into buying impulse snacks to hit free-delivery minimums.
+- **Language & coordination friction:** Cooks and flatmates often speak different languages, turning a 30-second kitchen restock into missed messages, wrong quantities, and rushed orders.
 
-Saarthi solves all three without introducing another app to open.
+Saarthi fixes all four inside one shared Telegram group and brief, natural phone calls.
 
 ---
 
-## Core Product Pillars
+## Core Capabilities
 
-### 1. Smart Commute & Transport Management
-A conversational WhatsApp assistant (lightweight and ambient, inspired by Dots and Muse) that plans your daily commute around your real schedule and your real budget:
+### 1. Telegram Group Chat for Flatmates (Any Language, Any Time)
+- **Fast Flatmate Onboarding:** Add Saarthi to your flat's Telegram group chat and onboard all flatmates in minutes. Saarthi automatically knows the household size, preferred brands, and each member's language preferences.
+- **Direct Chat-to-Order:** Any flatmate can add items directly in the Telegram group via text or voice note — in any Indian language, English, or code-mixed speech (Hinglish, Tanglish, etc.) — and trigger an order. Saarthi runs the exact same inventory check, dual-platform comparison, fee-avoidance logic, and confirmation flow.
 
-- **Calendar-Aware Timing:** Connects to **Google Calendar** to read office timings, meetings, and WFH vs. in-office days, deciding when you should leave before surge pricing spikes.
-- **Budget-First Bootstrapping:** Learns what you are actually comfortable spending per commute and optimizes every trip in real time to stay beneath that ceiling.
-- **Live Multi-Modal Estimation:** Pulls real-time ETAs from **Google Maps** alongside live fares from **Uber** and other Indian ride-hailing providers (via MCP/API) plus public transit options (Metro, bus).
-- **Cost vs. Time Optimization:** Evaluates direct cab vs. auto vs. Metro + last-mile cab/auto hybrids, recommending the best trade-off rather than dumping raw fare lists.
-- **Voice Confirmation & Live Re-Checks:** Calls you at confirmation time via **Sarvam Voice Agents**, explains the plan in a few crisp sentences, lets you ask live follow-ups (*"check auto-only prices right now"*), and books the confirmed ride or Metro ticket through **Indus Cowork**.
+### 2. Proactive Multilingual Cook Calls & Live Inventory Check
+- **Outbound Voice Calls to the Cook:** Saarthi calls your cook via **Sarvam Voice Agents (Samvaad)** in their native language (Hindi, Marathi, Tamil, Telugu, Bengali, Kannada, etc.) to ask what kitchen essentials are running low.
+- **Real-Time Duplicate Prevention:** During the call, Saarthi checks the flat's **Household Inventory Ledger**. If the cook asks for an item that was recently purchased (for example, 2 L of mustard oil delivered three days ago), Saarthi tells the cook right away on the call instead of ordering it again — ensuring only genuinely needed items reach the cart.
 
-### 2. Multi-Role Household Inventory & Grocery Refilling
-A two-role WhatsApp workflow (**Owner / Admin** and **Helper / Cook**) that turns regional kitchen voice notes into optimized, price-compared grocery carts:
+### 3. Dual MCP Comparison & Non-Perishable Fee Avoidance
+- **Parallel Zepto & Swiggy Instamart Comparison:** Queries **Zepto MCP** and **Swiggy Instamart MCP (`mcp.swiggy.com/im`)** in parallel, scales quantities to the number of onboarded flatmates, normalizes per-unit prices across pack sizes, applies active coupons, and compares true checkout totals (including delivery and handling fees).
+- **Smart Non-Perishable Cart Filler:** If the winning cart still incurs extra delivery, small-cart, or handling fees (or sits just below a free-delivery threshold), Saarthi automatically picks a useful **non-perishable staple** from the flat's recurring pantry list (salt, dal, detergent, dishwash liquid, spices, tea, poha, etc.) to waive the fee or improve net savings — and flags it explicitly for approval.
 
-- **Regional Voice Memos:** Your cook or helper sends a quick WhatsApp voice note in any Indian language (Hindi, Marathi, Tamil, Telugu, Bengali, Kannada, Hinglish, etc.) whenever essentials run low.
-- **Household-Size Scaling:** Transcribes and structures the refill request with **Saaras v4**, then scales item quantities intelligently based on how many people live in the household.
-- **Cross-Platform Cart Optimization:** Queries **Zepto MCP** and **Swiggy Instamart MCP** in parallel to compare live SKU prices, pack sizes, active deals, and delivery/handling fees — filtering out clutter to build a high-signal cart.
-- **Cost vs. Quality Voice Confirmation:** Calls the Owner/Admin via **Sarvam Voice Agents** to review key trade-offs like a real person (*"Swiggy Instamart is ₹145 cheaper after coupon; want Aashirvaad atta or the store-brand pack to save another ₹40?"*).
-- **Seamless Execution:** Places the confirmed order through **Indus Cowork** or sends a clean WhatsApp payment interface so the Owner stays in control of every rupee spent.
+### 4. Human-Like Voice Confirmation & Seamless Payment
+- **Concise Flatmate Confirmation Call:** Calls the designated flatmate or admin via **Samvaad** to summarize the needed items, the winning platform and rupee savings, any non-perishable filler added to avoid fees, and key cost-vs-quality trade-offs. Supports live voice edits mid-call.
+- **Execution & Shared Ledger Update:** Places the confirmed order through **Indus Cowork** or sends a clean payment link in the Telegram group chat. Once paid, Saarthi updates the flat's shared **Household Inventory Ledger** and **Savings Ledger** automatically.
 
 ---
 
@@ -46,70 +45,76 @@ A two-role WhatsApp workflow (**Owner / Admin** and **Helper / Cook**) that turn
 
 ```mermaid
 flowchart LR
-    Owner["Owner / Admin (WhatsApp + Phone)"]
-    Helper["Helper / Cook (Regional Voice Notes)"]
+    Flatmates["Flatmates & Admin (Telegram Group - Any Language)"]
+    Cook["Cook / Helper (Phone Call - Any Language)"]
 
     subgraph Channels["Interface Layer"]
-        WA["WhatsApp Bot"]
+        TG["Telegram Group Bot"]
         Voice["Sarvam Voice Agents (Samvaad)"]
     end
 
     subgraph Sarvam["Sarvam AI Core"]
-        Saaras["Saaras v4 (Indic & Hinglish ASR)"]
+        Saaras["Saaras v4 (Indic & English ASR)"]
         LLM["Sarvam-105B Reasoning Engine"]
         Bulbul["Bulbul v4 Flash (Low-Latency Indic TTS)"]
     end
 
-    subgraph Context["Live Context & Pricing"]
-        GCal["Google Calendar"]
-        GMaps["Google Maps Routes & Transit"]
-        Cabs["Uber & Indian Ride APIs / MCPs"]
-        QComm["Zepto MCP & Swiggy Instamart MCP"]
+    subgraph State["Household State"]
+        Inv["Household Inventory & Pantry Ledger"]
+    end
+
+    subgraph Pricing["Quick-Commerce MCPs"]
+        Zepto["Zepto MCP"]
+        Swiggy["Swiggy Instamart MCP"]
     end
 
     subgraph Action["Execution Layer"]
-        Cowork["Indus Cowork (Bookings & Orders)"]
-        WAPay["WhatsApp Payment Checkout"]
+        Cowork["Indus Cowork (Scheduled Runs & Orders)"]
+        TGPay["Telegram Payment Checkout"]
     end
 
-    Owner <--> WA
-    Helper --> WA
-    Owner <--> Voice
+    Flatmates <--> TG
+    Flatmates <--> Voice
+    Cook <--> Voice
 
-    WA --> Saaras
+    TG --> Saaras
     Saaras --> LLM
-    LLM <--> Context
-    LLM --> Voice
+    LLM <--> Inv
+    LLM <--> Pricing
+    LLM <--> Voice
     Voice <--> Bulbul
     Voice <--> Saaras
 
     Voice --> Cowork
-    WA --> WAPay
     LLM --> Cowork
+    TG <--> TGPay
+    Cowork --> Inv
+    TGPay --> Inv
 ```
 
 ---
 
 ## Why Sarvam-Native
 
-Saarthi is built exclusively on Sarvam AI because daily Indian life is multilingual, code-switched, and voice-first:
+Saarthi is built exclusively on Sarvam AI because Indian households are naturally multilingual, code-switched, and voice-first:
 
 | Sarvam Component | Role in Saarthi |
 | :--- | :--- |
-| **Saaras v4 (ASR)** | Understands regional and code-mixed helper voice memos on WhatsApp as well as live Owner speech over 8 kHz phone calls. Covers 22 Indian languages plus English, with transcribe, translate, verbatim, translit and codemix output modes. |
-| **Sarvam-105B (LLM)** | Runs budget-aware multi-modal commute ranking, household quantity scaling, cross-platform cart optimization, and concise dialogue planning. The `sarvam-105b-conversations` variant is tuned for real-time voice dialogue. |
-| **Bulbul v4 Flash (TTS)** | Speaks over telephony with natural Indian cadence in 11 languages, accurately pronouncing rupee amounts, Indian grocery brands, localities, and Metro stations. |
-| **Sarvam Voice Agents (Samvaad)** | Powers short, interruptible outbound confirmation calls with live mid-call tool calling (re-checking auto fares or swapping brands on the fly). Speaks 11 Indian languages plus English on telephony. |
-| **Indus Cowork** | Sarvam's agentic workspace. Executes confirmed real-world actions — booking app-based rides, issuing Metro tickets, and placing quick-commerce orders. |
+| **Saaras v4 (ASR)** | Understands multilingual Telegram voice notes from flatmates as well as live Cook and Flatmate speech over 8 kHz phone calls. Covers 22 Indian languages plus English, with `transcribe`, `translate`, `verbatim`, `translit`, and `codemix` output modes and keyterm prompting for household grocery brands. |
+| **Sarvam-105B (LLM)** | Powers multilingual chat understanding, live inventory duplicate detection, household-size quantity scaling, cross-platform MCP cart optimization, non-perishable fee-avoidance selection, and concise call scripts. The `sarvam-105b-conversations` variant is tuned for real-time voice dialogue. |
+| **Bulbul v4 Flash (TTS)** | Speaks over telephony with natural Indian cadence in 11 languages, accurately pronouncing rupee amounts, Indian grocery brands, and local ingredient names with under 250 ms time-to-first-audio. |
+| **Sarvam Voice Agents (Samvaad)** | Powers both proactive outbound calls to the cook (with live mid-call inventory lookups) and brief, interruptible confirmation calls to flatmates (with live mid-call SKU and filler adjustments). Speaks 11 Indian languages plus English on telephony. |
+| **Indus Cowork** | Sarvam's agentic workspace. Drives scheduled cook check-in workflows, executes confirmed quick-commerce cart placements, and maintains an approval-gated audit trail. |
 
 ---
 
 ## Product Principles
 
-1. **Zero App Fatigue:** Everything happens inside WhatsApp and brief phone calls. No dashboards to babysit.
-2. **Signal Over Noise:** Saarthi never dumps 15 routes or 40 SKUs. It recommends the smartest option, states the savings, and lets you adjust.
-3. **Human-in-the-Loop Spend Control:** Helpers can request refills, and Saarthi can prepare plans — but money only moves after the Owner confirms.
-4. **Budget-First Bootstrapping:** Optimization starts from what *you* are comfortable spending, not platform defaults.
+1. **Any Language, Any Time:** Every flatmate and the cook can speak or type in whichever language feels natural — no language locks or rigid menus.
+2. **Prevent Waste Before Comparing Prices:** The cheapest item is the one you already have in the kitchen. Live inventory checks stop duplicate orders before a cart is even built.
+3. **Beat Hidden Fees Without Impulse Buying:** Replace deadweight delivery and handling charges with non-perishable staples your flat will genuinely use.
+4. **Signal Over Noise:** Never dump 40 SKUs into a busy group chat. Surface the winning cart, exact savings, and any fee-avoiding filler cleanly.
+5. **Human-in-the-Loop Spend Control:** Cooks can report shortages and Saarthi can optimize carts, but payment only happens after a flatmate confirms.
 
 ---
 
@@ -117,17 +122,16 @@ Saarthi is built exclusively on Sarvam AI because daily Indian life is multiling
 
 | Document | Description |
 | :--- | :--- |
-| [System Architecture](docs/architecture.md) | End-to-end component architecture, data flows, sequence diagrams, and spend safety guardrails. |
-| [Smart Commute & Transport](docs/commute-management.md) | Calendar-aware departure timing, budget bootstrapping, multi-modal cost/time optimization, voice confirmation, and Indus Cowork booking. |
-| [Household Inventory & Groceries](docs/household-inventory.md) | Two-role WhatsApp flow, regional voice-note parsing, household-size scaling, Zepto & Swiggy Instamart MCP comparison, and checkout. |
-| [Sarvam AI Integration & Voice UX](docs/sarvam-integration.md) | Deep dive into Saaras v4, Bulbul v4 Flash, Samvaad Voice Agents, Sarvam-105B reasoning, Indus Cowork execution, and conversational voice design. |
-| [Roles, WhatsApp UX & Savings Model](docs/roles-and-ux.md) | Conversational WhatsApp design, Owner vs. Helper permissions, onboarding, and the personal savings ledger. |
+| [System Architecture](docs/architecture.md) | End-to-end component architecture, data flows, sequence diagrams for cook calls and flatmate chat orders, and spend safety guardrails. |
+| [Household Inventory & Groceries](docs/household-inventory.md) | Flatmate Telegram onboarding, live inventory tracking, proactive cook calling with duplicate prevention, Zepto & Swiggy Instamart MCP comparison, non-perishable fee avoidance, and checkout. |
+| [Sarvam AI Integration & Voice UX](docs/sarvam-integration.md) | Deep dive into Saaras v4, Bulbul v4 Flash, Samvaad Voice Agents, Sarvam-105B reasoning, Indus Cowork execution, and conversational voice design for cook and flatmate calls. |
+| [Roles, Telegram UX & Savings Model](docs/roles-and-ux.md) | Shared Telegram group UX, Flatmate vs. Admin vs. Cook permissions, anytime-multilingual interaction, onboarding flow, and the Savings Ledger. |
 
 ---
 
 ## Product Roadmap
 
-- **Phase 1 — Foundation & Conversational Core:** WhatsApp role-based onboarding (Owner & Helper), Google Calendar sync, commute budget baseline, and household member profile.
-- **Phase 2 — Live Pricing & Multi-Modal Intelligence:** Google Maps + ride-hailing fare aggregation (cab, auto, Metro hybrids) and parallel Zepto MCP + Swiggy Instamart MCP cart comparison.
-- **Phase 3 — Interactive Voice Confirmation:** Sarvam Voice Agents (Samvaad) outbound calls with live barge-in, mid-call fare re-checks, and cost-vs-quality cart negotiation.
-- **Phase 4 — Autonomous Execution & Savings Ledger:** End-to-end booking and ordering via Indus Cowork, WhatsApp payment handoff, and weekly high-signal savings summaries.
+- **Phase 1 — Telegram Flatmate Onboarding & Shared Inventory:** Group-chat bot setup, multilingual flatmate onboarding, household-size configuration, and live Household Inventory Ledger.
+- **Phase 2 — Proactive Cook Calling & Duplicate Prevention:** Outbound Sarvam Voice Agent (Samvaad) calls to the cook in regional languages with real-time inventory cross-checks during the call.
+- **Phase 3 — Dual MCP Comparison & Fee-Avoidance Engine:** Parallel Zepto MCP and Swiggy Instamart MCP cart optimization, unit-price normalization, coupon discovery, and smart non-perishable cart filling to eliminate delivery and handling fees.
+- **Phase 4 — Voice Confirmation, Execution & Savings Ledger:** Interruptible flatmate confirmation calls, Indus Cowork order execution, Telegram payment handoff, and weekly flat savings summaries.

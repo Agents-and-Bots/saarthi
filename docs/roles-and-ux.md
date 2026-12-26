@@ -1,68 +1,76 @@
-# Roles, WhatsApp UX & Savings Model
+# Roles, Telegram UX & Savings Model
 
-Saarthi is built around one core UX belief: **a money-saving assistant should never feel like extra work.** Inspired by minimalist, chat-native assistants like Dots and Muse, Saarthi lives inside WhatsApp, stays quiet until something actionable happens, and escalates to a brief voice call only when a real spend decision needs your input.
+Saarthi is built around a simple principle: **saving money in a shared flat should feel effortless for everyone — flatmates and cook alike.** Instead of forcing everyone onto another household app, Saarthi lives inside one **Telegram group chat** for the flatmates and connects to your cook over **natural phone calls**.
 
 ---
 
-## WhatsApp-First Conversational Philosophy
+## Telegram Group-First Philosophy
 
-- **Ambient, Not Chatty:** Saarthi does not send daily motivational tips, promotional spam, or raw price dumps. You hear from it only when a commute window opens, a helper submits a refill request, or a weekly savings recap is ready.
-- **Signal Over Noise:** Every WhatsApp message fits on a single mobile screen without scrolling — showing the recommended choice, exact rupee cost, rupee savings, and a clear action.
-- **Voice for Decisions, Chat for Receipts:** Exploring trade-offs (*"auto vs. Metro?"*, *"Aashirvaad vs. store brand?"*) is 5x faster in a 20-second phone call than typing back and forth; receipts, QR tickets, and payment links live neatly in WhatsApp for easy reference.
+- **One Shared Source of Truth:** Every onboarded flatmate sees what was ordered, what is currently in stock, which platform won, and how much the flat saved — eliminating *"Wait, didn't you buy milk yesterday?"* moments.
+- **Any Language, Any Time:** Flatmates can type or send voice notes in Hindi, English, Hinglish, Marathi, Tamil, Telugu, Bengali, Kannada, or any supported language at any point without toggling settings. The cook speaks in their native language on every call.
+- **Signal Over Noise:** Every Telegram card fits cleanly on one phone screen — showing only the winning cart, rupee savings, any duplicate items caught, any non-perishable filler added to dodge handling fees, and a one-tap confirmation or payment action.
+- **Voice for Fast Decisions, Chat for Receipts:** Quick cost-vs-quality trade-offs and cook kitchen checks happen over brief, natural Samvaad phone calls; itemized receipts, inventory updates, and payment links live cleanly in the Telegram group.
 
 ---
 
 ## Role Matrix & Permissions
 
-| Capability | Owner / Admin | Helper / Cook |
-| :--- | :---: | :---: |
-| Link Google Calendar & set commute budget | Yes | No |
-| Set household member count & quality rules | Yes | No |
-| Send regional voice memos for grocery refills | Yes | Yes |
-| Receive language-matched refill acknowledgments | Yes | Yes |
-| View cross-platform cart comparisons & deals | Yes | No |
-| Receive Sarvam Voice confirmation calls | Yes | No |
-| Authorize ride/Metro bookings & grocery payments | Yes | No |
-| View personal Savings Ledger | Yes | No |
+| Capability | Flatmate | Household Admin | Cook / Helper |
+| :--- | :---: | :---: | :---: |
+| Onboard into flat's Telegram group | Yes | Yes | No |
+| Add items & trigger orders from Telegram (any language) | Yes | Yes | No |
+| Receive proactive Samvaad kitchen check-in calls | No | No | Yes |
+| Hear live feedback when an item was recently bought | Yes (in chat) | Yes (in chat) | Yes (on call) |
+| Receive Samvaad cart confirmation calls | Optional | Yes | No |
+| Approve carts, non-perishable fillers & complete payment | Yes | Yes | No |
+| Manage cook contact, MCP links & recurring pantry list | No | Yes | No |
+| View shared Household Inventory & Savings Ledger | Yes | Yes | No |
 
 ---
 
-## Onboarding Flow (Under 3 Minutes on WhatsApp)
+## Flat Onboarding Flow (Under 3 Minutes on Telegram)
 
-1. **Welcome & Commute Baseline:** Owner messages Saarthi on WhatsApp, links **Google Calendar**, confirms home/office locations, and shares their comfortable daily commute spend ceiling.
-2. **Household Setup:** Owner enters the number of household members, links **Zepto** and **Swiggy Instamart** accounts (via MCP OAuth), and shares any non-negotiable brand/quality preferences (e.g., *"always keep Aashirvaad atta and Amul milk"*).
-3. **Add Helper Role:** Owner shares the Helper/Cook's phone number and preferred language. Saarthi sends the Helper a friendly voice + text welcome in their language explaining: *"Whenever anything finishes in the kitchen, just send me a voice note here."*
+1. **Add Saarthi to the Flat's Telegram Group:** Create or open your flat's Telegram group and add the Saarthi bot.
+2. **Onboard Flatmates:** Each flatmate taps `/join` (or introduces themselves in any language). Saarthi automatically sets the **household member count** from the onboarded flatmates and notes any preferred brands or dietary rules.
+3. **Register the Cook:** The Household Admin shares the cook's phone number, preferred regional language, and preferred check-in call schedule (e.g., daily at 5:00 PM or on-demand).
+4. **Link Quick-Commerce MCPs & Pantry List:** Connect **Zepto MCP** and **Swiggy Instamart MCP** accounts, and confirm a starter list of **recurring non-perishable staples** (salt, dal, detergent, dishwash liquid, tea, poha, spices) that Saarthi can use to avoid delivery and handling fees.
 
 ---
 
 ## Message Design: Signal vs. Noise
 
 **What Saarthi avoids:**
-> *"Here are 6 routes to your office: Uber Go ₹315, Uber Premier ₹420, Ola Mini ₹305, Rapido Auto ₹225, Metro Blue Line + Auto ₹115, Bus 412 ₹45. Reply 1–6 to pick..."*
+> *"Zepto has 14 atta options starting at ₹219... Swiggy Instamart has 11 atta options starting at ₹225... Delivery fee is ₹25, handling fee is ₹10..."*
 
-**What Saarthi sends (post-call confirmation card):**
-> **Commute Locked — ₹115 (Saved ₹200)**
-> - Auto to Metro: Arriving in 4 min (KA-01-XX-1234)
-> - Metro QR Ticket: Attached below
-> - Est. Arrival: 9:35 AM (25 min before your 10:00 AM sync)
+**What Saarthi posts in the Telegram group:**
 
-**And for groceries:**
-> **Swiggy Instamart Cart — ₹948 (Saved ₹145 vs. Zepto)**
-> - 5 items scaled for 3 members (Aashirvaad Atta 5 kg, Mustard Oil 1 L, Tomatoes 500 g, Milk 1 L, Whole Wheat Bread)
-> - Coupon `SAVE100` applied
-> - [Tap to Pay ₹948 on WhatsApp]
+1. **Cook Check-In & Duplicate Catch Card:**
+   > **Kitchen Check-In Complete (Sunita Didi)**
+   > - **Skipped (already in stock):** Mustard Oil 2 L *(delivered 3 days ago — informed Didi on call)*
+   > - **Needed:** Whole Wheat Atta (5 kg), Tomatoes (1 kg)
+   > - Comparing Zepto vs. Swiggy Instamart now...
+
+2. **Cart Confirmation & Payment Card:**
+   > **Swiggy Instamart Cart — ₹435 (Saved ₹395 total)**
+   > - 3 items scaled for 4 flatmates: Aashirvaad Atta 5 kg, Tomatoes 1 kg, **+ Vim Dishwash Gel ₹65 *(non-perishable filler — waived ₹35 delivery/handling fee)***
+   > - Platform savings: ₹60 cheaper than Zepto · Duplicate avoided: ₹300
+   > - `[Confirm & Pay ₹435]`
+
+3. **Weekly Flat Savings Recap:**
+   > **Weekly Saarthi Recap — Flat 402**
+   > - Duplicate orders prevented (inventory check): **₹480 saved**
+   > - Zepto vs. Swiggy Instamart price & coupon wins: **₹390 saved**
+   > - Delivery & handling fees avoided via non-perishable fillers: **₹175 saved**
+   > - **Total saved this week: ₹1,045**
 
 ---
 
-## The Savings Ledger
+## The Three-Bucket Savings Ledger
 
-Every confirmed commute and grocery order logs a simple, transparent baseline comparison:
+Every completed order transparently logs savings across three concrete buckets:
 
-- **Commute Savings:** `Default Peak Cab Fare − Confirmed Multi-Modal / Optimized Fare`
-- **Grocery Savings:** `Higher Platform Cart Total (incl. fees) − Confirmed Optimized Cart Total (after coupons & fees)`
-
-Once a week, Saarthi sends a single 4-line summary on WhatsApp:
-> **Weekly Saarthi Recap**
-> - Commutes optimized: 6 trips · **₹940 saved**
-> - Grocery refills optimized: 2 orders · **₹310 saved**
-> - **Total saved this week: ₹1,250**
+| Savings Bucket | How It Is Calculated |
+| :--- | :--- |
+| **1. Cross-Platform & Coupon Savings** | `Higher MCP Cart Total (incl. fees) − Confirmed Winning MCP Cart Total (after coupons)` |
+| **2. Duplicate-Prevention Savings** | Estimated cost of recently bought items caught during cook calls or flatmate chat checks and removed before ordering |
+| **3. Fee-Avoidance Savings** | Delivery, small-cart, and handling fees waived by adding a needed non-perishable staple instead of paying deadweight surcharges |
