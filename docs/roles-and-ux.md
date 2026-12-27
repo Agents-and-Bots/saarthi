@@ -21,7 +21,7 @@ Saarthi should make shared groceries easy for everyone. The flatmates, the cook 
 | Role | Who it is |
 | :--- | :--- |
 | **Flatmate** | Anyone who has joined the flat on Saarthi. |
-| **Admin** | A flatmate who also manages the setup. |
+| **Admin** | A flatmate who also manages the setup. This is the first person to join who is also an admin of the Telegram group. |
 | **This week's buyer** | The flatmate whose shop accounts are used and who pays the shop. This role changes every week. |
 | **Cook** | Requests groceries in the group. Can see the costs, but cannot place orders or change the buyer. |
 
@@ -53,7 +53,7 @@ If the admin is also this week's buyer, they have both sets of permissions.
 1. **Add Saarthi to the group.** A flatmate adds the bot and makes it a group admin, so it can read requests. This also lets Saarthi post in the group.
 2. **Flatmates join.** Each person taps **Join** in the group. They choose a language and any preferred brands.
 3. **Connect shop accounts.** Each flatmate taps **Connect** in the group, signs in on the shop's own page and confirms the connected account. They also choose the flat's delivery address.
-4. **Add the cook.** The admin adds the cook to the group using their phone number or Telegram account, or sends the group's invite link. Saarthi asks *"Is this the cook?"*, and the admin confirms and chooses the cook's language.
+4. **Add the cook.** The admin adds the cook to the group using their phone number or Telegram account, or sends the group's invite link. Saarthi asks *"Is this the cook?"*, and the admin confirms and chooses the cook's language. If the cook was already in the group, the admin replies to one of the cook's messages with `/cook`.
 5. **Check the buyer order and regular items.** Saarthi shows who buys in which week, and a starter list of regular items that will not spoil.
 
 A flatmate without a connected shop account can still order and share costs, but cannot be the buyer. Saarthi skips their turn and tells the group.

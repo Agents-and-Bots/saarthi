@@ -16,6 +16,8 @@ Saarthi solves these in Telegram chat. It checks recent orders, compares **Zepto
 2. Saarthi sees the new person and asks: *"Is this the cook?"*
 3. The admin taps **Yes** and chooses the cook's language.
 
+If the cook was already in the group, the admin replies to one of the cook's messages with `/cook`. A person is either a flatmate or the cook, never both.
+
 The cook needs a Telegram account.
 
 **Shared stock** is updated after every order placed through Saarthi. For each item, it stores:
