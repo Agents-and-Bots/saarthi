@@ -2,7 +2,16 @@
 
 One flatmate pays the shop for each order. This document explains how Saarthi decides who pays the shop, what each flatmate owes, and how everyone settles on the weekend.
 
-**In short:** common items are split equally, a personal item is paid for by the person it is for, and the flat settles every Sunday.
+Flatmates split common items equally. Personal items belong to the named person. The flat settles every Sunday. The cook is never a debtor or a recipient and cannot see the group ledger.
+
+## From checkout to a split
+
+The buyer approves the latest cart on the final call, then reviews and pays in the chosen shop app. A flatmate can tap **Order placed** in the group later. This records a purchase report. The tap alone cannot verify payment or create a second split.
+
+- Use [matched shop details](architecture.md#matching-a-purchase) for final quantities, discounts and fees. Include only items actually purchased. If ownership of an added item is unclear, keep the split pending.
+- If the purchase cannot be matched, show an **unverified** estimate and leave it out of Sunday settlement. Keep payment status separate from placement and delivery. Post debts once the final amount, payer and ownership are known.
+- Use the purchase date for the expense and keep the acknowledgement timestamp for auditing. Use the flatmates active at purchase time. A late confirmation goes into the next open settlement.
+- Historical orders manually loaded for the demo already have settled balances.
 
 ---
 
@@ -30,13 +39,13 @@ flowchart TD
 
 - If several items are unclear, Saarthi asks about them in **one message**.
 - An unanswered item does not block the other items.
-- Anyone can correct a wrong mark until the buyer places the order.
+- Flatmates can correct an assignment during review. An edit after approval requires fresh approval before handoff.
 
 ### Ordering for someone else
 
 Dev writes: *"Add shampoo for Charu."* **Charu owes the money, not Dev**, because the shampoo is for Charu.
 
-Charu is tagged in the cart and can tap **Not mine** before the order is placed. The item then goes back to "not decided", and Saarthi asks Dev again.
+Charu is tagged in the cart and can tap **Not mine** during review. The item then goes back to "not decided", and Saarthi asks Dev again.
 
 ---
 
@@ -82,18 +91,18 @@ Each flatmate connects **their own** accounts. Passwords are never shared, and n
 
 ### If the buyer is busy
 
-**Any flatmate can change the buyer, at any time.** The current buyer does not need to do anything, because they may not have seen the message.
+Any joined flatmate can change the buyer before checkout handoff. If the buyer misses a call, offer **I'll take this order** and **Change buyer**. The unavailable buyer does not need to respond.
 
 A flatmate taps **Change buyer** and picks themselves or another flatmate with a connected shop account. Saarthi tags the new buyer and shows in the group who made the change.
 
 After a change:
 
-1. Open carts are compared again with the new buyer's accounts, because prices and coupons can differ.
-2. The new buyer must give their own final yes. Being picked never spends their money.
+1. Compare both shops again with the new buyer's accounts. Update the same group draft and preserve the one-hour deadline.
+2. Discard the previous approval. Call the new buyer for final approval at the deadline, or after repricing if the deadline has passed.
 3. The new buyer continues until the week ends, or until someone changes it again.
 4. Next week's turn does not change.
 
-An order that is already being paid for or has been placed stays with the person who placed it.
+After checkout handoff, keep the order with the original buyer so a delayed acknowledgement cannot be attributed to somebody else.
 
 ---
 

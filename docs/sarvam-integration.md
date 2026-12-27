@@ -1,107 +1,45 @@
-# Sarvam AI Integration & Voice Notes
+# Sarvam AI, voice notes and phone calls
 
-Saarthi uses **Sarvam AI** to understand and speak Indian languages. Flatmates and the cook can type or send voice notes in the language they normally use, including mixed speech such as Hinglish.
+Saarthi accepts Telegram voice notes and text in the cook's private chat and the flatmates' group. Outbound calls use the recipient's preferred language. These are planned integrations. The current Telegram handlers cover setup and lists.
 
-All voice messages are **Telegram voice notes**. Saarthi does not make or receive phone calls.
+## Language and voice components
 
----
+| Component | Intended role |
+| --- | --- |
+| Saaras v4 | Transcribe voice notes, including mixed-language speech. Preserve product names, amounts and units. |
+| Sarvam-105B | Extract requests, interpret corrections and ask concise questions. |
+| Bulbul v4 Flash | Generate spoken Telegram replies when useful and supported. |
+| Samvaad | Handle outbound clarification, cart summary and final approval calls. |
+| LangGraph and application code | Resume a saved request, validate the speaker's role and cart version, enforce permissions and calculate prices. |
 
-## Which Product Does What
+Check the configured language and calling capabilities before the demo. Speech recognition, voice notes and calls may support different languages. If a required call cannot run in the selected language, explain the failure and keep approval pending.
 
-```mermaid
-flowchart LR
-    Voice["Voice note from the cook or a flatmate"] --> Saaras["Saaras v4 - speech to text"]
-    Text["Text message"] --> LLM["Sarvam-105B - the agent's brain"]
-    Saaras --> LLM
-    LLM <--> Tools["Agent tools"]
-    Tools --> Rules["Saarthi's fixed rules"]
-    Rules --> Reply["Text reply"]
-    Rules --> Bulbul["Bulbul v4 Flash - text to speech"]
-    Bulbul --> Note["Voice note to the cook"]
-```
+## When to call
 
-| Product | Used for |
-| :--- | :--- |
-| **Saaras v4** | Turning voice notes into text |
-| **Sarvam-105B** | The agent's brain: understanding messages and choosing the next step |
-| **Bulbul v4 Flash** | Turning replies to the cook into voice notes |
+| Event | Recipient | Purpose |
+| --- | --- | --- |
+| Clear cook request, no stock conflict | Nobody at this stage | Proceed to cart preparation. |
+| Cook request conflicts with stock or needs clarification | Cook privately | Confirm remaining quantities and collect corrections in one call. |
+| Flatmate tags Saarthi | Requesting flatmate in the group | Ask any inventory or ownership questions in Telegram. Never call the cook for this request. |
+| First draft published for either flow | Assigned buyer | Call once to summarize requested items, shop comparison, suggested extras, total and review deadline. |
+| A flatmate edits the draft | Group in Telegram | Update the card without another call. |
+| One hour after publication | Current buyer | Refresh prices and call for explicit approval, including when the cart is unchanged. |
+| Buyer unavailable | Flatmates in Telegram | Offer [handover](splits-and-settlement.md#if-the-buyer-is-busy) and reprice for the replacement. |
 
----
+## What a call can change
 
-## 1. Saaras v4: Speech to Text
+**Cook clarification.** Use the cook's own words and language. Ask about uncertain kitchen items only. For example, “Tel mil gaya, par aadha kilo pyaaz bhi chahiye” removes the disputed oil and adds 500 g of onions. Recheck the onions. Do not read out personal purchases, prices, balances or other flatmate information.
 
-Saaras v4 supports **22 Indian languages plus English** and detects the language automatically. It has five output modes: `transcribe`, `translate`, `verbatim`, `translit` and `codemix`.
+**Summary.** Explain the difference between fees removed and extra spend. A buyer who agrees with the summary still gets the full review period. Record edits as requests. An affirmative response on this call cannot release a checkout link.
 
-Saarthi uses it for voice notes from the cook and the flatmates.
+**Final approval.** State the shop, current items, any optional additions and the exact payable quote. Ask whether to open that cart for the buyer. Accept a clear answer only from the assigned buyer for that version. If the buyer edits the list, refresh the quote and ask again. The buyer completes checkout in the shop app.
 
-- **Kitchen words:** it needs to recognise everyday names such as *"dhaniya"*, *"jeera"* and *"chakki atta"*, and spoken amounts such as *"2 kilo"*.
-- **Helpful word list:** Saarthi can send up to 50 names or brands with each request. This helps Saaras recognise the flat's usual items and the flatmates' names.
-- **Unclear audio:** if the text does not make sense, Saarthi asks the person to repeat it. It does not guess.
+## Handling uncertainty
 
----
+- Keep the original wording and normalized product together. Ask before substituting an uncertain brand or quantity. Never match an empty transcription to a stock item.
+- A missed cook call leaves that item unresolved. Ask privately for clarification. Continue with independently confirmed items where possible.
+- A dropped call, unclear response or service error is never approval. Tell the relevant participant what remains pending.
+- Authenticate call results and bind each to the household, intended recipient, purpose and applicable request or cart version. Ignore duplicate and stale results.
+- Keep phone numbers, recordings, credentials and private transcripts out of group messages and logs. Give the voice agent only the details needed for its current task.
 
-## 2. Sarvam-105B: The Agent's Brain
-
-Sarvam-105B is Sarvam's main language model. It is the **brain** of Saarthi's agent: it reads a message, chooses a tool, looks at the result and decides what to do next. This is called **tool calling**. LangGraph runs these steps, and Sarvam's official `langchain-sarvam` package connects the two.
-
-For *"Add 2 bread, and shampoo for Charu"*, the agent makes these tool calls:
-
-```text
-check_recent_orders(items=["bread", "shampoo"])
-add_to_cart(name="bread", quantity=2, unit="pack", ownership="not_said")
-add_to_cart(name="shampoo", quantity=1, unit="pack", ownership="personal", owner="Charu")
-```
-
-The bread is marked `not_said`, so code makes sure Saarthi asks whether it is common or personal.
-
-| The agent does | Normal code does |
-| :--- | :--- |
-| Understands the message and chooses a tool | Checks that the tool may be used now |
-| Notes who an item is for, **if the message says so** | Asks when the message does not say so |
-| Understands answers such as "found it" or "still needed" | Checks who is allowed to do each action |
-| Writes short, polite replies in the person's language | Splits costs and places orders |
-
-**The agent never decides who pays, calculates a split or places an order.** It has no tools for these actions. See [Agent Design](architecture.md#agent-design).
-
-- **Amounts:** if a message gives no amount, code chooses the pack size for the flat. The agent must not guess.
-- **Speed:** in our first trial, a grocery request took about 4 to 9 seconds. Saarthi shows "typing" in the group while it works.
-- **If Sarvam does not answer:** Saarthi says so in the group and asks the person to try again. Nothing is ordered.
-
----
-
-## 3. Bulbul v4 Flash: Voice Notes to the Cook
-
-Bulbul v4 Flash supports **11 languages**: 10 Indian languages and English. Saarthi uses it to send the cook a voice note along with the text, because some people prefer listening to reading.
-
-- **Pronunciation:** a pronunciation list (`dict_id`) can help with brand and food names.
-- **Telegram format:** the audio may need to be converted before Telegram shows it as a voice note.
-- **Other languages:** Saaras understands more languages than Bulbul can speak. If the cook's language is not supported by Bulbul, Saarthi replies with text only.
-
----
-
-## How Saarthi Talks
-
-### With the cook
-
-| Do | Don't |
-| :--- | :--- |
-| Use the cook's language and polite words, such as *"Didi"* or *"Bhaiya"*, as the cook prefers | Use a formal or robotic tone |
-| Ask kindly: *"Oil came 3 days ago. Could you please check the top shelf?"* | Refuse the request or suggest the cook made a mistake |
-| Ask one short question at a time | Send a long list of questions |
-| Accept the cook's answer after they have checked | Ask about the same item again and again |
-
-### With flatmates
-
-| Do | Don't |
-| :--- | :--- |
-| Show the total, the savings and what is personal | List every product from both shops |
-| Explain an extra item clearly: *"₹65 dishwash gel removes the ₹35 fee"* | Hide a fee or an added item |
-| Ask about all unclear items in one message | Send one message per item |
-| Tag the buyer once and keep **Change buyer** on the cart | Send repeated reminders, or order without a yes |
-
----
-
-## Products Not Used
-
-- **Samvaad (voice agents):** made for phone calls, which Saarthi no longer uses.
-- **Indus Cowork:** Saarthi places orders directly through the shop connections and runs its own weekly timer, so it does not need another service for this.
+See [the order stages](architecture.md#order-stages) for the transition from approval to checkout and acknowledgement.

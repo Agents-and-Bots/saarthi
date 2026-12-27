@@ -1,137 +1,75 @@
 # Household Inventory & Grocery Savings
 
-Buying groceries for a shared flat goes wrong in three ways: **nobody remembers what was already bought**, **money is lost on price differences and extra fees**, and **nobody is sure who owes what**.
+Saarthi uses the same stock and shopping rules for a [private cook request or a flatmate's group request](roles-and-ux.md). The goal is to buy what the flat needs and bring a purchase forward only when it helps.
 
-Saarthi solves these in Telegram chat. It checks recent orders, compares **Zepto** and **Swiggy Instamart**, avoids unnecessary fees, and records who pays for each item.
+## Demo history
 
----
+**For the hackathon, the team manually loads a few weeks of fixed, fictional orders into the demo database.** Onboarding does not scan anyone's shopping history. Looking up a single recent purchase after checkout is a separate, optional step.
 
-## 1. Joining and Shared Stock
+Use dates relative to the demo day so the example remains reproducible. The table shows a sample four-week history for shared stock. Each listed date represents a delivered purchase requested by a person.
 
-**Flatmates** join in the Telegram group. Saarthi learns how many people live in the flat, which brands they prefer and which language each person uses.
+| Item | Pack per purchase | Days before demo | What Saarthi should infer |
+| --- | --- | --- | --- |
+| Poha | 500 g | 27, 20, 13, 6 | Usually lasts a week. A good candidate tomorrow. |
+| Mustard oil | 1 L | 26, 12 | Roughly a fortnight between purchases, with little history so far. |
+| Detergent | 3 L | 21 | One purchase cannot establish a six-month cycle. Use a household estimate of 180 days and leave it out. |
+| Milk | 1 L | 3, 2, 1 | Perishable. Add only on request. |
 
-**The cook** joins the same group:
+Record the household, buyer, shop, purchase date, delivery state, product, brand, quantity, unit, amount, ownership and request source. Give sample orders distinct IDs. Keep demo records separate from real accounts and balances. Mark historical demo expenses settled so they do not create fresh Sunday debts.
 
-1. The admin adds the cook using their phone number or Telegram account. If Telegram does not allow this, the admin sends the cook the group's invite link.
-2. Saarthi sees the new person and asks: *"Is this the cook?"*
-3. The admin taps **Yes** and chooses the cook's language.
+For the **cook conflict** example, use a separate scenario where the flat received 2 L of oil three days ago. Do not silently mix that purchase into the fortnightly example.
 
-If the cook was already in the group, the admin replies to one of the cook's messages with `/cook`. A person is either a flatmate or the cook, never both.
+## Learning when to reorder
 
-The cook needs a Telegram account.
+Track purchases by household, product and owner. Normalize comparable units so a 3 L bottle and a 1 L bottle yield different replenishment estimates. Preserve regional names and the original request. An empty normalized string cannot match any product. For example, दूध means milk and must never match rice.
 
-**Shared stock** is updated after every order placed through Saarthi. For each item, it stores:
+- Start with the flat's regular items and known pack lifetimes. If evidence is weak, ask or skip the suggestion.
+- Estimate consumption from quantities and intervals between **human-requested** refills. Record confidence and revise estimates as further purchases arrive. A reorder date is only an approximation of when stock ran out.
+- Include early purchases in remaining supply. Keep them out of the ordinary refill interval calculation so Saarthi cannot teach itself to buy more often.
+- Give direct stock corrections priority. If the cook says half the oil remains, update the estimate. An unusual week with guests should not permanently double the forecast.
+- Keep common and personal supplies separate. Exclude cancelled orders and avoid treating an unverified draft as confirmed consumption.
 
-- the name, pack size and quantity;
-- when it was bought and who ordered it;
-- whether it is on the way or already in the flat;
-- how long it should last for this number of flatmates;
-- its owner, if it is personal.
+## Checking a request
 
-Personal items are kept apart from flat stock. Charu's own milk does not stop the flat from ordering common milk.
+1. Resolve the item, quantity and owner. Cook requests default to common unless someone is named. Ask flatmates about ambiguous ownership using [the split rules](splits-and-settlement.md#1-common-or-personal).
+2. Check recent purchases, estimated remaining quantities and incoming orders. Personal milk cannot block a shared milk request. Distinguish an order on the way from an item in the kitchen.
+3. If there is a conflict or a detail needs clarification, call the cook privately for a cook request. For a group request, ask the requesting flatmate. Keep an item if they confirm it is needed. Never silently discard a requested item based on age alone.
+4. Apply corrections and additions before comparing. If the entire request is resolved without a purchase, stop and tell the requester.
 
----
+## Comparing the two shops
 
-## 2. The Cook Asks in Chat
+Use the current buyer's **Zepto and Swiggy Instamart** accounts for the same address. Both integrations belong in the hackathon.
 
-The cook sends a **text or voice note** in the group whenever something is running low. There is no fixed time.
+1. Match the requested amount and any required brand. Compare acceptable brands by unit price and the cost of enough whole packs. Disclose substitutions and ask before relaxing a requirement.
+2. Quote the full requested basket at each shop. Include delivery, handling, small-cart charges, discounts and applicable coupons. A missing product makes a quote incomplete.
+3. For each shop, also evaluate useful non-perishable staples that remove a fee. Requote each candidate with the extra item. Verify the fees actually removed and any coupon change.
+4. Compare the resulting alternatives across both shops. Preserve the cheapest complete requested-only basket as the baseline. Show what a recommended early purchase changes relative to that baseline.
+5. Identify each shop by name. If only one quote is usable, report the failure and say which shop returned a quote and that no comparison was possible. If neither works, state that the request cannot be processed and stop. See [provider checks](architecture.md#limits-and-open-risks).
 
-1. **Saarthi understands the message** in the cook's language and makes a list of items.
-2. **Saarthi checks recent orders.** If something was bought recently, it asks the cook to look again:
-   > *"Didi, 2 litre sarson ka tel 3 din pehle hi aaya tha. Ek baar upar wale shelf mein check kar lijiye. Kya phir bhi chahiye?"*
-3. **The cook answers.**
-   - If they found it, the item is removed.
-   - If it is really finished, the item stays, and the cart shows that the cook checked.
-4. **The confirmed list moves on** to the price comparison, and then Saarthi posts the cart.
+## Choosing a useful staple
 
-Saarthi replies with text and a voice note, so the cook can read or listen. Items from the cook are **common**, unless the cook names a flatmate.
+Only add a shared staple to a cart that already contains a common item. Exclude perishables, personal purchases, items already requested or declined, and supplies already sufficient or on the way. Prioritize items likely to run out soon. A detergent purchase months away is ineligible unless someone explicitly requests it.
 
----
+Prefer a lower payable total. A useful early purchase may increase today's bill within the flat's **monthly budget for early purchases**. Show both the fee removed and the additional cash required. Count only positive incremental spend against that budget. For example, ₹455 payable instead of ₹435 uses ₹20 of the allowance. Recompute while editing and count the purchase once when recorded. If the allowance is insufficient, leave the item out unless the flatmates explicitly request it.
 
-## 3. A Flatmate Asks in the Group
+### Worked example with an edit
 
-Any flatmate can write or send a voice note in the group, in any supported language: *"Bhai coffee aur 2 brown bread add kar do"* or *"Add curd and eggs"*.
+These are sample quotes for the demo. The flat needs ₹400 of groceries on Instamart. Delivery costs ₹35 below ₹450. The team has supplied the history above and at least ₹20 of early-purchase budget remains.
 
-1. **Recent-order check:** if someone bought the same item recently, Saarthi says so and asks whether it is still needed.
-2. **Common or personal check:** if the message says who the item is for, Saarthi uses that. If not, it asks with buttons. An item without an answer is not ordered.
+| Draft | Instamart items | Fee | Instamart payable | Comparable Zepto total |
+| --- | ---: | ---: | ---: | ---: |
+| Requested groceries | ₹400 | ₹35 | ₹435 | ₹460 |
+| With suggested poha | ₹455 | ₹0 | ₹455 | ₹480 |
+| After a flatmate requests ₹56 milk, without poha | ₹456 | ₹0 | ₹456 | ₹470 |
 
-The full rules are in [Common or Personal?](splits-and-settlement.md#1-common-or-personal)
+The first draft suggests poha because it is due soon. The flat gets a ₹55 pack for ₹20 more today. Show ₹35 in fees avoided separately from the extra spend.
 
----
+Milk now clears the threshold. Drop the suggested poha, reprice both shops and update the **same** Telegram draft. The final cart uses ₹0 of the early-purchase allowance. If a flatmate explicitly asks for poha, it becomes a requested item and stays in the cart.
 
-## 4. Comparing Zepto and Swiggy Instamart
+## Review and purchase history
 
-Saarthi checks both shops at the same time, using **this week's buyer's accounts**.
-
-- **Right amount for the flat:** "atta" becomes a suitable pack size for the number of flatmates. A personal item is sized for one person.
-- **Fair price comparison:** prices are compared per kg or litre, so a small pack does not look cheaper than it is.
-- **Coupons:** available coupons are included.
-- **Real total:** Saarthi compares the final amount to pay, including delivery, handling and small-cart fees.
-
-**First version:** only Zepto is used, so there is no comparison yet. Swiggy Instamart will be added later.
-
-If the buyer has connected only one shop, Saarthi uses that shop and tells the group that no comparison was possible.
-
----
-
-## 5. Avoiding Fees With a Useful Item
-
-Shops often add a fee when a cart is just below a limit. Instead of paying it, Saarthi can suggest something the flat will use anyway and that will not spoil, such as salt, dal, detergent, dishwash gel, tea or poha.
-
-1. Saarthi checks whether the cheaper cart has a fee that can be avoided.
-2. It looks at the flat's list of regular items and skips anything already in stock.
-3. It chooses the smallest useful item that removes the fee.
-4. It shows the calculation, and the flatmates can remove the item:
-   > *"Adding ₹55 dishwash gel removes the ₹35 fee, so it really costs ₹20."*
-
-The extra item is **common**. Saarthi adds one only when the order already has a common item. If flatmates add more to the cart, Saarthi checks again whether the extra item is still needed.
-
----
-
-## 6. Open Cart, Final Yes and Payment
-
-1. **The cart is posted in the group**, with the total, the savings, and which items are common or personal. Saarthi asks: *"Does anyone want to add something?"*
-2. **Flatmates add items in chat.** New items go through the same checks, and the cart is updated.
-3. **The buyer gives the final yes** by tapping **Place order**. If the buyer is busy or has not seen the message, any flatmate can [change the buyer](splits-and-settlement.md#if-the-buyer-is-busy).
-4. **Saarthi checks the price once more.** If it changed, the buyer must confirm again.
-5. **The buyer pays the shop.** Any payment link is posted in the group with the buyer tagged.
-6. **After the shop confirms the order**, Saarthi updates the stock and savings, and posts each person's share in the group.
-
----
-
-## Walkthroughs
-
-The flat has four flatmates: Aman, Bela, Charu and Dev. Walkthrough A is a separate example. Walkthroughs B and C happen in the same week and match the [worked example](splits-and-settlement.md#5-worked-example).
-
-### Walkthrough A: The cook asks, and a repeat purchase is avoided
-
-1. **5:00 PM, flat group (Hindi):**
-   > **Cook (voice note):** *"Sarson ka tel, atta aur tamatar khatam ho gaye hain."*
-   >
-   > **Saarthi:** *"Didi, 2 litre sarson ka tel 3 din pehle hi aaya tha. Upar wale shelf mein check kar lijiye. Kya phir bhi chahiye?"*
-   >
-   > **Cook:** *"Haan mil gaya! Bas atta aur tamatar mangwa dijiye."*
-2. **5:02 PM, price comparison:**
-   - **Zepto:** ₹465, including ₹35 in fees.
-   - **Swiggy Instamart:** ₹405, including ₹35 in fees. Delivery and handling are free from ₹430.
-   - **Useful extra item:** dishwash gel for ₹65 brings the items from ₹370 to ₹435. The ₹35 fee is removed, so the total is **₹435**. The flat gets a ₹65 item for ₹30 more.
-3. **5:03 PM, flat group:** Saarthi posts the cart and asks if anyone wants to add something. Nobody does.
-4. **5:10 PM:** Aman, this week's buyer, taps **Place order** and pays using the link in the group.
-5. **5:12 PM, flat group:** the shop confirms the order. Everything is common, so each flatmate's share is **₹108.75**. The flat saved **₹395**: ₹300 of oil not bought twice, ₹60 from the cheaper shop and ₹35 in fees.
-
-### Walkthrough B: A flatmate orders common and personal items
-
-1. **Monday, 9:15 PM, flat group:**
-   > **Dev:** *"Add bread, eggs and coffee. Also shampoo for Charu."*
-2. **Saarthi asks:** *"Are bread, eggs and coffee common or personal?"* Dev taps **Common**. The shampoo is already marked as Charu's, and Charu is tagged.
-3. **Price comparison:** Zepto costs ₹540 and Swiggy Instamart costs ₹588. Zepto is ₹48 cheaper. Its ₹20 handling fee cannot be avoided, so no extra item is added.
-4. **Aman places the order and pays ₹540:** ₹400 for common items, ₹120 for the shampoo and ₹20 in fees.
-5. **Saarthi posts the split:** Aman, Bela and Dev each have a share of ₹105. Charu's share is ₹225.
-
-### Walkthrough C: The buyer changes, and the flat settles
-
-1. **Thursday, 7:00 PM:** the cook asks for vegetables and curd. Saarthi posts the cart in the group.
-2. **Aman is travelling** and has not seen the message. Dev taps **Change buyer** and picks Bela.
-3. **Saarthi compares again** with Bela's accounts and posts the new total of ₹200, with no fees.
-4. **Bela places the order and pays.** Each person's share is ₹50.
-5. **Sunday, 10:00 AM:** Saarthi posts the settlement. Charu pays Aman ₹275, Dev pays Aman ₹110, and Dev pays Bela ₹45.
+- Give flatmates **one hour** from the first draft. Each edit starts with the current human requests, excluding previous automatic suggestions. Recheck ownership, stock, shop selection and fees. Keep the deadline.
+- The buyer gets a summary call and a final approval call, even for an unchanged cart. Checkout takes place in the chosen shop app.
+- Keep **Order placed** on the group card. A flatmate may tap hours or days later. Use the purchase timestamp when available and keep acknowledgement time separate.
+- [Match the purchase](architecture.md#matching-a-purchase) if possible. Record actual items when a reliable match exists. Otherwise mark the acknowledged draft unverified. A repeated tap must never increase inventory twice.
+- Preserve delivery state. A user confirming placement does not prove that groceries have arrived. No mandatory second acknowledgement is needed.

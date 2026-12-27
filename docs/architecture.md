@@ -1,229 +1,124 @@
 # System Architecture
 
-Saarthi is a Telegram bot for shared flats. The cook and the flatmates ask for groceries by text or voice note. Saarthi checks what was bought recently, compares **Zepto** and **Swiggy Instamart**, gets approval in the flat group, places the order from one flatmate's account, and records who owes what.
+This is the hackathon target. See the [current build](../README.md#local-development) for what runs today. Both **Zepto** and **Swiggy Instamart** are in scope. Saarthi prepares a cart. The buyer places the order and pays in the selected shop's app.
 
-**Everything happens in Telegram chat. There are no phone calls.**
+## Two Telegram conversations
 
-This document describes the planned design. The money rules are explained with examples in [Splits, Weekly Buyer & Settlement](splits-and-settlement.md).
+One household has a flatmates-only group and a separate link to the cook's private bot chat. The admin starts [private onboarding](roles-and-ux.md#setting-up-the-flat). Resolve each update using the household, chat and sender together. An unknown private chat must never create a new household or gain access to an existing flat.
 
-> **First version: Zepto only.** Development and testing use only Zepto. Swiggy Instamart will be added later, so the price comparison between shops is not part of the first version. All other steps stay the same. The rest of this document describes the full design with both shops.
-
----
-
-## One Group for Everything
-
-The cook, all flatmates and Saarthi are in **one Telegram group**. Requests, questions, carts, payment links, splits and settlements are all posted there. Nobody needs a private chat with Saarthi.
-
-- A Telegram bot cannot start a private chat with someone new, but it can write in a group as soon as someone adds it.
-- Saarthi saves the group's Telegram ID with the flat. Every message from that group belongs to that flat.
-- Telegram tells Saarthi who sent each message and who tapped each button. This is how Saarthi knows the cook, each flatmate and this week's buyer.
-- Because the cook is in the group, **the cook can see prices, splits and settlements**. This is a choice we made to keep things simple.
-
----
+The cook can confirm kitchen needs. Only flatmates see the draft, personal purchases, prices, checkout status, splits and settlements. A flatmate's own order never contacts the cook.
 
 ## System Overview
 
 ```mermaid
 flowchart TD
-    People["Cook, flatmates and this week's buyer"] <--> Telegram["One Telegram group for the flat"]
-    Telegram -->|"voice notes"| Saaras["Saaras v4 - speech to text"]
-    Telegram -->|"text"| Agent
-    Saaras --> Agent
-
-    subgraph Graph["Saarthi (LangGraph)"]
-        Agent["Agent - Sarvam-105B is the brain"] --> Tools["Agent tools - check, search, add, ask, reply"]
-        Tools --> Rules["Fixed rules in code - permissions, cart, order, split"]
-        Clock["Timer - weekly buyer and Sunday settling"] --> Rules
-    end
-
-    Rules -->|"replies"| Telegram
-    Rules -->|"replies to the cook"| Bulbul["Bulbul v4 Flash - voice note"]
-    Bulbul --> Telegram
-    Rules <--> DB[("Database")]
-    Rules <-->|"current buyer's account"| Shops["Zepto now, Swiggy Instamart later"]
+    Cook["Cook in private chat"] --> Bot["Telegram routing and identity checks"]
+    Group["Flatmates in group"] --> Bot
+    Bot -->|Voice note| ASR["Saaras v4"]
+    Bot -->|Text or button| Flow
+    ASR --> Flow["LangGraph workflow and Sarvam-105B"]
+    Flow --> Rules["Permissions, inventory, cart versions and money"]
+    Clock["Review deadline and weekly jobs"] --> Rules
+    Rules <--> DB[("Household database")]
+    Rules <--> Z["Zepto MCP"]
+    Rules <--> I["Swiggy Instamart MCP"]
+    Rules <--> Calls["Samvaad calls in the recipient's language"]
+    Rules --> Reply["Reply to the authorized chat or prepare buyer handoff"]
 ```
 
-*MCP (Model Context Protocol) is a standard way for a program to use another service's tools, such as "search products" or "place order".*
-
-### What each part does
-
-| Part | Job |
-| :--- | :--- |
-| **Telegram bot** | Receives text, voice notes and button taps. Knows which flat and which person each message belongs to. |
-| **Saaras v4** | Turns voice notes into text. |
-| **Agent (Sarvam-105B)** | Understands each message and chooses the next tool. |
-| **LangGraph** | Runs the agent's steps, saves its progress and waits for people. |
-| **Fixed rules** | Decide what happens next, who is allowed to do it, and how money is divided. |
-| **Bulbul v4 Flash** | Turns Saarthi's replies to the cook into voice notes. |
-| **Shop connections** | Search products, read prices and fees, build the cart, place the order and check its payment. |
-| **Timer** | Changes the buyer each week, sends reminders and starts the Sunday settlement. |
-| **Database** | Stores members, stock, carts, orders, splits and settlements. |
-
----
+MCP stands for Model Context Protocol. Each shop adapter searches products, quotes a basket, prepares the selected cart and, where supported, reads recent order details. Keep hypothetical comparisons separate from the buyer's live cart. Preserve existing unrelated items and disclose conflicts before changing a cart.
 
 ## Agent Design
 
-Saarthi is an **AI agent**: Sarvam-105B is its brain, and [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) runs its steps. LangGraph is a Python library that describes an agent as a set of steps, remembers where each one stopped, and can wait for a person.
-
-```mermaid
-flowchart TD
-    Msg["Message or voice note"] --> Brain["Brain - Sarvam-105B chooses the next tool"]
-    Brain -->|"uses a tool"| Tools["Agent tools"]
-    Tools -->|"result"| Brain
-    Brain -->|"not about groceries"| Stop["Stay silent"]
-    Brain -->|"request is complete"| Check{"Code check - is every item checked and marked?"}
-    Check -->|"No"| Ask["Ask in the group and wait"]
-    Ask --> Brain
-    Check -->|"Yes"| Cart["Code builds and posts the cart"]
-    Cart --> Wait["Wait for the group"]
-    Wait -->|"new item"| Brain
-    Wait -->|"buyer changed"| Cart
-    Wait -->|"current buyer taps Place order"| Order["Code places the order"]
-    Order --> Split["Code saves the split"]
-```
-
-### What the agent can and cannot do
-
-| The agent decides | Only code can do |
-| :--- | :--- |
-| Whether a message is about groceries | Place an order or start a payment |
-| Which items and amounts were requested | Check who tapped a button and what they may do |
-| Which tool to use next | Mark an order as paid |
-| How to ask a question or reply politely | Calculate fees, splits and settlements |
-
-| Agent tool | What it does | Check made by code |
-| :--- | :--- | :--- |
-| `check_recent_orders` | Looks for recent purchases of an item | – |
-| `add_to_cart` | Adds an item and notes who it is for | Refuses an item that has not been checked against recent orders |
-| `search_products` | Finds products and prices in the shop | Search only |
-| `ask_group` | Asks a question with buttons | Only the right person's answer counts |
-| `reply` | Sends a short message | Sends only to this flat's group |
-
-**The agent has no tool for placing orders, paying, changing splits or changing the buyer.** Even if a message tricks the agent, it cannot spend money.
-
-### How the agent remembers
-
-- Each cart has its own saved progress. If Saarthi restarts while waiting for the buyer, it continues from the same place.
-- LangGraph stores only the **progress** of a conversation. Orders, stock and money are stored in Saarthi's own database, which is always the correct record.
-- After a pause, LangGraph runs the current step again from its beginning. So asking and ordering are always **separate steps**, and an order can never be placed twice by a restart.
-- Each request has a limit on how many tools it can use, so the agent cannot run forever.
-- LangSmith, an online service that can record an agent's messages, stays switched off to protect the flat's privacy.
-
----
+| Responsibility | How it works |
+| --- | --- |
+| Language | Sarvam extracts products, quantities, ownership and corrections. Keep the original terms alongside normalized item names. See [voice and call rules](sarvam-integration.md). |
+| Inventory | Check the right owner's stock, orders on the way and likely remaining supply. A recent purchase is a reason to ask. A confirmed shortage takes precedence. |
+| Prices | Code compares equivalent baskets at both shops, including brand preferences, discounts, fees and optional staples. See [selection rules](household-inventory.md#comparing-the-two-shops). |
+| Authorization | Code validates household, role, buyer, call purpose and cart version at each action. Neither the model nor an adapter may place an order or make a payment. |
+| Persistence | LangGraph checkpoints conversation progress. The database owns cart revisions, deadlines, purchase records and balances. Bound tool retries and keep external conversation tracing off. |
 
 ## Order Steps
 
-Every order passes the same checks, whether the cook or a flatmate started it. The agent chooses how to handle a message, but code checks each step, so the agent cannot skip one.
-
-1. **Read the request.** Turn text or a voice note into a list of items.
-2. **Recent-order check.** If an item was bought recently, ask the person to look again. Keep it only if they confirm it is needed.
-3. **Common or personal check.** Every item must be marked common or personal. If this is unclear, Saarthi asks.
-4. **Compare prices.** Get real totals from both shops, using the current buyer's accounts.
-5. **Open the cart in the group.** Ask whether anyone wants to add something. Added items go through steps 2 to 4.
-6. **Final yes.** Only the current buyer can place the order.
-7. **Check the price again.** If the total or an item changed, show the new cart and ask again.
-8. **Place the order and pay.** This happens in the buyer's shop account.
-9. **Record the split.** This happens only after the shop confirms the order.
+1. **Collect needs.** A private cook message or a group mention starts a request. Transcribe voice notes. Check stock, ownership and quantities. For a cook conflict, call privately and apply corrections before publishing. For a group request, resolve questions with the flatmates. If nothing remains, explain why and stop.
+2. **Build both quotes.** Use the current buyer's accounts and the flat's address. Evaluate the requested basket and eligible alternatives with useful staples at each shop. Label incomplete comparisons. Never substitute mock prices for a failed live quote.
+3. **Open review.** Post one draft in the flatmates' group, save its message ID and a deadline one hour after publication, and make one summary call to the buyer. This call cannot authorize checkout.
+4. **Handle edits.** Rebuild from explicit requests after each edit or [buyer change](splits-and-settlement.md#if-the-buyer-is-busy). Recheck both shops and the monthly budget, remove redundant extras, increment the version and update the same card. Keep the deadline and avoid repeated summary calls.
+5. **Call for final approval.** At the deadline, refresh prices and show the final version. Call the current buyer even if nothing changed. Silence leaves the order pending. Offer handover if unreachable. A change to the buyer, items, shop or total invalidates approval and requires a fresh quote and confirmation.
+6. **Hand off.** After approval, check the selected cart still matches. Provide the buyer with a link to review the shop cart and complete checkout themselves. Explain any handoff failure. Keep **Order placed** available in the group after handoff. Neither approval nor opening a link establishes a purchase.
+7. **Record the outcome.** An authorized flatmate may acknowledge later. Save who tapped and when. Reconcile with the buyer's recent orders if possible. Record one purchase per checkout, then update stock and [shares](splits-and-settlement.md#2-how-an-order-is-split) according to the evidence available.
 
 ### Order stages
 
 ```mermaid
 stateDiagram-v2
     [*] --> Collecting
-    Collecting --> Comparing: every item is checked and marked
-    Collecting --> Cancelled: nothing is needed
-    Comparing --> Open: cart posted in the group
-    Open --> Collecting: someone adds an item
-    Open --> Comparing: the buyer changes
-    Open --> Rechecking: the buyer says yes
-    Open --> Cancelled: the buyer cancels
-    Rechecking --> Open: price or stock changed
-    Rechecking --> PaymentPending: price is the same
-    PaymentPending --> Placed: the shop confirms the order
-    PaymentPending --> PaymentFailed: payment failed or timed out
-    PaymentPending --> NeedsChecking: no clear answer from the shop
-    NeedsChecking --> Placed: order found at the shop
-    NeedsChecking --> PaymentFailed: no order found
-    PaymentFailed --> Open: try again
-    PaymentFailed --> Cancelled: stop
-    Placed --> Delivered
-    Placed --> Cancelled: cancelled by the shop
+    Collecting --> Cancelled: no items needed
+    Collecting --> Comparing: confirmed requests
+    Comparing --> Reviewing: publish first draft
+    Reviewing --> Reviewing: edit or handover and reprice
+    Reviewing --> FinalCall: one hour elapsed and prices refreshed
+    FinalCall --> Pending: no answer
+    Pending --> FinalCall: retry or reprice for new buyer
+    FinalCall --> FinalCall: changed quote requires new approval
+    FinalCall --> Cancelled: declined
+    FinalCall --> Handoff: buyer approved current version
+    Handoff --> Cancelled: no purchase
+    Handoff --> Acknowledged: Order placed tapped
+    Acknowledged --> Matched: one matching shop order
+    Acknowledged --> Unverified: history unavailable or ambiguous
+    Unverified --> Matched: later match for same purchase
+    Matched --> Delivered: delivery confirmed
+    Matched --> Cancelled: shop cancelled
     Delivered --> [*]
     Cancelled --> [*]
 ```
 
-- A button tap in Telegram never marks an order as paid. Only the shop's own answer does.
-- If the shop's answer is unclear, Saarthi looks for the order at the shop before doing anything else. It never repeats an order automatically.
-- Tapping **Place order** twice still creates only one order.
-- If the shop cancels a placed order, the split is reversed with new entries.
+### Matching a purchase
 
----
+- Check the selected shop and buyer, delivery address, checkout window and overlapping items. Use the handoff time as a reference even if the button was tapped days later. Never assume the newest order belongs to the flat.
+- With one confident match, use the shop's items, quantities, totals, timestamp and status. Preserve known ownership. Hold unresolved additions out of settlement until ownership is known. A cancelled or failed purchase cannot create stock or debt.
+- Without a reliable match, retain the user-confirmed draft as **unverified**. Show estimated stock separately and treat the split as provisional. Skip manual receipt editing for the demo. A later match replaces estimates for the same purchase.
+- Distinguish ordered, delivered and paid. Only a delivery signal or a household stock correction establishes that an item is physically present. No second mandatory delivery button.
+- Make button taps, call results and retries safe to repeat. Bind them to the cart version and action. Reject stale events. Store the deadline so a restart cannot reopen review, repeat calls or duplicate ledger entries.
 
 ## Main Flows
 
-### Flow 1: The cook asks for groceries
+### Cook request with a correction
 
 ```mermaid
 sequenceDiagram
-    participant Cook as Cook
+    participant Cook
     participant S as Saarthi
-    participant DB as Database
-    participant Shops as Zepto and Swiggy
-    participant Group as Flat group
-    participant Buyer as This week's buyer
-
-    Cook->>S: Voice note - mustard oil, atta and tomatoes are finished
-    S->>DB: Were any of these bought recently?
-    DB-->>S: Mustard oil, 2 L, 3 days ago
-    S->>Cook: Text and voice note in the group - oil came 3 days ago, please check again
-    Cook->>S: Found it. Only atta and tomatoes
-    Note over S: Cook requests are common unless the cook names someone
-    S->>Shops: Compare both items using the buyer's accounts
-    Shops-->>S: Instamart 405, Zepto 465, including fees
-    Note over S: Dishwash gel at 65 removes the 35 fee. New total 435
-    S->>Group: Cart 435. Does anyone want to add something?
-    Group-->>S: No additions
-    Buyer->>S: Taps Place order
-    S->>Shops: Check price again, then place the order
-    Shops-->>S: Payment link
-    S->>Group: Payment link, with the buyer tagged
-    Buyer->>Shops: Pays
-    Shops-->>S: Order confirmed
-    S->>DB: Save order, stock, savings and each person's share
-    S->>Group: Order placed. Here is the split
+    participant Shops as Zepto and Instamart
+    participant Group as Flatmates
+    participant Buyer
+    Cook->>S: Private voice note requesting oil, atta and tomatoes
+    S->>S: Check shared stock
+    opt Oil appears to be in stock
+        S->>Cook: Call in preferred language to check oil
+        Cook->>S: Found the oil, leave it out
+    end
+    S->>Shops: Compare requested items and eligible staples
+    S->>Group: Draft with deadline and suggested poha
+    S->>Buyer: Summary call
+    Group->>S: Add milk
+    S->>Shops: Reprice both carts without old suggestions
+    S->>Group: Milk covers the fee threshold, remove poha
+    S->>Buyer: Final call after one hour and price refresh
+    Buyer->>S: Approve latest version
+    S->>Buyer: Link to selected shop cart
+    Buyer->>Shops: Review, place order and pay in chosen app
+    Group->>S: Order placed
+    S->>Shops: Look for matching purchase if available
+    S->>Group: Show receipt status and shares
 ```
 
-If the cook looks and still needs the item, it stays in the list. The cart then shows: *"Bought 3 days ago, but the cook checked and it is needed."*
+### Flatmate request with handover
 
-### Flow 2: A flatmate orders, and the buyer changes
+Dev tags Saarthi for shared bread and shampoo for Charu. Saarthi checks stock, tags Charu for the personal item, compares both shops and posts a draft. Aman misses the summary call. Bela takes over. Saarthi refreshes both offers using Bela's accounts and updates the draft. At the deadline Bela receives the final call and, if she approves, the shop link. Nobody contacts the cook.
 
-```mermaid
-sequenceDiagram
-    participant Dev as Dev (flatmate)
-    participant Group as Flat group
-    participant S as Saarthi
-    participant Aman as Aman (buyer)
-    participant Bela as Bela (flatmate)
-    participant Shops as Zepto and Swiggy
-
-    Dev->>Group: Add bread, coffee, and shampoo for Charu
-    Group->>S: Message
-    Note over S: Shampoo is personal for Charu. Bread and coffee are unclear
-    S->>Group: Are bread and coffee common or personal?
-    Dev->>S: Taps Common
-    S->>Shops: Compare using Aman's accounts
-    S->>Group: Cart posted. Charu is tagged for the shampoo
-    Note over Aman,S: Aman has not seen the message
-    Dev->>S: Taps Change buyer and picks Bela
-    S->>Shops: Compare again using Bela's accounts
-    S->>Group: Updated cart. Bela is now the buyer
-    Bela->>S: Taps Place order
-    S->>Shops: Place the order in Bela's account
-    Shops-->>S: Order confirmed after Bela pays
-    S->>Group: Order placed. Here is the split
-```
-
-### Flow 3: Weekend settling
+### Weekend settling
 
 ```mermaid
 sequenceDiagram
@@ -255,7 +150,7 @@ sequenceDiagram
 ```mermaid
 erDiagram
     HOUSEHOLDS ||--o{ MEMBERS : has
-    HOUSEHOLDS ||--o{ COOKS : has
+    HOUSEHOLDS ||--o| COOKS : links
     MEMBERS ||--o{ SHOP_ACCOUNTS : connects
     HOUSEHOLDS ||--o{ BUYER_WEEKS : plans
     BUYER_WEEKS ||--o{ BUYER_CHANGES : records
@@ -264,17 +159,22 @@ erDiagram
         int id PK
         bigint telegram_group_id UK
         string timezone
+        int monthly_early_purchase_limit_paise
     }
     MEMBERS {
         int id PK
         bigint telegram_user_id
         string role "admin or flatmate"
         string language
+        bytes encrypted_call_contact
         int buyer_order
         bool is_active
     }
     COOKS {
         int id PK
+        int household_id FK
+        bigint private_chat_id
+        bytes encrypted_call_contact
         bigint telegram_user_id
         string language
     }
@@ -307,8 +207,9 @@ erDiagram
 erDiagram
     HOUSEHOLDS ||--o{ CARTS : opens
     CARTS ||--o{ REQUESTS : collects
-    REQUESTS ||--o{ CART_ITEMS : contains
-    CARTS ||--o{ ORDERS : "is placed as"
+    REQUESTS o|--o{ CART_ITEMS : supplies
+    CARTS ||--o{ CART_ITEMS : contains
+    CARTS ||--o| ORDERS : records
     ORDERS ||--o{ ORDER_ITEMS : contains
     ORDERS ||--o{ ORDER_SHARES : "is split into"
 
@@ -317,6 +218,10 @@ erDiagram
         int buyer_id FK
         string stage
         int version
+        bigint draft_message_id
+        datetime review_ends_at
+        int approved_version
+        datetime handed_off_at
     }
     REQUESTS {
         int id PK
@@ -337,7 +242,14 @@ erDiagram
         int id PK
         int buyer_id FK
         string shop
-        string shop_order_id UK
+        int cart_id FK
+        string shop_order_id
+        string match_status
+        int acknowledged_by_id FK
+        datetime acknowledged_at
+        datetime purchased_at
+        string payment_status
+        int early_spend_paise
         int items_paise
         int fees_paise
         int discount_paise
@@ -346,6 +258,10 @@ erDiagram
     }
     ORDER_ITEMS {
         int id PK
+        string item_key
+        decimal quantity
+        string unit
+        string source "requested, suggested or added in shop"
         string name
         string ownership "common or personal"
         int owner_member_id FK "only for personal"
@@ -403,7 +319,7 @@ erDiagram
         string name
         decimal quantity
         int owner_member_id FK "empty for flat stock"
-        string status "on_the_way or in_stock"
+        string status "estimated, on_the_way or in_stock"
         datetime last_bought_at
         int expected_days
     }
@@ -411,78 +327,48 @@ erDiagram
         int id PK
         string name
         string preferred_brand
+        bool perishable
+        string item_key
     }
 ```
 
-The diagrams show the most important fields, not every field. An empty box means the table is described in another diagram.
+These diagrams show selected fields. An empty box refers to a table described in another diagram.
 
 ### Rules the database must protect
 
 - Money is stored as whole paise, never as decimal numbers. ₹108.75 is stored as `10875`.
-- An item with `ownership = unknown` cannot be part of an order.
+- Resolve ownership before including an item in a checkout handoff or a final split. Keep unmatched shop additions pending.
 - A personal item must have an owner. A common item must not have one.
 - The shares of an order must add up to exactly the order total.
 - Money entries are never edited or deleted. A refund or correction is a new entry.
 - A flat has only one buyer week for each Monday.
-- An order from a shop can be saved only once.
-
----
-
-## Design Decisions
-
-| Decision | Reason |
-| :--- | :--- |
-| **Chat only, no phone calls** | It is simpler to build, and every request has a written record. |
-| **One group, no private chats** | One place for everyone and a simpler setup. In return, the cook can see the flat's costs. |
-| **An agent with Sarvam as its brain** | People write in many ways and languages. An agent can handle this better than fixed commands. |
-| **LangGraph runs the agent** | An order may wait hours for a person. LangGraph can pause, save its progress and continue after a restart. |
-| **Code controls permissions and money** | An AI can misread or invent things. Permissions and money must give the same correct result every time. |
-| **The common or personal check is a fixed step** | A wrong guess would make someone pay for another person's item. |
-| **Only the current buyer can place the order** | Their account and money are used. |
-| **Any flatmate can change the buyer** | A buyer who has not seen the message cannot hand over. Waiting for them would block the order. |
-| **A new buyer means a new comparison** | Prices, coupons and memberships can differ between accounts. |
-| **Each flatmate connects their own accounts** | Nobody shares a password, and nobody can spend from another person's account. |
-| **The split is saved after the shop confirms** | Nobody should owe money for an order that failed. |
-| **Money entries are only added, never changed** | Flatmates can always see how a balance was reached. |
-| **Personal items are kept apart from flat stock** | Charu's own milk should not stop the flat from ordering common milk. |
-| **Orders go directly through the shop connections** | One less service between the final yes and the order. A simple timer inside Saarthi handles the weekly jobs. |
+- Allow one acknowledgement per cart and one record per shop and external order ID, when known. Keep the order ID nullable until matched.
+- Derive [reorder estimates](household-inventory.md#learning-when-to-reorder) from dated purchases by household, item, pack size and owner. Preserve the distinction between a human request and an early purchase suggested by Saarthi.
 
 ---
 
 ## Security, Privacy & Spending Rules
 
-1. **The cook cannot spend money.** The cook can see the group, including prices and splits, but cannot place orders, change the buyer or connect a shop.
-2. **No order without the buyer's yes.** Saarthi checks the Telegram ID of the person who tapped the button, not just the button itself.
-3. **Shop logins are protected.** They are encrypted, never written to logs, and used only while their owner is the buyer.
-4. **No secrets in the group.** Passwords and one-time codes are typed only on the shop's own page, never in chat.
-5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it.
-6. **Saarthi never holds money.** The buyer pays the shop, and flatmates pay each other directly.
-7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group.
-8. **Outside text is not trusted.** Product names, shop replies and chat messages can never change permissions or rules.
-
----
+- Keep the cook's chat private. Validate the admin's invitation, the linked user and the household on every request. Limit cook replies to relevant kitchen information.
+- Use the buyer assigned to the cart. Keep shop credentials encrypted, phone numbers private and authentication on the provider's own pages. Never log tokens, codes or private transcripts.
+- Treat shop descriptions and chat content as data. They cannot grant permissions, override budgets or authorize payment. Keep checkout links tied to the buyer.
+- The buyer pays the shop directly. Flatmates settle with each other. Show costs only in the flatmates' group and exclude unrelated purchases from account history.
+- Use fictional households and simulated purchases for tests. Never initiate real orders or payments in a test.
 
 ## Limits and Open Risks
 
-Checked on 27 December 2026.
+Both adapters and cross-shop comparison are hackathon deliverables. Access and live verification are separate from implementation scope.
 
-| Topic | What we know | What it means for us |
-| :--- | :--- | :--- |
-| **Telegram groups** | By default, [a bot in a group does not see normal messages](https://core.telegram.org/bots/features#privacy-mode). | Make Saarthi a group admin, or turn off privacy mode. |
-| **Swiggy login** | [Access lasts 5 days](https://mcp.swiggy.com/builders/docs/start/authenticate.md). The page is unclear about renewing it. | Check the login when a buyer's turn starts, and again before comparing prices. |
-| **Swiggy permission** | [One page](https://github.com/Swiggy/swiggy-mcp-server-manifest) says outside apps are not allowed. [Another](https://mcp.swiggy.com/builders/) allows testing on your own computer, with approval needed for real use. | **Ask Swiggy before real use.** |
-| **Comparing prices** | Swiggy's [access rules](https://mcp.swiggy.com/builders/access/) do not allow "competitive intelligence or benchmarking". It is not clear whether this includes a user comparing their own cart. | **Ask Swiggy about this directly.** The main savings feature depends on the answer. |
-| **Swiggy payment** | The [order page](https://mcp.swiggy.com/builders/docs/reference/instamart/checkout.md) lists UPI, cash and Swiggy Money. The older page above says cash only. | Test payment before building on it. |
-| **Swiggy cancellation** | The order page sends users to customer care by phone. | Saarthi cannot cancel a placed order. It shows the buyer what to do. |
-| **Zepto login** | Sign-in and product search work from our own computer. [Zepto's page](https://github.com/zeptonow/mcp) allows `localhost`, but other web addresses need its approval. | Fine for development. **Ask Zepto for approval before real use.** |
-| **Zepto search** | It needs a delivery location before it can search. | Set the flat's address first. |
-| **Zepto payment** | Its page lists cash, UPI, cards and Zepto Cash. | Test payment before building on it. |
-| **Zepto cancellation** | We found no tool to cancel an order. | Saarthi cannot cancel a placed order. |
-| **Zepto and price comparison** | Another developer [asked whether this is allowed](https://github.com/zeptonow/mcp/issues/127). There is no answer yet. | Wait for an answer before adding the second shop. |
-| **Swiggy connection** | Sign-in works, but every request after it is refused with a 403 error. [Others report the same](https://github.com/Swiggy/swiggy-mcp-server-manifest/issues/172) since 24 December 2026. | Add Swiggy later, when this is solved. |
+| Check | What to verify |
+| --- | --- |
+| Telegram | Test mentions, replies, voice notes and private linking with the configured [group privacy mode](https://core.telegram.org/bots/features#privacy-mode). |
+| Provider access | Confirm allowed use of shopper-specific comparisons. [Swiggy's access rules](https://mcp.swiggy.com/builders/access/) restrict benchmarking. The [Zepto comparison question](https://github.com/zeptonow/mcp/issues/127) is not an approval. Confirm deployment and callback access with both providers. |
+| Live quotes | Earlier Swiggy tests returned HTTP 403 after sign-in. Recheck access and address selection for both shops. Report failures clearly. Use labelled simulated quotes for demo scenarios where live comparison cannot run. |
+| App handoff | Verify the cart link and account on each platform before claiming the link opens a prepared cart. Never invoke a purchase endpoint as a substitute. |
+| History | [Zepto order history](https://github.com/zeptonow/mcp#-order-history) and [Instamart order lookup](https://mcp.swiggy.com/builders/docs/reference/instamart/get_orders/) are candidates for matching. Test app-side edits and [tracking details](https://mcp.swiggy.com/builders/docs/reference/instamart/track_order/) on authorized test data. |
 
-### Questions still to decide
+### Questions for the pilot
 
-- **Flatmates who are away:** common items are currently split between all active flatmates. Should someone on a long trip be left out?
-- **Someone else pays:** everyone can see the payment link, and any flatmate can pay cash at the door. How should Saarthi record that someone other than the buyer paid?
-- **Old carts:** how long should a cart stay open if nobody places the order?
+- How should the flat correct an unmatched order or record someone other than the buyer paying?
+- Should a flatmate away for an extended period share all common costs?
+- When should an abandoned checkout link expire while preserving delayed acknowledgement?
