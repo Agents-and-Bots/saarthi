@@ -172,6 +172,8 @@ stateDiagram-v2
 - A button tap in Telegram never marks an order as paid. Only the shop's own answer does.
 - If the shop's answer is unclear, Saarthi looks for the order at the shop before doing anything else. It never repeats an order automatically.
 - Tapping **Place order** twice still creates only one order.
+- A payment has 15 minutes. If it arrives later, Saarthi still notices it and warns the group if something was paid twice.
+- Items that were not ordered move to a new list, and the group is told. Nothing disappears silently.
 - If the shop cancels a placed order, the split is reversed with new entries.
 
 ---
@@ -496,6 +498,7 @@ Checked on 27 December 2026.
 | **Zepto login** | Sign-in and product search work from our own computer. [Zepto's page](https://github.com/zeptonow/mcp) allows `localhost`, but other web addresses need its approval. | Fine for development. **Ask Zepto for approval before real use.** |
 | **Zepto search** | It needs a delivery location before it can search. One request answers at most 5 searches and drops the rest without an error. | Set the flat's address first, and search in groups of 5. |
 | **Zepto fees** | Fees are only shown in the preview of a real cart in the buyer's account. [Zepto says](https://github.com/zeptonow/mcp) this cart is the same one the buyer sees in the app. | Saarthi never overwrites a cart that contains things it did not add. It tells the buyer instead. |
+| **Zepto accounts** | Zepto tells us the account's name, but not its phone number. | Saarthi shows the first name, so the flatmate can check that the right account is connected. |
 | **Zepto preview** | We have not seen a real preview yet. It needs a login that also allows carts and orders. | Until this is tested, Saarthi shows item prices and says that fees are not known. |
 | **Zepto payment** | Its tools offer cash, an online payment link, Zepto Cash and UPI Reserve Pay. | Test payment before building on it. |
 | **Zepto cancellation** | We found no tool to cancel an order. | Saarthi cannot cancel a placed order. |
