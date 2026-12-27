@@ -1,7 +1,5 @@
-"""Sarvam AI integrations: Saaras v4, Sarvam-105B, Bulbul v4 Flash, Samvaad, and Indus Cowork."""
+"""Sarvam AI integration: Saaras v4, Sarvam-105B and Bulbul v4 Flash."""
 
 from saarthi.sarvam.client import SarvamClient
-from saarthi.sarvam.cowork import IndusCoworkClient
-from saarthi.sarvam.samvaad import SamvaadVoiceClient
 
-__all__ = ["IndusCoworkClient", "SamvaadVoiceClient", "SarvamClient"]
+__all__ = ["SarvamClient"]

@@ -6,7 +6,7 @@ Your flatmates, your cook and Saarthi share one Telegram group. The cook sends a
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
-> **Status:** Early development. These documents describe the planned design. The current code is a first version and [does not match it yet](#what-the-current-code-does-not-do-yet).
+> **Status:** Early development. These documents describe the planned design. The code covers only the first build phase, joining and stock. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
 
 ---
 
@@ -124,43 +124,62 @@ Saarthi uses Python 3.12 and [`uv`](https://docs.astral.sh/uv/) for dependency m
 # 1. Install dependencies into .venv
 uv sync --python 3.12
 
-# 2. Configure environment variables
+# 2. Create your settings file, then add your Telegram bot token to it
 cp .env.example .env
 
-# 3. Run unit & API smoke tests
-uv run pytest -v
+# 3. Run the tests and the code style check
+uv run pytest
+uv run ruff check .
 
-# 4. Start the FastAPI webhook server (Samvaad & payment callbacks)
-uv run saarthi api
-
-# 5. Start the Telegram group bot (polling)
+# 4. Start the Telegram group bot
 uv run saarthi bot
 
-# Or run both together
+# Optional: a small web server with only a health check, or both together
+uv run saarthi api
 uv run saarthi all
 ```
+
+The tests use a pretend Telegram and a temporary database. They never contact a real service.
+
+### Try It in a Group
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token in `.env`.
+2. Start the bot, add it to a Telegram group and make it a group admin.
+3. Tap **Join**. The first Telegram group admin who joins becomes the Saarthi admin.
+
+| Command | What it does | Who can use it |
+| :--- | :--- | :--- |
+| `/start` | Sets up the flat and shows the **Join** button | Everyone |
+| `/brands Amul, Tata` | Saves your preferred brands | Flatmates |
+| `/cook` (as a reply to the cook's message) | Adds the cook | Admin |
+| `/stock` | Shows common and personal stock | Everyone |
+| `/staples` | Shows the regular items | Everyone |
+| `/staples add <name>`, `/staples remove <name>` | Changes the regular items | Admin |
 
 ### Project Layout
 
 ```text
 src/saarthi/
-├── api/          # FastAPI app & Samvaad / payment webhooks
-├── bot/          # Telegram group bot commands, voice/text handlers & cards
-├── db/           # Async SQLAlchemy models, SQLite/Postgres engine & repository
-├── domain/       # Inventory duplicate detection & dual-MCP fee-avoidance optimizer
-├── mcp_clients/  # Zepto MCP & Swiggy Instamart MCP clients (+ local mock mode)
-├── sarvam/       # Saaras v4, Sarvam-105B, Bulbul v4 Flash, Samvaad & Indus Cowork
-└── services/     # End-to-end household orchestration
+├── main.py           # Starts the bot, the web server, or both
+├── permissions.py    # Who may do what
+├── languages.py      # Languages a person can choose
+├── logging_setup.py  # Logs that never contain the bot token
+├── api/              # Web server with a health check
+├── bot/              # Telegram messages, commands and buttons
+├── db/               # Tables, database connection, and reading and saving data
+├── domain/           # Recent-order check and price comparison (not used by the bot yet)
+├── mcp_clients/      # Zepto and Swiggy Instamart connections (not used by the bot yet)
+└── sarvam/           # Sarvam AI connection (not used by the bot yet)
 ```
 
 ### What the Current Code Does Not Do Yet
 
-The first version of the code was written before this design. These parts still need to change:
+The bot can set up a flat, add flatmates and the cook, and show the stock and regular items. These parts are still missing:
 
-- It still includes phone calls (Samvaad) and Indus Cowork. The new design uses neither.
-- It has no common or personal check, weekly buyer, cost splits or settlement.
-- **Confirm & Pay** marks an order as paid without a payment or an order at the shop.
-- The payment web address accepts requests without checking who sent them.
-- Shop prices are sample data. The live Zepto and Swiggy connections do not work yet.
+- It does not read grocery requests or voice notes. The LangGraph agent is not built yet.
+- The stock list stays empty, because no orders can be placed yet.
+- It has no shop accounts, weekly buyer, cart, orders, cost splits, settlement or savings.
+- Shop prices in `mcp_clients/` are sample data. The live Zepto and Swiggy connections do not work yet.
+- A flatmate cannot leave the flat, and the admin role cannot be passed on.
 
 **Do not use it for real orders yet.**

@@ -1,0 +1,190 @@
+"""A pretend Telegram server.
+
+The tests use the real bot application and the real handlers. Only the network is replaced: this
+class answers the bot's requests from memory and remembers what the bot sent.
+"""
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+from telegram import Update
+from telegram.ext import Application
+from telegram.request import BaseRequest, RequestData
+
+from saarthi.bot.app import add_handlers
+
+BOT = {"id": 999, "is_bot": True, "first_name": "Saarthi", "username": "saarthi_test_bot"}
+TOKEN = "999:TEST-TOKEN"
+GROUP = -100
+NOW = int(datetime(2026, 12, 27, 12, 0, tzinfo=UTC).timestamp())
+
+
+def person(user_id: int, name: str, is_bot: bool = False) -> dict[str, Any]:
+    return {"id": user_id, "is_bot": is_bot, "first_name": name}
+
+
+AMAN = person(1, "Aman")
+BELA = person(2, "Bela")
+CHARU = person(3, "Charu")
+DIDI = person(50, "Didi")
+OTHER_BOT = person(70, "Music Bot", is_bot=True)
+
+
+class FakeTelegram(BaseRequest):
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []  # new messages
+        self.edits: list[dict[str, Any]] = []
+        self.answers: list[dict[str, Any]] = []  # notes shown after a tap
+        self.people: dict[tuple[int, int], dict[str, Any]] = {}
+        self.failing: set[str] = set()  # names of methods that Telegram refuses
+        self.failure_status = 400
+        self.app: Application = None  # set by start()
+        self._last_id = 0
+
+    # --- Setting up ---
+
+    async def start(self) -> None:
+        self.app = Application.builder().token(TOKEN).request(self).get_updates_request(self)
+        self.app = self.app.build()
+        add_handlers(self.app)
+        await self.app.initialize()
+
+    def set_status(self, user: dict[str, Any], status: str, group: int = GROUP) -> None:
+        self.people[(group, user["id"])] = _chat_member(user, status)
+
+    # --- Things people do ---
+
+    async def write(self, user: dict[str, Any], text: str, chat: int = GROUP, **extra: Any) -> None:
+        entities = []
+        if text.startswith("/"):
+            length = len(text.split()[0])
+            entities = [{"type": "bot_command", "offset": 0, "length": length}]
+        await self.message(user, chat, text=text, entities=entities, **extra)
+
+    async def message(self, user: dict[str, Any], chat: int = GROUP, **content: Any) -> None:
+        await self._receive({"message": self._message(user, chat, **content)})
+
+    async def tap(self, user: dict[str, Any], data: str, chat: int = GROUP, **message: Any) -> None:
+        query = {
+            "id": str(self._next_id()),
+            "from": user,
+            "chat_instance": "x",
+            "data": data,
+            "message": self._message(BOT, chat, text="buttons") | message,
+        }
+        await self._receive({"callback_query": query})
+
+    async def change_bot_status(self, old: str, new: str, chat: int = GROUP) -> None:
+        change = {
+            "chat": _chat(chat),
+            "from": AMAN,
+            "date": NOW,
+            "old_chat_member": _chat_member(BOT, old),
+            "new_chat_member": _chat_member(BOT, new),
+        }
+        await self._receive({"my_chat_member": change})
+
+    async def _receive(self, content: dict[str, Any]) -> None:
+        update = Update.de_json({"update_id": self._next_id(), **content}, self.app.bot)
+        await self.app.process_update(update)
+
+    def _message(self, user: dict[str, Any], chat: int, **content: Any) -> dict[str, Any]:
+        base = {"message_id": self._next_id(), "date": NOW, "chat": _chat(chat), "from": user}
+        return base | content
+
+    def _next_id(self) -> int:
+        self._last_id += 1
+        return self._last_id
+
+    # --- What the bot said ---
+
+    @property
+    def last_text(self) -> str:
+        return self.sent[-1]["text"]
+
+    @property
+    def last_answer(self) -> str:
+        return self.answers[-1].get("text", "")
+
+    # --- The network ---
+
+    async def initialize(self) -> None: ...
+
+    async def shutdown(self) -> None: ...
+
+    @property
+    def read_timeout(self) -> float:
+        return 1
+
+    async def do_request(
+        self, url: str, method: str, request_data: RequestData | None = None, *_: Any, **__: Any
+    ) -> tuple[int, bytes]:
+        name = url.rsplit("/", 1)[1]
+        values = request_data.parameters if request_data else {}
+        if name in self.failing:
+            return _refuse("Test failure", self.failure_status)
+        if name == "getMe":
+            return _reply(BOT)
+        if name == "getChatMember":
+            found = self.people.get((values["chat_id"], values["user_id"]))
+            return _reply(found) if found else _refuse("Bad Request: user not found")
+        if name == "sendMessage":
+            _check_message(values)
+            self.sent.append(values)
+            return _reply(self._message(BOT, values["chat_id"], text=values["text"]))
+        if name in ("editMessageText", "editMessageReplyMarkup"):
+            _check_message(values) if name == "editMessageText" else _check_buttons(values)
+            if self.edits and self.edits[-1] == values:
+                return _refuse("Bad Request: message is not modified")
+            self.edits.append(values)
+            return _reply(self._message(BOT, values["chat_id"], text=values.get("text", "old")))
+        if name == "answerCallbackQuery":
+            assert len(values.get("text", "")) <= 200
+            self.answers.append(values)
+            return _reply(True)
+        raise AssertionError(f"The bot used an unexpected Telegram method: {name}")
+
+
+def _chat(chat_id: int) -> dict[str, Any]:
+    if chat_id > 0:
+        return {"id": chat_id, "type": "private", "first_name": "Someone"}
+    kind = "supergroup" if chat_id <= -1000 else "group"
+    return {"id": chat_id, "type": kind, "title": "Flat 402"}
+
+
+def _chat_member(user: dict[str, Any], status: str) -> dict[str, Any]:
+    member: dict[str, Any] = {"user": user, "status": status}
+    if status == "creator":
+        member["is_anonymous"] = False
+    if status == "kicked":
+        member["until_date"] = 0
+    if status == "administrator":
+        rights = (
+            "can_be_edited is_anonymous can_manage_chat can_delete_messages "
+            "can_manage_video_chats can_restrict_members can_promote_members can_change_info "
+            "can_invite_users can_post_stories can_edit_stories can_delete_stories"
+        )
+        member |= dict.fromkeys(rights.split(), False)
+    return member
+
+
+def _check_message(values: dict[str, Any]) -> None:
+    """Check Telegram's own limits, and that no text can be read as formatting."""
+    assert 0 < len(values["text"].encode("utf-16-le")) // 2 <= 4096
+    assert "parse_mode" not in values
+    _check_buttons(values)
+
+
+def _check_buttons(values: dict[str, Any]) -> None:
+    for row in values.get("reply_markup", {}).get("inline_keyboard", []):
+        for button in row:
+            assert 1 <= len(button["callback_data"].encode()) <= 64
+
+
+def _reply(result: Any) -> tuple[int, bytes]:
+    return 200, json.dumps({"ok": True, "result": result}).encode()
+
+
+def _refuse(reason: str, status: int = 400) -> tuple[int, bytes]:
+    return status, json.dumps({"ok": False, "error_code": status, "description": reason}).encode()

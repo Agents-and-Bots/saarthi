@@ -1,33 +1,116 @@
-"""Telegram Bot Application builder."""
+"""Builds the Telegram bot and connects each kind of update to its handler."""
 
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
+import logging
+import traceback
+from pathlib import Path
 
-from saarthi.bot.handlers import (
-    cart_callback_handler,
-    cook_command,
-    inventory_command,
-    join_command,
-    order_command,
-    savings_command,
-    start_command,
-    voice_note_handler,
+from telegram import Update
+from telegram.error import TelegramError
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    ChatMemberHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
 )
-from saarthi.config import Settings, get_settings
+
+from saarthi.bot import buttons, cook, flatmates, group, lists
+from saarthi.bot.access import Refused
+from saarthi.bot.telegram_tools import answer_tap
+from saarthi.config import Settings
+from saarthi.db.database import init_db
+
+logger = logging.getLogger(__name__)
+
+# Always sent to Telegram: without a list, Telegram keeps using the list from an earlier run.
+ALLOWED_UPDATES = [Update.MESSAGE, Update.CALLBACK_QUERY, Update.MY_CHAT_MEMBER]
+
+OLD_BUTTON = "Sorry, this button does not work any more."
 
 
-def build_telegram_application(settings: Settings | None = None) -> Application:
-    """Build and configure the python-telegram-bot Application with all Saarthi handlers."""
-    cfg = settings or get_settings()
-    if not cfg.telegram_bot_token or cfg.telegram_bot_token == "your_telegram_bot_token_here":
+def build_telegram_application(settings: Settings) -> Application:
+    token = settings.telegram_bot_token
+    if not token or token == "your_telegram_bot_token_here":
         raise RuntimeError("TELEGRAM_BOT_TOKEN must be configured in .env to run the bot.")
 
-    app = Application.builder().token(cfg.telegram_bot_token).build()
-    app.add_handler(CommandHandler("start", start_command))
-    app.add_handler(CommandHandler("join", join_command))
-    app.add_handler(CommandHandler("cook", cook_command))
-    app.add_handler(CommandHandler("inventory", inventory_command))
-    app.add_handler(CommandHandler("savings", savings_command))
-    app.add_handler(CommandHandler("order", order_command))
-    app.add_handler(MessageHandler(filters.VOICE, voice_note_handler))
-    app.add_handler(CallbackQueryHandler(cart_callback_handler))
+    # One update at a time, so two quick taps on a button cannot run together.
+    app = (
+        Application.builder()
+        .token(token)
+        .concurrent_updates(False)
+        .post_init(_prepare_database)
+        .build()
+    )
+    add_handlers(app)
     return app
+
+
+async def _prepare_database(_: Application) -> None:
+    await init_db()
+
+
+def add_handlers(app: Application) -> None:
+    """Connect the handlers. Telegram updates go to the first one that matches."""
+    new_message = filters.UpdateType.MESSAGE
+    in_group = new_message & filters.ChatType.GROUPS
+
+    app.add_handler(MessageHandler(new_message & filters.ChatType.PRIVATE, group.private_message))
+    app.add_handler(ChatMemberHandler(group.added_to_group, ChatMemberHandler.MY_CHAT_MEMBER))
+    app.add_handler(MessageHandler(in_group & filters.StatusUpdate.MIGRATE, group.group_id_changed))
+    app.add_handler(
+        MessageHandler(in_group & filters.StatusUpdate.NEW_CHAT_MEMBERS, cook.people_entered)
+    )
+
+    app.add_handler(CommandHandler("start", group.start_command, in_group))
+    app.add_handler(CommandHandler("brands", flatmates.brands_command, in_group))
+    app.add_handler(CommandHandler("cook", cook.cook_command, in_group))
+    app.add_handler(CommandHandler("stock", lists.stock_command, in_group))
+    app.add_handler(CommandHandler("staples", lists.staples_command, in_group))
+
+    app.add_handler(CallbackQueryHandler(flatmates.join_tapped, buttons.JOIN_PATTERN))
+    app.add_handler(CallbackQueryHandler(flatmates.language_tapped, buttons.LANGUAGE_PATTERN))
+    app.add_handler(CallbackQueryHandler(cook.is_cook_tapped, buttons.IS_COOK_PATTERN))
+    app.add_handler(CallbackQueryHandler(cook.cook_language_tapped, buttons.COOK_LANGUAGE_PATTERN))
+    app.add_handler(CallbackQueryHandler(_unknown_button))
+
+    app.add_error_handler(on_error)
+
+
+async def _unknown_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await answer_tap(update.callback_query, OLD_BUTTON, popup=True)
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send polite refusals, and log real problems without any message text or names."""
+    error = context.error
+    if not (isinstance(error, Refused) and isinstance(update, Update)):
+        _log_safely(error)
+        return
+    try:
+        await _send_refusal(update, str(error))
+    except TelegramError as sending_error:
+        _log_safely(sending_error)
+
+
+async def _send_refusal(update: Update, text: str) -> None:
+    if update.callback_query:
+        await answer_tap(update.callback_query, text, popup=True)
+    else:
+        await update.effective_message.reply_text(text)
+
+
+def _log_safely(error: BaseException | None) -> None:
+    """Log one line. The error's own text is left out because it can contain personal data."""
+    logger.error("%s in %s", type(error).__name__, _place_in_saarthi(error))
+
+
+def _place_in_saarthi(error: BaseException | None) -> str:
+    """Return the last line of Saarthi's own code that ran before the error."""
+    saarthi_folder = Path(__file__).parents[1]
+    frames = traceback.extract_tb(error.__traceback__ if error else None)
+    for frame in reversed(frames):
+        if Path(frame.filename).is_relative_to(saarthi_folder):
+            return f"{Path(frame.filename).name}, line {frame.lineno}"
+    return "the Telegram library"

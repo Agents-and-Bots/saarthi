@@ -1,116 +1,139 @@
-"""SQLAlchemy 2.0 ORM models for households, inventory, orders, and savings."""
+"""Database tables for people and stock."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.engine import Dialect
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+from saarthi.languages import DEFAULT_COOK_LANGUAGE, DEFAULT_MEMBER_LANGUAGE
 
 
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
+class UtcDateTime(TypeDecorator[datetime]):
+    """A time that is always saved and read as UTC, because SQLite forgets time zones."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError("Times must include a time zone")
+        return value.astimezone(UTC).replace(tzinfo=None)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value.replace(tzinfo=UTC)
 
 
 class Base(DeclarativeBase):
-    """Base declarative class for all Saarthi ORM models."""
+    """Base class for all tables."""
 
 
 class Household(Base):
     __tablename__ = "households"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    telegram_chat_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
-    name: Mapped[str] = mapped_column(String(120), default="Shared Flat")
-    cook_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    cook_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    cook_telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    cook_language: Mapped[str] = mapped_column(String(16), default="hi-IN")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-
-    members: Mapped[list["Member"]] = relationship(
-        back_populates="household", cascade="all, delete-orphan"
-    )
-    inventory_items: Mapped[list["InventoryItem"]] = relationship(
-        back_populates="household", cascade="all, delete-orphan"
-    )
-    recurring_staples: Mapped[list["RecurringStaple"]] = relationship(
-        back_populates="household", cascade="all, delete-orphan"
-    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    telegram_group_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    name: Mapped[str] = mapped_column(String(128))
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata")
 
 
 class Member(Base):
     __tablename__ = "members"
+    __table_args__ = (
+        UniqueConstraint("household_id", "telegram_user_id"),
+        UniqueConstraint("household_id", "buyer_order"),
+        CheckConstraint("role IN ('admin', 'flatmate')", name="member_role"),
+        Index(
+            "one_admin_per_household",
+            "household_id",
+            unique=True,
+            sqlite_where=text("role = 'admin'"),
+        ),
+    )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(primary_key=True)
     household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
-    telegram_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    name: Mapped[str] = mapped_column(String(120))
-    phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    role: Mapped[str] = mapped_column(String(24), default="flatmate")  # admin | flatmate
-    preferred_language: Mapped[str] = mapped_column(String(16), default="en-IN")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger)
+    name: Mapped[str] = mapped_column(String(128))
+    role: Mapped[str] = mapped_column(String(16), default="flatmate")
+    language: Mapped[str] = mapped_column(String(8), default=DEFAULT_MEMBER_LANGUAGE)
+    preferred_brands: Mapped[str] = mapped_column(String(200), default="")  # "Amul, Tata"
+    buyer_order: Mapped[int]
+    is_active: Mapped[bool] = mapped_column(default=True)
 
-    household: Mapped["Household"] = relationship(back_populates="members")
+
+class Cook(Base):
+    __tablename__ = "cooks"
+    __table_args__ = (UniqueConstraint("household_id", "telegram_user_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger)
+    name: Mapped[str] = mapped_column(String(128))
+    language: Mapped[str] = mapped_column(String(8), default=DEFAULT_COOK_LANGUAGE)
 
 
 class InventoryItem(Base):
+    """The latest purchase of one item, either for the whole flat or for one flatmate."""
+
     __tablename__ = "inventory_items"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="positive_quantity"),
+        CheckConstraint("expected_days > 0", name="positive_expected_days"),
+        CheckConstraint("status IN ('on_the_way', 'in_stock')", name="stock_status"),
+        # Two rules, because a database never treats two empty owners as equal.
+        Index(
+            "one_flat_stock_row",
+            "household_id",
+            "canonical_name",
+            unique=True,
+            sqlite_where=text("owner_member_id IS NULL"),
+        ),
+        Index(
+            "one_personal_stock_row",
+            "household_id",
+            "canonical_name",
+            "owner_member_id",
+            unique=True,
+            sqlite_where=text("owner_member_id IS NOT NULL"),
+        ),
+    )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(primary_key=True)
     household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
-    canonical_name: Mapped[str] = mapped_column(String(120), index=True)
-    display_name: Mapped[str] = mapped_column(String(160))
-    quantity: Mapped[float] = mapped_column(Float, default=1.0)
-    unit: Mapped[str] = mapped_column(String(32), default="pack")
-    last_purchased_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    estimated_days_supply: Mapped[int] = mapped_column(Integer, default=10)
-    last_price_inr: Mapped[float] = mapped_column(Float, default=0.0)
-    ordered_by: Mapped[str] = mapped_column(String(120), default="Flat")
-
-    household: Mapped["Household"] = relationship(back_populates="inventory_items")
+    canonical_name: Mapped[str] = mapped_column(String(120))  # for matching, see item_key()
+    name: Mapped[str] = mapped_column(String(120))
+    quantity: Mapped[Decimal] = mapped_column(Numeric(10, 3))  # number of packs
+    pack_size: Mapped[str] = mapped_column(String(40))  # with its unit, such as "500 g"
+    owner_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    ordered_by: Mapped[str] = mapped_column(String(128))  # name of the flatmate or cook
+    status: Mapped[str] = mapped_column(String(16))
+    last_bought_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    expected_days: Mapped[int]
 
 
 class RecurringStaple(Base):
+    """A regular item that does not spoil."""
+
     __tablename__ = "recurring_staples"
+    __table_args__ = (UniqueConstraint("household_id", "canonical_name"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(primary_key=True)
     household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
-    canonical_name: Mapped[str] = mapped_column(String(120), index=True)
-    display_name: Mapped[str] = mapped_column(String(160))
-    typical_price_inr: Mapped[float] = mapped_column(Float)
-    unit: Mapped[str] = mapped_column(String(32), default="pack")
-    is_non_perishable: Mapped[bool] = mapped_column(Boolean, default=True)
-    preferred_brand: Mapped[str | None] = mapped_column(String(120), nullable=True)
-
-    household: Mapped["Household"] = relationship(back_populates="recurring_staples")
-
-
-class Order(Base):
-    __tablename__ = "orders"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
-    platform: Mapped[str] = mapped_column(String(32))  # zepto | swiggy_instamart
-    status: Mapped[str] = mapped_column(String(24), default="draft")  # draft|confirmed|paid|placed
-    items_json: Mapped[str] = mapped_column(Text, default="[]")
-    filler_item_json: Mapped[str | None] = mapped_column(Text, nullable=True)
-    subtotal_inr: Mapped[float] = mapped_column(Float, default=0.0)
-    fees_inr: Mapped[float] = mapped_column(Float, default=0.0)
-    discount_inr: Mapped[float] = mapped_column(Float, default=0.0)
-    total_inr: Mapped[float] = mapped_column(Float, default=0.0)
-    payment_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-
-
-class SavingsEntry(Base):
-    __tablename__ = "savings_entries"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
-    order_id: Mapped[int | None] = mapped_column(
-        ForeignKey("orders.id", ondelete="SET NULL"), nullable=True
-    )
-    # platform_coupon | duplicate_prevented | fee_avoided
-    bucket: Mapped[str] = mapped_column(String(32))
-    amount_inr: Mapped[float] = mapped_column(Float)
-    note: Mapped[str] = mapped_column(String(255), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    canonical_name: Mapped[str] = mapped_column(String(120))
+    name: Mapped[str] = mapped_column(String(120))
+    preferred_brand: Mapped[str | None] = mapped_column(String(120))

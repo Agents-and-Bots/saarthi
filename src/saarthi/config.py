@@ -11,15 +11,8 @@ class Settings(BaseSettings):
     # Sarvam AI
     sarvam_api_key: str = ""
     sarvam_llm_model: str = "sarvam-105b"
-    sarvam_voice_llm_model: str = "sarvam-105b-conversations"
     sarvam_asr_model: str = "saaras:v4"
     sarvam_tts_model: str = "bulbul:v4-flash"
-
-    # Samvaad & Indus Cowork
-    sarvam_samvaad_base_url: str = "https://apps.sarvam.ai/api"
-    sarvam_cook_agent_id: str = ""
-    sarvam_confirm_agent_id: str = ""
-    indus_cowork_base_url: str = "https://apps.sarvam.ai/api/cowork"
 
     # Telegram
     telegram_bot_token: str = ""
@@ -33,9 +26,8 @@ class Settings(BaseSettings):
 
     # Database & HTTP Server
     database_url: str = "sqlite+aiosqlite:///./saarthi.db"
-    api_host: str = "0.0.0.0"
+    api_host: str = "127.0.0.1"
     api_port: int = 8000
-    public_base_url: str = "http://localhost:8000"
 
 
 @lru_cache(maxsize=1)

@@ -1,310 +1,270 @@
-"""Async repository helpers for household state, inventory, staples, orders, and savings."""
+"""Reads and changes a flat's people and stock.
 
-from datetime import UTC, datetime, timedelta
+Methods do not commit. The caller opens the session with ``session_factory.begin()``, which saves
+everything at the end, or nothing if an error happens.
+"""
+
+from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from saarthi.db.models import (
-    Household,
-    InventoryItem,
-    Member,
-    Order,
-    RecurringStaple,
-    SavingsEntry,
-)
+from saarthi.db.models import Cook, Household, InventoryItem, Member, RecurringStaple
 from saarthi.domain.inventory import normalize_item_name
+from saarthi.permissions import Role
 
-DEFAULT_NON_PERISHABLE_STAPLES: list[dict[str, object]] = [
-    {
-        "canonical_name": "salt",
-        "display_name": "Tata Salt (1 kg)",
-        "typical_price_inr": 28.0,
-        "unit": "1 kg",
-        "preferred_brand": "Tata",
-    },
-    {
-        "canonical_name": "poha",
-        "display_name": "Thick Poha (500 g)",
-        "typical_price_inr": 48.0,
-        "unit": "500 g",
-        "preferred_brand": "Tata Sampann",
-    },
-    {
-        "canonical_name": "dishwash gel",
-        "display_name": "Vim Dishwash Gel (250 ml)",
-        "typical_price_inr": 65.0,
-        "unit": "250 ml",
-        "preferred_brand": "Vim",
-    },
-    {
-        "canonical_name": "toor dal",
-        "display_name": "Toor Dal (500 g)",
-        "typical_price_inr": 95.0,
-        "unit": "500 g",
-        "preferred_brand": "Tata Sampann",
-    },
-    {
-        "canonical_name": "detergent",
-        "display_name": "Surf Excel Detergent (500 g)",
-        "typical_price_inr": 110.0,
-        "unit": "500 g",
-        "preferred_brand": "Surf Excel",
-    },
+# (name, preferred brand)
+STARTER_STAPLES: list[tuple[str, str | None]] = [
+    ("Salt", "Tata"),
+    ("Toor dal", "Tata Sampann"),
+    ("Poha", "Tata Sampann"),
+    ("Tea", None),
+    ("Detergent", "Surf Excel"),
+    ("Dishwash gel", "Vim"),
 ]
 
 
-class HouseholdRepository:
-    """Data-access facade for a household's inventory, flatmates, orders, and savings."""
+def item_key(name: str) -> str:
+    """Return the name used to match items, so "Eggs" and "ande" are the same item."""
+    if name.isascii():
+        return normalize_item_name(name)
+    # normalize_item_name keeps only English letters, so it would empty a name like "नमक".
+    return " ".join(name.casefold().split())
 
+
+class HouseholdRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def get_household_by_id(self, household_id: int) -> Household | None:
-        result = await self.session.execute(select(Household).where(Household.id == household_id))
-        return result.scalar_one_or_none()
+    # --- The flat ---
 
-    async def get_or_create_household(
-        self, telegram_chat_id: int, name: str = "Shared Flat"
-    ) -> Household:
-        result = await self.session.execute(
-            select(Household).where(Household.telegram_chat_id == telegram_chat_id)
+    async def find_household(self, telegram_group_id: int) -> Household | None:
+        return await self.session.scalar(
+            select(Household).where(Household.telegram_group_id == telegram_group_id)
         )
-        household = result.scalar_one_or_none()
+
+    async def get_or_create_household(self, telegram_group_id: int, name: str) -> Household:
+        household = await self.find_household(telegram_group_id)
         if household is None:
-            household = Household(telegram_chat_id=telegram_chat_id, name=name)
+            household = Household(telegram_group_id=telegram_group_id, name=name)
             self.session.add(household)
             await self.session.flush()
-            await self.seed_default_staples(household.id)
-            await self.session.commit()
-            await self.session.refresh(household)
+            for staple_name, brand in STARTER_STAPLES:
+                await self.add_staple(household.id, staple_name, brand)
         return household
 
-    async def upsert_member(
-        self,
-        household_id: int,
-        telegram_user_id: int,
-        name: str,
-        role: str = "flatmate",
-        preferred_language: str = "en-IN",
-        phone: str | None = None,
-    ) -> Member:
-        result = await self.session.execute(
+    async def change_group_id(self, old_id: int, new_id: int) -> None:
+        """Keep the flat when Telegram gives its group a new ID.
+
+        Telegram announces the change twice, in any order, and people may use the group in between.
+        So either ID can have an extra, nearly empty flat. The older flat is the real one: it is
+        kept, and people only the newer flat knows are moved into it before that one is deleted.
+        """
+        found = [await self.find_household(group_id) for group_id in {old_id, new_id}]
+        flats = sorted((flat for flat in found if flat is not None), key=lambda flat: flat.id)
+        if not flats:
+            return
+        real_flat, *extra_flats = flats
+        for extra_flat in extra_flats:
+            await self._move_new_people(extra_flat.id, real_flat.id)
+            await self.session.delete(extra_flat)
+            await self.session.flush()
+        real_flat.telegram_group_id = new_id
+        await self.session.flush()
+
+    async def _move_new_people(self, from_id: int, to_id: int) -> None:
+        """Move people the other flat does not know yet. What it already knows stays as it is."""
+        cooks = await self.session.scalars(select(Cook).where(Cook.household_id == from_id))
+        for cook in cooks.all():
+            if not await self._knows_person(to_id, cook.telegram_user_id):
+                cook.household_id = to_id
+
+        members = await self.session.scalars(
+            select(Member).where(Member.household_id == from_id).order_by(Member.buyer_order)
+        )
+        for member in members.all():
+            if await self._knows_person(to_id, member.telegram_user_id):
+                continue
+            if await self.find_admin(to_id):
+                member.role = Role.FLATMATE
+            member.buyer_order = await self._next_buyer_order(to_id)
+            member.household_id = to_id
+            await self.session.flush()
+
+    async def _knows_person(self, household_id: int, telegram_user_id: int) -> bool:
+        member = await self.find_member(household_id, telegram_user_id)
+        cook = await self.find_cook(household_id, telegram_user_id)
+        return member is not None or cook is not None
+
+    # --- People ---
+
+    async def find_role(self, household_id: int, telegram_user_id: int) -> Role:
+        if await self.find_cook(household_id, telegram_user_id):
+            return Role.COOK
+        member = await self.find_member(household_id, telegram_user_id)
+        if member is None or not member.is_active:
+            return Role.VISITOR
+        return Role(member.role)
+
+    async def find_member(self, household_id: int, telegram_user_id: int) -> Member | None:
+        return await self.session.scalar(
             select(Member).where(
-                Member.household_id == household_id,
-                Member.telegram_user_id == telegram_user_id,
+                Member.household_id == household_id, Member.telegram_user_id == telegram_user_id
             )
         )
-        member = result.scalar_one_or_none()
+
+    async def find_admin(self, household_id: int) -> Member | None:
+        return await self.session.scalar(
+            select(Member).where(Member.household_id == household_id, Member.role == Role.ADMIN)
+        )
+
+    async def find_cook(self, household_id: int, telegram_user_id: int) -> Cook | None:
+        return await self.session.scalar(
+            select(Cook).where(
+                Cook.household_id == household_id, Cook.telegram_user_id == telegram_user_id
+            )
+        )
+
+    async def join_flat(
+        self, household_id: int, telegram_user_id: int, name: str, is_group_admin: bool
+    ) -> Member:
+        """Add a flatmate, or bring them back. The first Telegram group admin becomes the admin."""
+        if await self.find_cook(household_id, telegram_user_id):
+            raise ValueError("The cook cannot join as a flatmate")
+        becomes_admin = is_group_admin and await self.find_admin(household_id) is None
+        member = await self.find_member(household_id, telegram_user_id)
         if member is None:
-            existing_count = await self.count_flatmates(household_id)
-            assigned_role = "admin" if existing_count == 0 else role
             member = Member(
                 household_id=household_id,
                 telegram_user_id=telegram_user_id,
-                name=name,
-                role=assigned_role,
-                preferred_language=preferred_language,
-                phone=phone,
+                buyer_order=await self._next_buyer_order(household_id),
             )
             self.session.add(member)
-        else:
-            member.name = name
-            member.preferred_language = preferred_language
-            if phone is not None:
-                member.phone = phone
-        await self.session.commit()
-        await self.session.refresh(member)
+        member.name = name
+        member.is_active = True
+        if becomes_admin:
+            member.role = Role.ADMIN
+        await self.session.flush()
         return member
 
-    async def count_flatmates(self, household_id: int) -> int:
-        result = await self.session.execute(
-            select(func.count(Member.id)).where(Member.household_id == household_id)
+    async def _next_buyer_order(self, household_id: int) -> int:
+        highest = await self.session.scalar(
+            select(func.max(Member.buyer_order)).where(Member.household_id == household_id)
         )
-        return int(result.scalar_one() or 0)
+        return (highest or 0) + 1
 
-    async def set_cook(
-        self,
-        household_id: int,
-        cook_name: str,
-        cook_phone: str,
-        cook_language: str = "hi-IN",
-        cook_telegram_user_id: int | None = None,
-    ) -> Household:
-        household = await self.get_household_by_id(household_id)
-        if household is None:
-            raise ValueError(f"Household {household_id} not found")
-        household.cook_name = cook_name
-        household.cook_phone = cook_phone
-        household.cook_language = cook_language
-        if cook_telegram_user_id is not None:
-            household.cook_telegram_user_id = cook_telegram_user_id
-        await self.session.commit()
-        await self.session.refresh(household)
-        return household
+    async def set_cook(self, household_id: int, telegram_user_id: int, name: str) -> Cook:
+        """Make this person a cook. They stop being an active flatmate."""
+        member = await self.find_member(household_id, telegram_user_id)
+        if member is not None:
+            if member.role == Role.ADMIN:
+                raise ValueError("The admin cannot be the cook")
+            member.is_active = False
+        cook = await self.find_cook(household_id, telegram_user_id)
+        if cook is None:
+            cook = Cook(household_id=household_id, telegram_user_id=telegram_user_id)
+            self.session.add(cook)
+        cook.name = name
+        await self.session.flush()
+        return cook
 
-    async def get_confirming_member(
-        self,
-        household_id: int,
-        telegram_user_id: int | None = None,
-    ) -> Member | None:
-        """Return the target flatmate (or household admin) to call for final cart confirmation."""
-        if telegram_user_id is not None:
-            result = await self.session.execute(
-                select(Member).where(
-                    Member.household_id == household_id,
-                    Member.telegram_user_id == telegram_user_id,
-                )
-            )
-            member = result.scalar_one_or_none()
-            if member is not None:
-                return member
+    async def remove_cook(self, household_id: int, telegram_user_id: int) -> None:
+        cook = await self.find_cook(household_id, telegram_user_id)
+        if cook is not None:
+            await self.session.delete(cook)
+            await self.session.flush()
 
-        admin_res = await self.session.execute(
-            select(Member)
-            .where(Member.household_id == household_id, Member.role == "admin")
-            .order_by(Member.id.asc())
-        )
-        admin = admin_res.scalars().first()
-        if admin is not None:
-            return admin
+    # --- Stock ---
 
-        any_res = await self.session.execute(
-            select(Member).where(Member.household_id == household_id).order_by(Member.id.asc())
-        )
-        return any_res.scalars().first()
-
-    async def get_inventory(self, household_id: int) -> list[InventoryItem]:
-        result = await self.session.execute(
-            select(InventoryItem)
+    async def list_stock(self, household_id: int) -> list[tuple[InventoryItem, str | None]]:
+        """Return each stock item with its owner's name, which is None for common items."""
+        rows = await self.session.execute(
+            select(InventoryItem, Member.name)
+            .outerjoin(Member, InventoryItem.owner_member_id == Member.id)
             .where(InventoryItem.household_id == household_id)
-            .order_by(InventoryItem.last_purchased_at.desc())
+            .order_by(InventoryItem.last_bought_at.desc())
         )
-        return list(result.scalars().all())
+        return [(item, owner_name) for item, owner_name in rows]
 
     async def record_purchase(
         self,
         household_id: int,
-        display_name: str,
-        quantity: float = 1.0,
-        unit: str = "pack",
-        estimated_days_supply: int = 10,
-        price_inr: float = 0.0,
-        ordered_by: str = "Flat",
-        purchased_at: datetime | None = None,
+        *,
+        name: str,
+        quantity: Decimal,
+        pack_size: str,
+        ordered_by: str,
+        bought_at: datetime,
+        expected_days: int,
+        status: str = "on_the_way",
+        owner: Member | None = None,
     ) -> InventoryItem:
-        canonical = normalize_item_name(display_name)
-        result = await self.session.execute(
+        """Save the latest purchase of an item. Common and personal stock never mix."""
+        if owner is not None and owner.household_id != household_id:
+            raise ValueError("The owner must live in this flat")
+        owner_id = owner.id if owner else None
+        key = item_key(name)
+        item = await self.session.scalar(
             select(InventoryItem).where(
                 InventoryItem.household_id == household_id,
-                InventoryItem.canonical_name == canonical,
+                InventoryItem.canonical_name == key,
+                InventoryItem.owner_member_id == owner_id,
             )
         )
-        item = result.scalar_one_or_none()
-        ts = purchased_at or datetime.now(UTC)
         if item is None:
             item = InventoryItem(
-                household_id=household_id,
-                canonical_name=canonical,
-                display_name=display_name,
-                quantity=quantity,
-                unit=unit,
-                last_purchased_at=ts,
-                estimated_days_supply=estimated_days_supply,
-                last_price_inr=price_inr,
-                ordered_by=ordered_by,
+                household_id=household_id, canonical_name=key, owner_member_id=owner_id
             )
             self.session.add(item)
-        else:
-            item.display_name = display_name
-            item.quantity = quantity
-            item.unit = unit
-            item.last_purchased_at = ts
-            item.estimated_days_supply = estimated_days_supply
-            item.last_price_inr = price_inr
-            item.ordered_by = ordered_by
-        await self.session.commit()
-        await self.session.refresh(item)
+        item.name = name
+        item.quantity = quantity
+        item.pack_size = pack_size
+        item.ordered_by = ordered_by
+        item.last_bought_at = bought_at
+        item.expected_days = expected_days
+        item.status = status
+        await self.session.flush()
         return item
 
-    async def seed_default_staples(self, household_id: int) -> None:
-        existing = await self.list_non_perishable_staples(household_id)
-        if existing:
-            return
-        for staple in DEFAULT_NON_PERISHABLE_STAPLES:
-            self.session.add(
-                RecurringStaple(
-                    household_id=household_id,
-                    canonical_name=str(staple["canonical_name"]),
-                    display_name=str(staple["display_name"]),
-                    typical_price_inr=float(staple["typical_price_inr"]),
-                    unit=str(staple["unit"]),
-                    is_non_perishable=True,
-                    preferred_brand=str(staple["preferred_brand"]),
-                )
-            )
-        await self.session.flush()
+    # --- Regular items ---
 
-    async def list_non_perishable_staples(self, household_id: int) -> list[RecurringStaple]:
-        result = await self.session.execute(
+    async def list_staples(self, household_id: int) -> list[RecurringStaple]:
+        staples = await self.session.scalars(
             select(RecurringStaple)
-            .where(
+            .where(RecurringStaple.household_id == household_id)
+            .order_by(RecurringStaple.id)
+        )
+        return list(staples)
+
+    async def _find_staple(self, household_id: int, name: str) -> RecurringStaple | None:
+        return await self.session.scalar(
+            select(RecurringStaple).where(
                 RecurringStaple.household_id == household_id,
-                RecurringStaple.is_non_perishable.is_(True),
+                RecurringStaple.canonical_name == item_key(name),
             )
-            .order_by(RecurringStaple.typical_price_inr.asc())
         )
-        return list(result.scalars().all())
 
-    async def create_order(self, order: Order) -> Order:
-        self.session.add(order)
-        await self.session.commit()
-        await self.session.refresh(order)
-        return order
-
-    async def get_order(self, order_id: int) -> Order | None:
-        result = await self.session.execute(select(Order).where(Order.id == order_id))
-        return result.scalar_one_or_none()
-
-    async def log_saving(
-        self,
-        household_id: int,
-        bucket: str,
-        amount_inr: float,
-        note: str = "",
-        order_id: int | None = None,
-    ) -> SavingsEntry | None:
-        if amount_inr <= 0:
-            return None
-        entry = SavingsEntry(
-            household_id=household_id,
-            order_id=order_id,
-            bucket=bucket,
-            amount_inr=round(amount_inr, 2),
-            note=note,
-        )
-        self.session.add(entry)
-        await self.session.commit()
-        await self.session.refresh(entry)
-        return entry
-
-    async def weekly_savings_summary(self, household_id: int, days: int = 7) -> dict[str, float]:
-        since = datetime.now(UTC) - timedelta(days=days)
-        result = await self.session.execute(
-            select(SavingsEntry.bucket, func.sum(SavingsEntry.amount_inr))
-            .where(
-                SavingsEntry.household_id == household_id,
-                SavingsEntry.created_at >= since,
+    async def add_staple(self, household_id: int, name: str, brand: str | None = None) -> bool:
+        """Add a regular item. Return False if it is already on the list."""
+        if await self._find_staple(household_id, name):
+            return False
+        self.session.add(
+            RecurringStaple(
+                household_id=household_id,
+                canonical_name=item_key(name),
+                name=name,
+                preferred_brand=brand,
             )
-            .group_by(SavingsEntry.bucket)
         )
-        totals = {
-            "platform_coupon": 0.0,
-            "duplicate_prevented": 0.0,
-            "fee_avoided": 0.0,
-        }
-        for bucket, amount in result.all():
-            if bucket in totals:
-                totals[bucket] = round(float(amount or 0.0), 2)
-        totals["total"] = round(sum(totals.values()), 2)
-        return totals
+        await self.session.flush()
+        return True
+
+    async def remove_staple(self, household_id: int, name: str) -> bool:
+        """Remove a regular item. Return False if it was not on the list."""
+        staple = await self._find_staple(household_id, name)
+        if staple is None:
+            return False
+        await self.session.delete(staple)
+        await self.session.flush()
+        return True

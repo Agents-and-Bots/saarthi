@@ -1,0 +1,107 @@
+"""The stock list and the list of regular items."""
+
+from zoneinfo import ZoneInfo
+
+from telegram import Update
+from telegram.ext import ContextTypes
+
+from saarthi.bot.access import Refused, require
+from saarthi.db.database import get_session_factory
+from saarthi.db.models import InventoryItem, RecurringStaple
+from saarthi.db.repository import HouseholdRepository
+from saarthi.permissions import Action
+
+EMPTY_STOCK = "There is no stock yet. Items appear here after an order."
+STAPLES_USAGE = "Please use: /staples, /staples add <name> or /staples remove <name>"
+MAX_STAPLE_LENGTH = 40
+# Telegram allows 4096 characters. /stock has two lists, and some characters count as two.
+MAX_LIST_LENGTH = 900
+
+_STATUS_LABELS = {"on_the_way": "on the way", "in_stock": "in stock"}
+
+
+async def stock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async with get_session_factory().begin() as session:
+        repo = HouseholdRepository(session)
+        household = await require(
+            repo, update.effective_chat.id, update.effective_user.id, Action.SEE_LISTS
+        )
+        stock = await repo.list_stock(household.id)
+    timezone = ZoneInfo(household.timezone)
+    common = [_stock_line(item, None, timezone) for item, owner in stock if owner is None]
+    personal = [_stock_line(item, owner, timezone) for item, owner in stock if owner is not None]
+    sections = [
+        _section(title, lines)
+        for title, lines in (("Common items:", common), ("Personal items:", personal))
+        if lines
+    ]
+    await update.message.reply_text("\n\n".join(sections) or EMPTY_STOCK)
+
+
+def _stock_line(item: InventoryItem, owner: str | None, timezone: ZoneInfo) -> str:
+    who = f"{owner}: " if owner else ""
+    amount = f"{item.quantity.normalize():f} x {item.pack_size}"
+    bought = f"{item.last_bought_at.astimezone(timezone):%d %b}"
+    status = _STATUS_LABELS[item.status]
+    return f"- {who}{item.name}, {amount} ({status}). Bought {bought} by {item.ordered_by}"
+
+
+def _section(title: str, lines: list[str]) -> str:
+    """Join lines under a title, leaving out the last ones if the message would be too long."""
+    shown = [title]
+    length = 0
+    for line in lines:
+        length += len(line) + 1
+        if length > MAX_LIST_LENGTH:
+            shown.append(f"...and {len(lines) - len(shown) + 1} more")
+            break
+        shown.append(line)
+    return "\n".join(shown)
+
+
+async def staples_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show the regular items, or let the admin add or remove one."""
+    choice = context.args[0].lower() if context.args else "show"
+    name = " ".join(context.args[1:])
+    if choice == "show":
+        reply = await _show_staples(update)
+    elif choice in ("add", "remove"):
+        reply = await _change_staples(update, choice, name)
+    else:
+        raise Refused(STAPLES_USAGE)
+    await update.message.reply_text(reply)
+
+
+async def _show_staples(update: Update) -> str:
+    async with get_session_factory().begin() as session:
+        repo = HouseholdRepository(session)
+        household = await require(
+            repo, update.effective_chat.id, update.effective_user.id, Action.SEE_LISTS
+        )
+        staples = await repo.list_staples(household.id)
+    if not staples:
+        return "The list of regular items is empty. The admin can use /staples add <name>."
+    lines = [_staple_line(staple) for staple in staples]
+    return _section("Regular items that do not spoil:", lines)
+
+
+def _staple_line(staple: RecurringStaple) -> str:
+    brand = f" ({staple.preferred_brand})" if staple.preferred_brand else ""
+    return f"- {staple.name}{brand}"
+
+
+async def _change_staples(update: Update, choice: str, name: str) -> str:
+    async with get_session_factory().begin() as session:
+        repo = HouseholdRepository(session)
+        household = await require(
+            repo, update.effective_chat.id, update.effective_user.id, Action.MANAGE_STAPLES
+        )
+        if not any(character.isalnum() for character in name):  # letters of any language
+            raise Refused(STAPLES_USAGE)
+        if len(name) > MAX_STAPLE_LENGTH:
+            raise Refused(f"That name is too long. Please use up to {MAX_STAPLE_LENGTH} letters.")
+        if choice == "add":
+            added = await repo.add_staple(household.id, name)
+            return f"Added: {name}" if added else f"{name} is already on the list."
+        removed = await repo.remove_staple(household.id, name)
+        return f"Removed: {name}" if removed else f"{name} is not on the list."

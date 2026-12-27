@@ -1,4 +1,4 @@
-"""FastAPI application for Samvaad mid-call tool webhooks and payment callbacks."""
+"""FastAPI application with a health check."""
 
 from saarthi.api.app import create_app
 

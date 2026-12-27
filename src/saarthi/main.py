@@ -1,54 +1,40 @@
-"""Unified CLI entrypoint for running Saarthi's FastAPI webhook server and Telegram bot."""
+"""Command line entry point: runs the Telegram bot, the web API, or both."""
 
 import argparse
 import asyncio
 
 import uvicorn
+from telegram.error import InvalidToken
 
 from saarthi.api.app import create_app
-from saarthi.bot.app import build_telegram_application
-from saarthi.config import get_settings
+from saarthi.bot.app import ALLOWED_UPDATES, build_telegram_application
+from saarthi.config import Settings, get_settings
 from saarthi.db.database import init_db
+from saarthi.logging_setup import setup_logging
 
 
-def _run_api() -> None:
-    settings = get_settings()
-    uvicorn.run(
-        "saarthi.api.app:app",
-        host=settings.api_host,
-        port=settings.api_port,
-        reload=False,
-    )
+def _run_api(settings: Settings) -> None:
+    uvicorn.run(create_app(), host=settings.api_host, port=settings.api_port)
 
 
-def _run_bot() -> None:
-    settings = get_settings()
-    asyncio.run(init_db())
-    app = build_telegram_application(settings)
-    app.run_polling()
+def _run_bot(settings: Settings) -> None:
+    build_telegram_application(settings).run_polling(allowed_updates=ALLOWED_UPDATES)
 
 
-async def _run_all() -> None:
-    settings = get_settings()
+async def _run_all(settings: Settings) -> None:
     await init_db()
-    tg_app = build_telegram_application(settings)
+    bot = build_telegram_application(settings)
     api_server = uvicorn.Server(
-        uvicorn.Config(
-            create_app(),
-            host=settings.api_host,
-            port=settings.api_port,
-            log_level="info",
-        )
+        uvicorn.Config(create_app(), host=settings.api_host, port=settings.api_port)
     )
-    async with tg_app:
-        await tg_app.start()
-        assert tg_app.updater is not None
-        await tg_app.updater.start_polling()
+    async with bot:
+        await bot.start()
+        await bot.updater.start_polling(allowed_updates=ALLOWED_UPDATES)
         try:
             await api_server.serve()
         finally:
-            await tg_app.updater.stop()
-            await tg_app.stop()
+            await bot.updater.stop()
+            await bot.stop()
 
 
 def cli() -> None:
@@ -61,13 +47,19 @@ def cli() -> None:
         nargs="?",
         help="Component to run (default: api).",
     )
-    args = parser.parse_args()
-    if args.mode == "api":
-        _run_api()
-    elif args.mode == "bot":
-        _run_bot()
-    else:
-        asyncio.run(_run_all())
+    mode = parser.parse_args().mode
+    settings = get_settings()
+    setup_logging(settings.telegram_bot_token)
+    try:
+        if mode == "api":
+            _run_api(settings)
+        elif mode == "bot":
+            _run_bot(settings)
+        else:
+            asyncio.run(_run_all(settings))
+    except InvalidToken:
+        # "from None" hides the original error, because its text contains the token.
+        raise SystemExit("Telegram refused the bot token. Check TELEGRAM_BOT_TOKEN.") from None
 
 
 if __name__ == "__main__":
