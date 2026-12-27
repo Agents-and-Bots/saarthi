@@ -1,76 +1,124 @@
-# Roles, Telegram UX & Savings Model
+# Roles, Telegram Experience & Savings
 
-Saarthi is built around a simple principle: **saving money in a shared flat should feel effortless for everyone — flatmates and cook alike.** Instead of forcing everyone onto another household app, Saarthi lives inside one **Telegram group chat** for the flatmates and connects to your cook over **natural phone calls**.
-
----
-
-## Telegram Group-First Philosophy
-
-- **One Shared Source of Truth:** Every onboarded flatmate sees what was ordered, what is currently in stock, which platform won, and how much the flat saved — eliminating *"Wait, didn't you buy milk yesterday?"* moments.
-- **Any Language, Any Time:** Flatmates can type or send voice notes in Hindi, English, Hinglish, Marathi, Tamil, Telugu, Bengali, Kannada, or any supported language at any point without toggling settings. The cook speaks in their native language on every call.
-- **Signal Over Noise:** Every Telegram card fits cleanly on one phone screen — showing only the winning cart, rupee savings, any duplicate items caught, any non-perishable filler added to dodge handling fees, and a one-tap confirmation or payment action.
-- **Voice for Fast Decisions, Chat for Receipts:** Quick cost-vs-quality trade-offs and cook kitchen checks happen over brief, natural Samvaad phone calls; itemized receipts, inventory updates, and payment links live cleanly in the Telegram group.
+Saarthi should make shared groceries easy for everyone. The flatmates, the cook and Saarthi share one **Telegram group**. Nobody needs another app or a private chat, and there are no phone calls.
 
 ---
 
-## Role Matrix & Permissions
+## How Saarthi Behaves in Chat
 
-| Capability | Flatmate | Household Admin | Cook / Helper |
-| :--- | :---: | :---: | :---: |
-| Onboard into flat's Telegram group | Yes | Yes | No |
-| Add items & trigger orders from Telegram (any language) | Yes | Yes | No |
-| Call Saarthi or send regional voice notes for refills | Yes (chat) | Yes (chat) | Yes (inbound call or chat) |
-| Hear live feedback when an item was recently bought | Yes (in chat) | Yes (in chat) | Yes (on call or chat) |
-| Receive Samvaad final confirmation call (in their language) | Yes | Yes | No |
-| Approve carts, non-perishable fillers & complete payment | Yes | Yes | No |
-| Manage cook contact, MCP links & recurring pantry list | No | Yes | No |
-| View shared Household Inventory & Savings Ledger | Yes | Yes | No |
+- **One shared place:** everyone can see what was ordered, who it was for, how much was saved and who owes what.
+- **Any supported language:** everyone can type or send voice notes in the language they prefer.
+- **Short messages:** each cart or summary should fit on one phone screen.
+- **Buttons for simple answers:** common or personal, place order, change buyer, I paid, received.
+- **One question for several items:** Saarthi does not send a separate message for each unclear item.
+- **Tag the right person:** when Saarthi needs an answer from one person, it tags them. Only that person's tap counts.
+- **No secrets in chat:** passwords and one-time codes are typed only on the shop's own page.
 
 ---
 
-## Flat Onboarding Flow (Under 3 Minutes on Telegram)
+## Roles
 
-1. **Add Saarthi to the Flat's Telegram Group:** Create or open your flat's Telegram group and add the Saarthi bot.
-2. **Onboard Flatmates:** Each flatmate runs `/join [language] [phone]` (or introduces themselves in any language). Saarthi automatically sets the **household member count**, preferred call language, and any brand/dietary rules.
-3. **Register the Cook:** The Household Admin shares the cook's phone number, preferred regional language, and optional Telegram ID so the cook can either call Saarthi or send regional voice notes in chat anytime.
-4. **Link Quick-Commerce MCPs & Pantry List:** Connect **Zepto MCP** and **Swiggy Instamart MCP** accounts, and confirm a starter list of **recurring non-perishable staples** (salt, dal, detergent, dishwash liquid, tea, poha, spices) that Saarthi can use to avoid delivery and handling fees.
+| Role | Who it is |
+| :--- | :--- |
+| **Flatmate** | Anyone who has joined the flat on Saarthi. |
+| **Admin** | A flatmate who also manages the setup. |
+| **This week's buyer** | The flatmate whose shop accounts are used and who pays the shop. This role changes every week. |
+| **Cook** | Requests groceries in the group. Can see the costs, but cannot place orders or change the buyer. |
+
+The admin and the buyer are also flatmates, so they can do everything a flatmate can.
+
+### Who can do what
+
+| Action | Flatmate | Admin | This week's buyer | Cook |
+| :--- | :---: | :---: | :---: | :---: |
+| Ask for groceries by text or voice note | Yes | Yes | Yes | Yes |
+| Answer a recent-order question about their request | Yes | Yes | Yes | Yes |
+| Add items to an open cart | Yes | Yes | Yes | Yes |
+| Mark items as common or personal | Yes | Yes | Yes | No* |
+| Remove the extra item added to avoid a fee | Yes | Yes | Yes | No |
+| Give the final yes and pay the shop | No | No | **Yes** | No |
+| Change the buyer | Yes | Yes | Yes | No |
+| Connect their own Zepto and Swiggy accounts | Yes | Yes | Yes | No |
+| See stock, savings, splits and settlements | Yes | Yes | Yes | Yes |
+| Add the cook and manage the regular items list | No | Yes | No | No |
+
+*\*The cook can say that an item is for a certain flatmate. That person is tagged in the group and can correct it.*
+
+If the admin is also this week's buyer, they have both sets of permissions.
 
 ---
 
-## Message Design: Signal vs. Noise
+## Setting Up the Flat
+
+1. **Add Saarthi to the group.** A flatmate adds the bot and makes it a group admin, so it can read requests. This also lets Saarthi post in the group.
+2. **Flatmates join.** Each person taps **Join** in the group. They choose a language and any preferred brands.
+3. **Connect shop accounts.** Each flatmate taps **Connect** in the group, signs in on the shop's own page and confirms the connected account. They also choose the flat's delivery address.
+4. **Add the cook.** The admin adds the cook to the group using their phone number or Telegram account, or sends the group's invite link. Saarthi asks *"Is this the cook?"*, and the admin confirms and chooses the cook's language.
+5. **Check the buyer order and regular items.** Saarthi shows who buys in which week, and a starter list of regular items that will not spoil.
+
+A flatmate without a connected shop account can still order and share costs, but cannot be the buyer. Saarthi skips their turn and tells the group.
+
+---
+
+## Example Messages
 
 **What Saarthi avoids:**
 > *"Zepto has 14 atta options starting at ₹219... Swiggy Instamart has 11 atta options starting at ₹225... Delivery fee is ₹25, handling fee is ₹10..."*
 
-**What Saarthi posts in the Telegram group:**
+**What Saarthi sends:**
 
-1. **Cook Check-In & Duplicate Catch Card:**
-   > **Kitchen Check-In Complete (Sunita Didi)**
-   > - **Skipped (already in stock):** Mustard Oil 2 L *(delivered 3 days ago — informed Didi on call)*
-   > - **Needed:** Whole Wheat Atta (5 kg), Tomatoes (1 kg)
-   > - Comparing Zepto vs. Swiggy Instamart now...
+1. **Question to the cook (group, text and voice note):**
+   > Didi, 2 litre sarson ka tel 3 din pehle hi aaya tha. Ek baar check kar lijiye. Kya phir bhi chahiye?
+   >
+   > `[Mil gaya]` `[Haan, chahiye]`
 
-2. **Cart Confirmation & Payment Card:**
-   > **Swiggy Instamart Cart — ₹435 (Saved ₹395 total)**
-   > - 3 items scaled for 4 flatmates: Aashirvaad Atta 5 kg, Tomatoes 1 kg, **+ Vim Dishwash Gel ₹65 *(non-perishable filler — waived ₹35 delivery/handling fee)***
-   > - Platform savings: ₹60 cheaper than Zepto · Duplicate avoided: ₹300
-   > - `[Confirm & Pay ₹435]`
+2. **Common or personal question (group):**
+   > Dev, are these common or personal?
+   > **Bread, eggs, coffee**
+   >
+   > `[Common]` `[Mine]` `[For someone else]`
 
-3. **Weekly Flat Savings Recap:**
-   > **Weekly Saarthi Recap — Flat 402**
-   > - Duplicate orders prevented (inventory check): **₹480 saved**
-   > - Zepto vs. Swiggy Instamart price & coupon wins: **₹390 saved**
-   > - Delivery & handling fees avoided via non-perishable fillers: **₹175 saved**
-   > - **Total saved this week: ₹1,045**
+3. **Open cart (group):**
+   > **Zepto cart: ₹540** (₹48 cheaper than Instamart)
+   > - **Common:** bread, eggs, coffee – ₹400
+   > - **Personal, @Charu:** shampoo – ₹120
+   > - **Fees:** ₹20
+   >
+   > Does anyone want to add something? This week's buyer: **Aman**
+   >
+   > `[Place order]` `[Change buyer]` `[Not mine]`
+
+   Saarthi accepts **Place order** only from the buyer and **Not mine** only from the person tagged. Any flatmate can tap **Change buyer** at any time.
+
+4. **Order placed (group):**
+   > **Order placed. Aman paid ₹540.**
+   > Aman ₹105 · Bela ₹105 · Charu ₹225 · Dev ₹105
+
+5. **New buyer (group, Monday):**
+   > **This week's buyer is Bela.** Orders will use Bela's Zepto and Swiggy accounts.
+
+6. **Weekend settlement (group, Sunday):**
+   > **Time to settle**
+   > - Charu pays Aman **₹275**
+   > - Dev pays Aman **₹110**
+   > - Dev pays Bela **₹45**
+   >
+   > `[I paid]`
+
+7. **Weekly savings (group, Sunday):**
+   > **Saved this week: ₹1,045**
+   > - Repeat purchases avoided: ₹480
+   > - Cheaper shop and coupons: ₹390
+   > - Fees avoided: ₹175
 
 ---
 
-## The Three-Bucket Savings Ledger
+## How Savings Are Counted
 
-Every completed order transparently logs savings across three concrete buckets:
-
-| Savings Bucket | How It Is Calculated |
+| Type of saving | How it is calculated |
 | :--- | :--- |
-| **1. Cross-Platform & Coupon Savings** | `Higher MCP Cart Total (incl. fees) − Confirmed Winning MCP Cart Total (after coupons)` |
-| **2. Duplicate-Prevention Savings** | Estimated cost of recently bought items caught during cook calls or flatmate chat checks and removed before ordering |
-| **3. Fee-Avoidance Savings** | Delivery, small-cart, and handling fees waived by adding a needed non-perishable staple instead of paying deadweight surcharges |
+| **Cheaper shop and coupons** | The more expensive shop's total minus the chosen shop's total, for the same items and including fees |
+| **Repeat purchases avoided** | The estimated price of recently bought items that were removed after the check |
+| **Fees avoided** | The fees removed by adding a useful item. The price of that item is shown separately. |
+
+Savings are for information only. They do not change what anyone owes. The rules for costs are in [Splits, Weekly Buyer & Settlement](splits-and-settlement.md).

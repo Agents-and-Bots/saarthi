@@ -1,100 +1,135 @@
-# Household Inventory & Grocery Savings Engine
+# Household Inventory & Grocery Savings
 
-Managing groceries for a shared flat in India breaks down in two places: **nobody tracks what was already bought**, and **every quick-commerce order bleeds money** through platform price differences, handling charges, and impulse minimum-cart fillers.
+Buying groceries for a shared flat goes wrong in three ways: **nobody remembers what was already bought**, **money is lost on price differences and extra fees**, and **nobody is sure who owes what**.
 
-Saarthi solves both by combining a shared **Telegram group bot**, **proactive multilingual phone calls to your cook**, a live **Household Inventory Ledger**, parallel **Zepto + Swiggy Instamart MCP** comparison, and a **non-perishable fee-avoidance cart optimizer**.
-
----
-
-## 1. Flatmate Onboarding & Shared Inventory Ledger
-
-When Saarthi is added to a flat's **Telegram group chat**:
-- All flatmates onboard in a quick interactive flow — establishing the exact **household member count** (for accurate quantity scaling), optional brand/quality preferences (e.g., *Aashirvaad atta*, *Amul milk*), and each person's preferred language.
-- Every order completed through Saarthi automatically updates the **Household Inventory Ledger** with:
-  - Item name, pack size, and quantity
-  - Purchase date and who ordered it
-  - Expected depletion window scaled to the number of onboarded flatmates
-
-Because Saarthi knows what is currently stocked in the flat, it prevents accidental double-buying across both cook requests and roommate chat messages.
+Saarthi solves these in Telegram chat. It checks recent orders, compares **Zepto** and **Swiggy Instamart**, avoids unnecessary fees, and records who pays for each item.
 
 ---
 
-## 2. Cook-Initiated Check-Ins & Live Inventory Cross-Check
+## 1. Joining and Shared Stock
 
-There is no fixed calling schedule — whenever supplies run low in the kitchen, your cook either **calls Saarthi** (inbound **Sarvam Voice Agents / Samvaad** call) or **sends a regional voice message in Telegram**:
+**Flatmates** join in the Telegram group. Saarthi learns how many people live in the flat, which brands they prefer and which language each person uses.
 
-1. **Natural Regional Conversation:** Saarthi listens and responds in the cook's preferred language (Hindi, Marathi, Tamil, Telugu, Bengali, Kannada, Malayalam, Gujarati, Punjabi, Odia, Assamese, or English).
-2. **Real-Time Inventory Check:** As the cook lists items, Saarthi queries the **Household Inventory Ledger** live.
-3. **Instant Feedback to the Cook:** If the cook asks for an item the flatmates recently bought, Saarthi tells the cook right away in their regional language (on the call, or as a regional reply in chat):
-   > *"Didi, 2 litre sarson ka tel abhi 3 din pehle hi mangwaya tha — ek baar upar wale cabinet mein check kar lijiye. Kya aapko refined oil chahiye tha?"*
-4. **Clean Refill List:** Only genuinely needed items move forward — saving money immediately by preventing duplicate purchases and pantry waste.
+**The cook** joins the same group:
 
----
+1. The admin adds the cook using their phone number or Telegram account. If Telegram does not allow this, the admin sends the cook the group's invite link.
+2. Saarthi sees the new person and asks: *"Is this the cook?"*
+3. The admin taps **Yes** and chooses the cook's language.
 
-## 3. Direct Flatmate Ordering from Telegram (Any Language)
+The cook needs a Telegram account.
 
-Flatmates don't have to wait for a cook call to order groceries:
-- Any onboarded flatmate can message or send a voice note directly in the **Telegram group chat** in **any language** at any point (*"Bhai coffee aur 2 brown bread add kar do"*, *"Add curd and eggs"*, *"Doodh aur poha mangwana hai"*).
-- **Saaras v4** transcribes any voice message, and **Sarvam-105B** checks the **Household Inventory Ledger** first (warning the group if another flatmate just bought the same item yesterday).
-- The requested items enter the exact same dual-MCP comparison, fee-avoidance, and confirmation flow.
+**Shared stock** is updated after every order placed through Saarthi. For each item, it stores:
 
----
+- the name, pack size and quantity;
+- when it was bought and who ordered it;
+- whether it is on the way or already in the flat;
+- how long it should last for this number of flatmates;
+- its owner, if it is personal.
 
-## 4. Dual MCP Comparison (`Zepto MCP` vs. `Swiggy Instamart MCP`)
-
-For every refill list (whether from the cook call, a flatmate's Telegram message, or a combined flat cart), Saarthi queries **Zepto MCP** and **Swiggy Instamart MCP (`mcp.swiggy.com/im`)** in parallel:
-
-- **Household-Size Quantity Scaling:** Converts vague requests (*"atta aur tamatar"*) into right-sized packs based on the number of onboarded flatmates (e.g., 5 kg atta for 2 flatmates vs. 10 kg for 4 flatmates).
-- **Per-Unit Price Normalization:** Compares ₹/kg or ₹/L across pack sizes so smaller discounted packs don't hide higher unit costs.
-- **Active Deals & Coupons:** Automatically discovers and applies eligible platform coupons and bundle offers.
-- **True Checkout Math:** Compares the **real final payable amount** — item prices plus delivery fees, handling charges, small-cart fees, and surge charges — rather than raw catalog prices.
+Personal items are kept apart from flat stock. Charu's own milk does not stop the flat from ordering common milk.
 
 ---
 
-## 5. Non-Perishable Fee-Avoidance Cart Filler
+## 2. The Cook Asks in Chat
 
-Quick-commerce platforms frequently tack on **extra delivery fees, small-cart fees, or handling surcharges** when a cart falls slightly short of a threshold. Most shoppers either swallow the ₹35–₹60 fee or toss in impulse snacks they didn't need.
+The cook sends a **text or voice note** in the group whenever something is running low. There is no fixed time.
 
-Saarthi turns that fee structure into genuine savings:
-1. After comparing both MCP carts, Saarthi checks whether the winning cart still carries avoidable **delivery, small-cart, or handling charges** (or sits just below a net-positive coupon threshold).
-2. If so, Saarthi checks the flat's **Recurring Non-Perishable Pantry List** (staples the flat always uses that won't spoil: salt, dal, detergent, dishwash liquid, tea, poha, spices, tissue rolls) and filters out anything already overstocked in the Inventory Ledger.
-3. Saarthi adds the smallest useful **non-perishable staple** that waives the fee or unlocks the coupon — turning deadweight fees into real household value.
-4. During confirmation, Saarthi highlights the exact math clearly (*"Adding ₹55 dishwash gel waives the ₹35 delivery/handling fee — net effective cost is ₹20 for something you'll need next week"*), and lets the flatmate keep or remove it.
+1. **Saarthi understands the message** in the cook's language and makes a list of items.
+2. **Saarthi checks recent orders.** If something was bought recently, it asks the cook to look again:
+   > *"Didi, 2 litre sarson ka tel 3 din pehle hi aaya tha. Ek baar upar wale shelf mein check kar lijiye. Kya phir bhi chahiye?"*
+3. **The cook answers.**
+   - If they found it, the item is removed.
+   - If it is really finished, the item stays, and the cart shows that the cook checked.
+4. **The confirmed list moves on** to the price comparison, and then Saarthi posts the cart.
 
----
-
-## 6. Final Confirmation Call (In the Roommate's Language) & Payment
-
-Saarthi handles all intermediate steps first (talking to the cook about recently ordered items, comparing both MCP carts, and adding a non-perishable filler if handling/delivery fees apply). Only when **final confirmation** is ready:
-1. **Brief Roommate Voice Call (Samvaad):** Saarthi calls the roommate in **that roommate's preferred language** to confirm:
-   - What was requested (and what was skipped because it's already in inventory).
-   - Which platform won (**Zepto** vs. **Swiggy Instamart**) and exact rupee savings.
-   - Any **non-perishable filler item** added to eliminate delivery/handling fees, plus optional cost-vs-quality brand swaps.
-   - Live mid-call edits are supported (*"Keep Aashirvaad atta, drop the tomatoes, keep the dishwash gel filler"*).
-2. **Checkout & Payment:** Once confirmed on the call, Saarthi places the order through **Indus Cowork** or sends a clean one-tap payment/checkout link in the **Telegram group chat**.
-3. **Automatic Ledger Sync:** Once payment completes, Saarthi posts a compact summary in the Telegram group and updates both the **Household Inventory Ledger** and the **Savings Ledger**.
+Saarthi replies with text and a voice note, so the cook can read or listen. Items from the cook are **common**, unless the cook names a flatmate.
 
 ---
 
-## End-to-End Walkthroughs
+## 3. A Flatmate Asks in the Group
 
-### Walkthrough A: Cook-Initiated Call with Duplicate Catch & Fee-Avoidance Filler
+Any flatmate can write or send a voice note in the group, in any supported language: *"Bhai coffee aur 2 brown bread add kar do"* or *"Add curd and eggs"*.
 
-1. **5:00 PM (Cook Calls Saarthi via Samvaad — Hindi):**
-   > **Cook:** *"Namaste, sarson ka tel, atta aur tamatar khatam ho gaye hain."*
-   > **Saarthi (live inventory check):** *"Didi, 2 litre sarson ka tel abhi 3 din pehle hi aaya tha — upar wale shelf mein check kar lijiye! Atta aur tamatar main note kar leti hoon."*
+1. **Recent-order check:** if someone bought the same item recently, Saarthi says so and asks whether it is still needed.
+2. **Common or personal check:** if the message says who the item is for, Saarthi uses that. If not, it asks with buttons. An item without an answer is not ordered.
+
+The full rules are in [Common or Personal?](splits-and-settlement.md#1-common-or-personal)
+
+---
+
+## 4. Comparing Zepto and Swiggy Instamart
+
+Saarthi checks both shops at the same time, using **this week's buyer's accounts**.
+
+- **Right amount for the flat:** "atta" becomes a suitable pack size for the number of flatmates. A personal item is sized for one person.
+- **Fair price comparison:** prices are compared per kg or litre, so a small pack does not look cheaper than it is.
+- **Coupons:** available coupons are included.
+- **Real total:** Saarthi compares the final amount to pay, including delivery, handling and small-cart fees.
+
+**First version:** only Zepto is used, so there is no comparison yet. Swiggy Instamart will be added later.
+
+If the buyer has connected only one shop, Saarthi uses that shop and tells the group that no comparison was possible.
+
+---
+
+## 5. Avoiding Fees With a Useful Item
+
+Shops often add a fee when a cart is just below a limit. Instead of paying it, Saarthi can suggest something the flat will use anyway and that will not spoil, such as salt, dal, detergent, dishwash gel, tea or poha.
+
+1. Saarthi checks whether the cheaper cart has a fee that can be avoided.
+2. It looks at the flat's list of regular items and skips anything already in stock.
+3. It chooses the smallest useful item that removes the fee.
+4. It shows the calculation, and the flatmates can remove the item:
+   > *"Adding ₹55 dishwash gel removes the ₹35 fee, so it really costs ₹20."*
+
+The extra item is **common**. Saarthi adds one only when the order already has a common item. If flatmates add more to the cart, Saarthi checks again whether the extra item is still needed.
+
+---
+
+## 6. Open Cart, Final Yes and Payment
+
+1. **The cart is posted in the group**, with the total, the savings, and which items are common or personal. Saarthi asks: *"Does anyone want to add something?"*
+2. **Flatmates add items in chat.** New items go through the same checks, and the cart is updated.
+3. **The buyer gives the final yes** by tapping **Place order**. If the buyer is busy or has not seen the message, any flatmate can [change the buyer](splits-and-settlement.md#if-the-buyer-is-busy).
+4. **Saarthi checks the price once more.** If it changed, the buyer must confirm again.
+5. **The buyer pays the shop.** Any payment link is posted in the group with the buyer tagged.
+6. **After the shop confirms the order**, Saarthi updates the stock and savings, and posts each person's share in the group.
+
+---
+
+## Walkthroughs
+
+The flat has four flatmates: Aman, Bela, Charu and Dev. Walkthrough A is a separate example. Walkthroughs B and C happen in the same week and match the [worked example](splits-and-settlement.md#5-worked-example).
+
+### Walkthrough A: The cook asks, and a repeat purchase is avoided
+
+1. **5:00 PM, flat group (Hindi):**
+   > **Cook (voice note):** *"Sarson ka tel, atta aur tamatar khatam ho gaye hain."*
+   >
+   > **Saarthi:** *"Didi, 2 litre sarson ka tel 3 din pehle hi aaya tha. Upar wale shelf mein check kar lijiye. Kya phir bhi chahiye?"*
+   >
    > **Cook:** *"Haan mil gaya! Bas atta aur tamatar mangwa dijiye."*
-2. **5:02 PM (Dual MCP Comparison — 4 Flatmates):**
-   - **Zepto Cart:** ₹465 (incl. ₹35 delivery/handling)
-   - **Swiggy Instamart Cart:** ₹405 (incl. ₹35 handling/delivery; free delivery starts at ₹450)
-   - **Fee-Avoidance Filler:** Adds **1 pack Vim Dishwash Gel (₹65)** from the flat's recurring non-perishable list -> waives ₹35 fee; total becomes **₹435** (getting ₹65 of needed household supply for ₹30 net).
-3. **5:03 PM (Samvaad Confirmation Call to Flatmate — Hinglish):**
-   > **Saarthi:** *"Hey! Talked to Sunita — stopped a duplicate mustard oil order since we bought 2 L three days ago. For atta and tomatoes, Swiggy Instamart is ₹60 cheaper than Zepto. I also added ₹65 dishwash gel to waive the ₹35 handling fee, bringing the total to ₹435. Should I send the Telegram pay link?"*
-   > **Flatmate:** *"Perfect, send it."*
-4. **5:04 PM (Telegram Group):** One-tap payment link posted; after payment, atta, tomatoes, and dishwash gel are logged to the **Household Inventory Ledger** with **₹395 saved** (₹300 duplicate oil prevented + ₹60 platform savings + ₹35 fee avoided).
+2. **5:02 PM, price comparison:**
+   - **Zepto:** ₹465, including ₹35 in fees.
+   - **Swiggy Instamart:** ₹405, including ₹35 in fees. Delivery and handling are free from ₹430.
+   - **Useful extra item:** dishwash gel for ₹65 brings the items from ₹370 to ₹435. The ₹35 fee is removed, so the total is **₹435**. The flat gets a ₹65 item for ₹30 more.
+3. **5:03 PM, flat group:** Saarthi posts the cart and asks if anyone wants to add something. Nobody does.
+4. **5:10 PM:** Aman, this week's buyer, taps **Place order** and pays using the link in the group.
+5. **5:12 PM, flat group:** the shop confirms the order. Everything is common, so each flatmate's share is **₹108.75**. The flat saved **₹395**: ₹300 of oil not bought twice, ₹60 from the cheaper shop and ₹35 in fees.
 
-### Walkthrough B: Flatmate Multilingual Group Chat Order
+### Walkthrough B: A flatmate orders common and personal items
 
-1. **9:15 PM (Flatmate sends a Tamil / Hinglish voice note in Telegram):** *"Add 2 packs of brown bread, eggs, and coffee."*
-2. **9:16 PM (Saarthi in Telegram):** Confirms none of those are in recent inventory, compares **Zepto MCP** vs. **Swiggy Instamart MCP**, finds Zepto ₹48 cheaper with no extra handling fee, and asks to confirm in the flatmate's language.
-3. **9:17 PM (Flatmate confirms & pays):** Order placed via **Indus Cowork** / Telegram payment link, and all 3 items are automatically logged to the shared flat inventory.
+1. **Monday, 9:15 PM, flat group:**
+   > **Dev:** *"Add bread, eggs and coffee. Also shampoo for Charu."*
+2. **Saarthi asks:** *"Are bread, eggs and coffee common or personal?"* Dev taps **Common**. The shampoo is already marked as Charu's, and Charu is tagged.
+3. **Price comparison:** Zepto costs ₹540 and Swiggy Instamart costs ₹588. Zepto is ₹48 cheaper. Its ₹20 handling fee cannot be avoided, so no extra item is added.
+4. **Aman places the order and pays ₹540:** ₹400 for common items, ₹120 for the shampoo and ₹20 in fees.
+5. **Saarthi posts the split:** Aman, Bela and Dev each have a share of ₹105. Charu's share is ₹225.
+
+### Walkthrough C: The buyer changes, and the flat settles
+
+1. **Thursday, 7:00 PM:** the cook asks for vegetables and curd. Saarthi posts the cart in the group.
+2. **Aman is travelling** and has not seen the message. Dev taps **Change buyer** and picks Bela.
+3. **Saarthi compares again** with Bela's accounts and posts the new total of ₹200, with no fees.
+4. **Bela places the order and pays.** Each person's share is ₹50.
+5. **Sunday, 10:00 AM:** Saarthi posts the settlement. Charu pays Aman ₹275, Dev pays Aman ₹110, and Dev pays Bela ₹45.
