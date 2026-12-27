@@ -13,6 +13,7 @@ from telegram.ext import Application
 from telegram.request import BaseRequest, RequestData
 
 from saarthi.bot.app import add_handlers
+from tests.fake_sarvam import FakeSarvam
 
 BOT = {"id": 999, "is_bot": True, "first_name": "Saarthi", "username": "saarthi_test_bot"}
 TOKEN = "999:TEST-TOKEN"
@@ -27,6 +28,7 @@ def person(user_id: int, name: str, is_bot: bool = False) -> dict[str, Any]:
 AMAN = person(1, "Aman")
 BELA = person(2, "Bela")
 CHARU = person(3, "Charu")
+DEV = person(4, "Dev")
 DIDI = person(50, "Didi")
 OTHER_BOT = person(70, "Music Bot", is_bot=True)
 
@@ -36,8 +38,13 @@ class FakeTelegram(BaseRequest):
         self.sent: list[dict[str, Any]] = []  # new messages
         self.edits: list[dict[str, Any]] = []
         self.answers: list[dict[str, Any]] = []  # notes shown after a tap
+        self.voices: list[RequestData] = []  # voice notes the bot sent
+        self.actions: list[dict[str, Any]] = []  # such as "typing"
+        self.downloads = 0
+        self.sarvam = FakeSarvam()
         self.people: dict[tuple[int, int], dict[str, Any]] = {}
         self.failing: set[str] = set()  # names of methods that Telegram refuses
+        self.refused_words = ""  # messages with these words are refused
         self.failure_status = 400
         self.app: Application = None  # set by start()
         self._last_id = 0
@@ -48,6 +55,8 @@ class FakeTelegram(BaseRequest):
         self.app = Application.builder().token(TOKEN).request(self).get_updates_request(self)
         self.app = self.app.build()
         add_handlers(self.app)
+        self.app.bot_data["sarvam"] = self.sarvam
+        self.app.bot_data["chat_model"] = self.sarvam.model
         await self.app.initialize()
 
     def set_status(self, user: dict[str, Any], status: str, group: int = GROUP) -> None:
@@ -62,8 +71,31 @@ class FakeTelegram(BaseRequest):
             entities = [{"type": "bot_command", "offset": 0, "length": length}]
         await self.message(user, chat, text=text, entities=entities, **extra)
 
+    async def edit(self, user: dict[str, Any], text: str, chat: int = GROUP) -> None:
+        """Change an old message."""
+        message = self._message(user, chat, text=text, edit_date=NOW)
+        await self._receive({"edited_message": message})
+
     async def message(self, user: dict[str, Any], chat: int = GROUP, **content: Any) -> None:
         await self._receive({"message": self._message(user, chat, **content)})
+
+    async def speak(self, user: dict[str, Any], text: str, chat: int = GROUP, **extra: Any) -> None:
+        """Send a voice note. The pretend Sarvam hears the text."""
+        self.sarvam.heard = text
+        voice = {"file_id": "v", "file_unique_id": "v", "duration": 5, "file_size": 9000} | extra
+        await self.message(user, chat, voice=voice)
+
+    async def tap_label(self, user: dict[str, Any], label: str, nth: int = -1) -> None:
+        """Tap a button that the bot really sent. By default the newest one with this start."""
+        found = [
+            (button["callback_data"], message["reply_markup"])
+            for message in self.sent + self.edits
+            for row in message.get("reply_markup", {}).get("inline_keyboard", [])
+            for button in row
+            if button["text"].startswith(label)
+        ]
+        data, markup = found[nth]
+        await self.tap(user, data, reply_markup=markup)
 
     async def tap(self, user: dict[str, Any], data: str, chat: int = GROUP, **message: Any) -> None:
         query = {
@@ -99,6 +131,9 @@ class FakeTelegram(BaseRequest):
 
     # --- What the bot said ---
 
+    def texts_since(self, count: int) -> list[str]:
+        return [message["text"] for message in self.sent[count:]]
+
     @property
     def last_text(self) -> str:
         return self.sent[-1]["text"]
@@ -121,6 +156,9 @@ class FakeTelegram(BaseRequest):
         self, url: str, method: str, request_data: RequestData | None = None, *_: Any, **__: Any
     ) -> tuple[int, bytes]:
         name = url.rsplit("/", 1)[1]
+        if "/file/" in url:
+            self.downloads += 1
+            return 200, b"OggS"
         values = request_data.parameters if request_data else {}
         if name in self.failing:
             return _refuse("Test failure", self.failure_status)
@@ -129,10 +167,21 @@ class FakeTelegram(BaseRequest):
         if name == "getChatMember":
             found = self.people.get((values["chat_id"], values["user_id"]))
             return _reply(found) if found else _refuse("Bad Request: user not found")
+        if name == "sendMessage" and self.refused_words and self.refused_words in values["text"]:
+            return _refuse("Test failure", self.failure_status)
         if name == "sendMessage":
             _check_message(values)
             self.sent.append(values)
             return _reply(self._message(BOT, values["chat_id"], text=values["text"]))
+        if name == "sendVoice":
+            self.voices.append(request_data)
+            voice = {"file_id": "x", "file_unique_id": "x", "duration": 3}
+            return _reply(self._message(BOT, values["chat_id"], voice=voice))
+        if name == "sendChatAction":
+            self.actions.append(values)
+            return _reply(True)
+        if name == "getFile":
+            return _reply({"file_id": "v", "file_unique_id": "v", "file_path": "voice/1.oga"})
         if name in ("editMessageText", "editMessageReplyMarkup"):
             _check_message(values) if name == "editMessageText" else _check_buttons(values)
             if self.edits and self.edits[-1] == values:
@@ -170,14 +219,20 @@ def _chat_member(user: dict[str, Any], status: str) -> dict[str, Any]:
 
 
 def _check_message(values: dict[str, Any]) -> None:
-    """Check Telegram's own limits, and that no text can be read as formatting."""
+    """Check Telegram's own limits, that no text can be read as formatting, and the tags."""
+    units = values["text"].encode("utf-16-le")
+    for tag in values.get("entities", []):
+        start, end = tag["offset"] * 2, (tag["offset"] + tag["length"]) * 2
+        assert units[start:end].decode("utf-16-le") == tag["user"]["first_name"]
     assert 0 < len(values["text"].encode("utf-16-le")) // 2 <= 4096
     assert "parse_mode" not in values
     _check_buttons(values)
 
 
 def _check_buttons(values: dict[str, Any]) -> None:
-    for row in values.get("reply_markup", {}).get("inline_keyboard", []):
+    rows = values.get("reply_markup", {}).get("inline_keyboard", [])
+    assert sum(map(len, rows)) <= 100
+    for row in rows:
         for button in row:
             assert 1 <= len(button["callback_data"].encode()) <= 64
 

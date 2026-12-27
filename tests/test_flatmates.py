@@ -10,6 +10,7 @@ from tests.fake_telegram import AMAN, BELA, CHARU, DIDI, FakeTelegram, person
 from tests.helpers import rows, rows_in_group
 
 OTHER_GROUP = -200
+JOIN_BUTTON = {"inline_keyboard": [[{"text": "Join", "callback_data": "join"}]]}
 
 
 async def test_join_order_and_one_admin(telegram: FakeTelegram) -> None:
@@ -89,7 +90,7 @@ async def test_language_buttons_can_be_recovered_without_flooding(telegram: Fake
 
     telegram.failing.clear()
     for _ in range(3):
-        await telegram.tap(AMAN, "join", message_id=77)
+        await telegram.tap(AMAN, "join", message_id=77, reply_markup=JOIN_BUTTON)
     [edit] = telegram.edits
     data = [
         button["callback_data"] for row in edit["reply_markup"]["inline_keyboard"] for button in row
@@ -97,6 +98,14 @@ async def test_language_buttons_can_be_recovered_without_flooding(telegram: Fake
     assert edit["message_id"] == 77
     assert data == ["join"] + [f"lang:{code}" for code in LANGUAGES]
     assert len(telegram.sent) == messages
+
+
+async def test_repeated_join_changes_only_a_message_with_a_join_button(flat: FakeTelegram) -> None:
+    other_button = {"inline_keyboard": [[{"text": "Yes", "callback_data": "cook:yes:50"}]]}
+    await flat.tap(BELA, "join")
+    await flat.tap(BELA, "join", reply_markup=other_button)
+    assert flat.edits == []
+    assert "already joined" in flat.last_answer
 
 
 async def test_repeated_join_on_an_old_message_sends_nothing(flat: FakeTelegram) -> None:

@@ -3,9 +3,10 @@
 import pytest
 
 from saarthi.bot.group import GROUP_ONLY, NEEDS_ADMIN
-from saarthi.db.models import Cook, Household, Member, RecurringStaple
-from tests.fake_telegram import AMAN, BELA, BOT, CHARU, DIDI, GROUP, FakeTelegram
-from tests.helpers import buy, rows, rows_in_group
+from saarthi.db.models import Cart, CartItem, Cook, Household, Member, RecurringStaple
+from tests.fake_sarvam import add
+from tests.fake_telegram import AMAN, BELA, BOT, CHARU, DIDI, GROUP, FakeTelegram, person
+from tests.helpers import ask_for, buy, item_states, rows, rows_in_group
 
 NEW_GROUP = -1000100
 
@@ -18,6 +19,11 @@ async def test_being_added_creates_the_flat_and_welcomes(telegram: FakeTelegram)
     assert NEEDS_ADMIN not in telegram.last_text
     [[button]] = telegram.sent[-1]["reply_markup"]["inline_keyboard"]
     assert button["callback_data"] == "join"
+
+
+async def test_welcome_says_that_messages_go_to_sarvam(telegram: FakeTelegram) -> None:
+    await telegram.write(AMAN, "/start")
+    assert "Sarvam AI" in telegram.last_text
 
 
 async def test_being_added_without_admin_rights_asks_for_them(telegram: FakeTelegram) -> None:
@@ -187,3 +193,30 @@ async def test_group_id_change_of_an_unknown_group_does_nothing(telegram: FakeTe
     await _old_group_message(telegram)
     await _new_group_message(telegram)
     assert await rows(Household) == []
+
+
+async def test_open_list_survives_the_group_id_change(home: FakeTelegram) -> None:
+    """The new group also has a list, with items of people the old flat knows and does not know."""
+    eve = person(8, "Eve")
+    await ask_for(home, BELA, "bread")
+    mine = {"ownership": "personal", "owner": "me", "owner_words": "for me"}
+    await ask_for(home, BELA, "soap", **mine)
+    for user in (BELA, eve):
+        home.set_status(user, "creator", NEW_GROUP)
+    await home.write(BELA, "/start", chat=NEW_GROUP)
+    for user in (BELA, eve):
+        await home.tap(user, "join", chat=NEW_GROUP)
+        home.sarvam.will([add("milk", **mine)])
+        await home.write(user, "milk for me", chat=NEW_GROUP)
+    assert len(await rows(Cart)) == 2
+
+    await _new_group_message(home)
+    await _old_group_message(home)
+    assert len(await rows(Household)) == len(await rows(Cart)) == 1
+    assert await item_states() == [("bread", "clear", "unknown"), ("soap", "clear", "Bela")]
+    assert "Eve" in [member.name for member in await rows(Member)]
+
+    [item, _] = await rows(CartItem)
+    await home.tap(BELA, f"owner:common:{item.request_id}:1", chat=NEW_GROUP)
+    assert (await item_states())[0] == ("bread", "clear", "common")
+    assert home.sent[-1]["chat_id"] == NEW_GROUP

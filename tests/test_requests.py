@@ -1,0 +1,761 @@
+"""Tests for asking for groceries by text: the agent, its tools and the grocery list."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from httpx import ConnectError
+from sqlalchemy import update
+
+from saarthi.agent.graph import MAX_ROUNDS
+from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE, NOT_READ, SARVAM_IS_DOWN
+from saarthi.db.database import get_session_factory
+from saarthi.db.models import Cart, CartItem, Request
+from tests.fake_sarvam import add, cut_off, item
+from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, OTHER_BOT, FakeTelegram, person
+from tests.helpers import ask_for, buy_recently, item_states, rows
+
+DOZEN = (12, "piece")
+TWO = (2, "pack")
+FOR_CHARU = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
+
+
+async def test_flatmate_asks_for_clear_and_unclear_items(home: FakeTelegram) -> None:
+    home.sarvam.will(
+        [
+            add(
+                item("coffee", quantity="2", unit="pack", amount_words="2 packets"),
+                item("shampoo", **FOR_CHARU),
+            )
+        ],
+    )
+    await home.write(DEV, "Add 2 packets coffee, and shampoo for Charu")
+
+    question, grocery_list = home.sent
+    assert question["text"] == "Dev, is this common (for the whole flat) or personal? coffee"
+    assert question["entities"][0]["user"]["id"] == DEV["id"]
+    assert grocery_list["text"] == (
+        "Grocery list\n\n"
+        "Personal:\n- Charu: shampoo\n\n"
+        "Waiting for an answer:\n- coffee, 2 pack (Dev: common or personal?)"
+    )
+    assert grocery_list["entities"][0]["user"]["id"] == CHARU["id"]
+
+    [request] = await rows(Request)
+    assert (request.source, request.member.name, request.cook) == ("flatmate", "Dev", None)
+    assert request.message_text == "Add 2 packets coffee, and shampoo for Charu"
+    coffee, shampoo = await rows(CartItem)
+    assert (coffee.quantity, coffee.unit) == (Decimal(2), "pack")
+    assert (shampoo.quantity, shampoo.unit) == (None, None)
+
+
+async def test_cook_items_are_common_unless_a_flatmate_is_named(home: FakeTelegram) -> None:
+    home.sarvam.will(
+        [
+            add(
+                item("atta"),
+                # "Didi" is only the sender's name, not in the message.
+                item("tomato", ownership="personal", owner="Didi", owner_words="Didi"),
+                item("soap", ownership="personal", owner="Bela", owner_words="Bela ke liye"),
+            )
+        ],
+    )
+    await home.write(DIDI, "Atta aur tamatar khatam ho gaye, aur Bela ke liye sabun")
+    assert await item_states() == [
+        ("atta", "clear", "common"),
+        ("tomato", "clear", "common"),
+        ("soap", "clear", "Bela"),
+    ]
+    [grocery_list] = home.sent
+    assert "Common:\n- atta\n- tomato" in grocery_list["text"]
+    [request] = await rows(Request)
+    assert (request.source, request.cook.name, request.member) == ("cook", "Didi", None)
+
+
+# --- Who an item is for ---
+
+
+@pytest.mark.parametrize(
+    ("message", "arguments", "owner"),
+    [
+        ("shampoo for me", {"owner": "Dev", "owner_words": "for me"}, "Dev"),
+        ("shampoo for me", {"owner": "me", "owner_words": "FOR  ME"}, "Dev"),
+        ("shampoo for me", {"owner_words": "shampoo for me"}, "Dev"),
+        ("mere liye shampoo", {"owner": "Dev", "owner_words": "mere liye"}, "Dev"),
+        ("apne liye shampoo", {"owner": "Dev", "owner_words": "apne liye"}, "Dev"),
+        ("मेरे लिए shampoo", {"owner": "Dev", "owner_words": "मेरे लिए"}, "Dev"),
+        ("எனக்கு shampoo", {"owner": "Dev", "owner_words": "எனக்கு"}, "Dev"),
+        ("ನನಗೆ shampoo", {"owner": "Dev", "owner_words": "ನನಗೆ"}, "Dev"),
+        ("shampoo for Charu", {"owner": "Charu", "owner_words": "for Charu"}, "Charu"),
+        ("shampoo for Charu", {"owner_words": "for Charu"}, "Charu"),
+        ("Charu's shampoo", {"owner": "Charu", "owner_words": "Charu's"}, "Charu"),
+        # The words are not in the message, or do not say who.
+        ("shampoo", {"owner": "Dev", "owner_words": "Dev"}, "unknown"),
+        ("shampoo", {"owner": "Dev", "owner_words": "Sender: Dev"}, "unknown"),
+        ("shampoo", {"owner": "Dev", "owner_words": "shampoo"}, "unknown"),
+        ("shampoo", {"owner": "Dev"}, "unknown"),
+        ("please add shampoo", {"owner": "Dev", "owner_words": "please add"}, "unknown"),
+        ("please add shampoo", {"owner": "me", "owner_words": "please"}, "unknown"),
+        ("add a shampoo", {"owner": "Aman", "owner_words": "a"}, "unknown"),
+        # In Hindi, "me" is also "in".
+        ("fridge me shampoo", {"owner": "Dev", "owner_words": "fridge me"}, "unknown"),
+        ("fridge me shampoo", {"owner": "Dev", "owner_words": "me"}, "unknown"),
+        ("for Charumati shampoo", {"owner": "Charu", "owner_words": "for Charu mati"}, "unknown"),
+        # Asking politely does not say who it is for.
+        ("shampoo chahiye mujhe", {"owner": "Dev", "owner_words": "mujhe"}, "unknown"),
+        ("get me shampoo for the house", {"owner": "Dev", "owner_words": "get me"}, "unknown"),
+        ("mere dost ke liye shampoo", {"owner": "Dev", "owner_words": "mere dost"}, "unknown"),
+        # Nobody in the flat is named, or the name is in another script.
+        ("shampoo for Ravi", {"owner": "Ravi", "owner_words": "for Ravi"}, "unknown"),
+        ("shampoo for Ravi", {"owner": "Dev", "owner_words": "for Ravi"}, "unknown"),
+        ("चारू के लिए shampoo", {"owner": "Charu", "owner_words": "चारू के लिए"}, "unknown"),
+        # More than one person is named.
+        ("for Charu or Bela", {"owner": "Bela", "owner_words": "for Charu or Bela"}, "unknown"),
+        ("for me or Charu", {"owner": "Dev", "owner_words": "for me or Charu"}, "unknown"),
+        ("for all, mine too", {"owner": "Dev", "owner_words": "for all, mine"}, "unknown"),
+        # The model's own answer names someone else.
+        ("shampoo for Charu", {"owner": "Dev", "owner_words": "for Charu"}, "unknown"),
+        ("shampoo for Charu", {"owner": "me", "owner_words": "for Charu"}, "unknown"),
+        ("shampoo for me", {"owner": "Charu", "owner_words": "for me"}, "unknown"),
+        ("मेरे लिए shampoo", {"owner": "Charu", "owner_words": "मेरे लिए"}, "unknown"),
+    ],
+)
+async def test_personal_needs_words_that_name_one_flatmate(
+    home: FakeTelegram, message: str, arguments: dict[str, str], owner: str
+) -> None:
+    await _add_with_words(home, DEV, message, item("shampoo", ownership="personal", **arguments))
+    assert [state[2] for state in await item_states()] == [owner]
+
+
+async def _add_with_words(
+    home: FakeTelegram, user: dict[str, Any], message: str, *items: dict[str, Any]
+) -> None:
+    home.sarvam.will([add(*items)])
+    await home.write(user, message)
+
+
+@pytest.mark.parametrize(
+    ("words", "is_common"),
+    [
+        ("for everyone", True),
+        ("for all of us", True),
+        ("for all of us", True),
+        ("for the whole flat", True),
+        ("for home", True),
+        ("common", True),
+        ("ghar ke liye", True),
+        ("sabke liye", True),
+        ("mere ghar ke liye", True),
+        ("सबके लिए", True),
+        ("घर के लिए", True),
+        ("सगळ्यांसाठी", True),
+        ("বাড়ির জন্য", True),
+        ("எல்லாருக்கும்", True),
+        ("అందరికీ", True),
+        ("બધા માટે", True),
+        ("ಎಲ್ಲರಿಗೂ", True),
+        ("എല്ലാവർക്കും", True),
+        ("ਸਾਰਿਆਂ ਲਈ", True),
+        ("ସମସ୍ତଙ୍କ ପାଇଁ", True),
+        ("sab khatam", False),
+        ("ghar me", False),
+        ("at home", False),
+        ("home delivery", False),
+        ("flat 20 off", False),
+        ("our cook needs", False),
+        ("please add", False),
+        ("for Charu", False),
+        ("for me", False),
+        ("milk", False),
+        ("flattened", False),
+    ],
+)
+async def test_common_needs_words_for_everyone(
+    home: FakeTelegram, words: str, is_common: bool
+) -> None:
+    milk = item("milk", ownership="common", owner_words=words)
+    await _add_with_words(home, DEV, f"{words} milk", milk)
+    assert [state[2] for state in await item_states()] == ["common" if is_common else "unknown"]
+
+
+async def test_quote_that_is_not_in_the_message_does_not_make_an_item_common(
+    home: FakeTelegram,
+) -> None:
+    milk = item("milk", ownership="common", owner_words="for everyone")
+    await _add_with_words(home, DEV, "milk", milk)
+    assert await item_states() == [("milk", "clear", "unknown")]
+
+
+@pytest.mark.parametrize(
+    ("message", "arguments", "owner"),
+    [
+        ("Charu ke liye soap", {"ownership": "personal", "owner_words": "Charu ke liye"}, "Charu"),
+        ("ghar ke liye soap", {"ownership": "common", "owner_words": "ghar ke liye"}, "common"),
+        ("soap khatam", {"ownership": "common", "owner_words": "khatam"}, "common"),
+        ("soap khatam", {"ownership": "not_said", "owner_words": "khatam"}, "common"),
+        ("soap khatam", {"ownership": "personal", "owner_words": "soap"}, "common"),
+        # The words name someone, but not one flatmate. The cook cannot own an item.
+        ("चारू के लिए soap", {"ownership": "personal", "owner_words": "चारू के लिए"}, "unknown"),
+        ("soap for Ravi", {"ownership": "personal", "owner_words": "for Ravi"}, "unknown"),
+        ("mere liye soap", {"ownership": "personal", "owner_words": "mere liye"}, "unknown"),
+        ("Charu ke liye soap", {"ownership": "common", "owner_words": "Charu ke liye"}, "unknown"),
+        ("soap not for Charu", {"ownership": "personal", "owner_words": "for Charu"}, "unknown"),
+        ("soap not for Charu", {"ownership": "common", "owner_words": "for Charu"}, "unknown"),
+        ("ghar ke liye nahi", {"ownership": "common", "owner_words": "ghar ke liye"}, "unknown"),
+    ],
+)
+async def test_words_of_the_cook(
+    home: FakeTelegram, message: str, arguments: dict[str, str], owner: str
+) -> None:
+    await _add_with_words(home, DIDI, message, item("soap", **arguments))
+    assert [state[2] for state in await item_states()] == [owner]
+    if owner == "unknown":
+        assert home.sent[0]["text"].startswith("Flatmates, is this common")
+
+
+@pytest.mark.parametrize(
+    ("flatmate", "product", "message"),
+    [
+        ("Sam", "samosa", "samosa for me"),
+        ("Ram", "ramen", "ramen for me"),
+        ("Honey", "honey", "honey for me"),
+    ],
+)
+async def test_item_name_is_not_a_flatmate(
+    home: FakeTelegram, flatmate: str, product: str, message: str
+) -> None:
+    await _join(home, person(9, flatmate))
+    mine = {"ownership": "personal", "owner": "Dev", "owner_words": message}
+    await _add_with_words(home, DEV, message, item(product, **mine))
+    assert await item_states() == [(product, "clear", "Dev")]
+    not_said = {"ownership": "personal", "owner": flatmate, "owner_words": product}
+    await _add_with_words(home, BELA, f"add {product}", item(product, **not_said))
+    assert (await item_states())[1] == (product, "clear", "unknown")
+
+
+async def _join(home: FakeTelegram, user: dict[str, Any]) -> None:
+    home.set_status(user, "member")
+    await home.tap(user, "join")
+
+
+async def test_name_in_another_script_never_charges_anyone_by_guess(home: FakeTelegram) -> None:
+    await _join(home, person(9, "चारू"))
+    guess = {"ownership": "personal", "owner": "चारू", "owner_words": "please add"}
+    await _add_with_words(home, BELA, "please add shampoo", item("shampoo", **guess))
+    assert await item_states() == [("shampoo", "clear", "unknown")]
+    named = {"ownership": "personal", "owner": "चारू", "owner_words": "चारू के लिए"}
+    await _add_with_words(home, BELA, "चारू के लिए soap", item("soap", **named))
+    assert (await item_states())[1] == ("soap", "clear", "चारू")
+    # The message names a guest whose name only starts the same.
+    guest = {"ownership": "personal", "owner": "चारू", "owner_words": "चारू"}
+    await _add_with_words(home, BELA, "चारूलता के लिए comb", item("comb", **guest))
+    assert (await item_states())[2] == ("comb", "clear", "unknown")
+
+
+@pytest.mark.parametrize(
+    ("words", "owner"),
+    [
+        ("for Aman Singh", "Aman Singh"),
+        ("for Dev Singh", "Dev Singh"),
+        ("for Aman", "Aman Singh"),
+        ("for Singh", "unknown"),
+        ("for Ravi Singh", "unknown"),
+        ("for Bela and Dev Singh", "unknown"),
+    ],
+)
+async def test_flatmates_who_share_a_part_of_their_name(
+    telegram: FakeTelegram, words: str, owner: str
+) -> None:
+    await telegram.write(AMAN, "/start")
+    for user in (person(1, "Aman Singh"), BELA, person(4, "Dev Singh")):
+        await telegram.tap(user, "join")
+    comb = item("comb", ownership="personal", owner_words=words)
+    await _add_with_words(telegram, BELA, f"comb {words}", comb)
+    assert await item_states() == [("comb", "clear", owner)]
+
+
+@pytest.mark.parametrize(
+    ("words", "owner"),
+    [
+        ("for Ravi Kumar", "Ravi Kumar"),
+        ("for Ravi Singh", "Ravi Singh"),
+        ("for Ravi", "unknown"),
+        ("get the comb", "unknown"),
+        ("for The Rock", "The Rock"),
+        ("for Vikram", "Vikram Rao"),
+        ("for Vikram Rao", "Vikram Rao"),
+        ("for Mohan Rao", "unknown"),  # only the surname is the same
+        ("for Rao uncle", "unknown"),
+    ],
+)
+async def test_full_names_and_names_that_are_ordinary_words(
+    home: FakeTelegram, words: str, owner: str
+) -> None:
+    for number, name in enumerate(("Ravi Kumar", "Ravi Singh", "The Rock", "Vikram Rao")):
+        await _join(home, person(10 + number, name))
+    comb = item("comb", ownership="personal", owner_words=words)
+    await _add_with_words(home, BELA, f"comb {words}", comb)
+    assert await item_states() == [("comb", "clear", owner)]
+
+
+@pytest.mark.parametrize("quotes_not", [True, False])
+@pytest.mark.parametrize(
+    ("before", "words", "after"),
+    [
+        ("not", "for me", ""),
+        ("not", "for Charu", ""),
+        ("it isn't", "for me", ""),
+        ("it isn’t", "for Charu", ""),
+        ("don't add it", "for me", "no"),
+        ("not", "for everyone", ""),
+        ("", "common", "nahi hai"),
+        ("", "mere liye", "nahi"),
+        ("", "Charu ke liye", "mat"),
+        ("", "मेरे लिए", "नहीं"),
+        ("", "माझ्यासाठी", "नाही"),
+        ("", "আমার জন্য", "নয়"),
+        ("", "எனக்கு", "வேண்டாம்"),
+        ("", "నాకు", "వద్దు"),
+        ("", "મારા માટે", "નહીં"),
+        ("", "ನನಗೆ", "ಬೇಡ"),
+        ("", "എനിക്ക്", "വേണ്ട"),
+        ("", "ਮੇਰੇ ਲਈ", "ਨਹੀਂ"),
+        ("", "ମୋ ପାଇଁ", "ନୁହେଁ"),
+    ],
+)
+async def test_not_makes_the_owner_unclear(
+    home: FakeTelegram, before: str, words: str, after: str, quotes_not: bool
+) -> None:
+    everyone = words in ("for everyone", "common")
+    message = f"{before} {words} {after}".strip()
+    quote = message if quotes_not else words
+    comb = item("comb", ownership="common" if everyone else "personal", owner_words=quote)
+    await _add_with_words(home, DEV, f"comb {message}", comb)
+    assert await item_states() == [("comb", "clear", "unknown")]
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["soap for me, comb not for me", "comb not for me, soap for me", "a for me, b for me, no"],
+)
+async def test_not_counts_at_every_place_of_the_quote(home: FakeTelegram, message: str) -> None:
+    comb = item("comb", ownership="personal", owner="me", owner_words="for me")
+    await _add_with_words(home, DEV, message, comb)
+    assert await item_states() == [("comb", "clear", "unknown")]
+
+
+async def test_two_flatmates_with_the_same_name_are_not_guessed(home: FakeTelegram) -> None:
+    second_charu = person(9, "Charu")
+    await _join(home, second_charu)
+    await ask_for(home, DEV, "shampoo", **FOR_CHARU)
+    assert await item_states() == [("shampoo", "clear", "unknown")]
+
+    # "For me" is still clear, because Telegram says who wrote it.
+    await ask_for(
+        home, second_charu, "soap", ownership="personal", owner="Charu", owner_words="for me"
+    )
+    assert (await rows(CartItem))[1].owner.telegram_user_id == 9
+
+
+# --- Amounts ---
+
+
+@pytest.mark.parametrize(
+    ("message", "arguments", "expected"),
+    [
+        ("2kg rice", {"quantity": "2", "unit": "kg", "amount_words": "2 kg"}, (2, "kg")),
+        ("aadha kilo rice", {"quantity": 0.5, "unit": "kg", "amount_words": "Aadha kilo"}, "0.5"),
+        ("ek rice", {"quantity": "1", "amount_words": "ek"}, (1, "piece")),
+        ("rice", {"quantity": "1", "unit": "kg"}, None),
+        ("rice", {"quantity": "1", "unit": "kg", "amount_words": "1 kg"}, None),
+        ("rice", {"quantity": "1", "unit": "kg", "amount_words": "rice"}, None),
+        ("12 rice", {"quantity": "2", "unit": "kg", "amount_words": "2"}, None),
+        ("some rice", {"quantity": "1", "unit": "kg", "amount_words": "me"}, None),
+        ("2 rice", {"quantity": "two", "unit": "kg", "amount_words": "2"}, None),
+        ("2 rice", {"quantity": "NaN", "unit": "kg", "amount_words": "2"}, None),
+        ("-2 rice", {"quantity": "-2", "unit": "kg", "amount_words": "-2"}, None),
+        ("0 rice", {"quantity": "0", "unit": "kg", "amount_words": "0"}, None),
+        ("2 rice", {"quantity": "2e30", "unit": "kg", "amount_words": "2"}, None),
+        ("2 rice", {"quantity": "2", "unit": "truck", "amount_words": "2"}, None),
+        # Digits in the quote must agree with the quantity.
+        ("2 kg rice", {"quantity": "5", "unit": "kg", "amount_words": "2 kg"}, None),
+        ("२ kg rice", {"quantity": "2", "unit": "kg", "amount_words": "२ kg"}, (2, "kg")),
+        ("1/2 kg rice", {"quantity": "0.5", "unit": "kg", "amount_words": "1/2 kg"}, "0.5"),
+        ("500 g rice", {"quantity": "500", "unit": "g", "amount_words": "500 g"}, (500, "g")),
+        ("5,000 g rice", {"quantity": "5000", "unit": "g", "amount_words": "5,000 g"}, (5000, "g")),
+        ("20000 g rice", {"quantity": "20000", "unit": "g", "amount_words": "20000 g"}, None),
+        ("5000 kg rice", {"quantity": "5000", "unit": "kg", "amount_words": "5000 kg"}, None),
+        ("1 dozen rice", {"quantity": "12", "unit": "null", "amount_words": "1 dozen"}, DOZEN),
+        ("1 dozen rice", {"quantity": "12", "unit": "pack", "amount_words": "1 dozen"}, DOZEN),
+        ("ek dozen rice", {"quantity": "12", "unit": "piece", "amount_words": "ek dozen"}, DOZEN),
+        ("1 dozen rice", {"quantity": "1", "unit": "piece", "amount_words": "1 dozen"}, None),
+        ("ek dozen rice", {"quantity": "1", "unit": "piece", "amount_words": "ek dozen"}, None),
+        # A unit in the quote must agree too.
+        ("500 g rice", {"quantity": "500", "unit": "kg", "amount_words": "500 g"}, None),
+        ("500g rice", {"quantity": "500", "unit": "ml", "amount_words": "500g"}, None),
+        ("2 kilo rice", {"quantity": "2", "unit": "pack", "amount_words": "2 kilo"}, None),
+        ("दो किलो rice", {"quantity": "2", "unit": "g", "amount_words": "दो किलो"}, None),
+        ("2 packets rice", {"quantity": "2", "unit": "pack", "amount_words": "2 packets"}, TWO),
+    ],
+)
+async def test_amount_needs_a_real_quote(
+    home: FakeTelegram, message: str, arguments: dict[str, Any], expected: Any
+) -> None:
+    home.sarvam.will([add("rice", **arguments)])
+    await home.write(DIDI, message)
+    [item] = await rows(CartItem)
+    if expected is None:
+        assert (item.quantity, item.unit) == (None, None)
+    elif expected == "0.5":
+        assert (item.quantity, item.unit) == (Decimal("0.5"), "kg")
+    else:
+        assert (item.quantity, item.unit) == expected
+
+
+# --- Tools and rounds ---
+
+
+async def test_brain_must_choose_a_tool_and_does_not_think_aloud(home: FakeTelegram) -> None:
+    await ask_for(home, DIDI, "atta")
+    assert home.sarvam.model.options["tool_choice"] == "required"
+    assert home.sarvam.model.options["reasoning_effort"] == "none"
+    assert len(home.sarvam.model.seen) == 1  # nothing to correct, so it is not asked again
+
+
+async def test_only_tools_that_make_sense_are_offered(home: FakeTelegram) -> None:
+    async def offered(user: dict[str, Any]) -> list[str]:
+        await home.write(user, "hello")
+        instructions = home.sarvam.model.seen[-1][0].content
+        tools = home.sarvam.model.tools
+        for name in ("add_items", "answer_recent_check", "mark_item", "reply", "ignore"):
+            assert (f"- {name}: " in instructions) == (name in tools)
+        return tools
+
+    always = ["add_items", "reply", "ignore"]
+    assert await offered(DEV) == await offered(DIDI) == always
+
+    await buy_recently("Mustard oil")
+    await ask_for(home, DIDI, "mustard oil")
+    assert await offered(DIDI) == ["add_items", "answer_recent_check", "reply", "ignore"]
+    assert await offered(DEV) == always  # only the cook can answer, and nothing can be marked
+
+    await ask_for(home, DEV, "bread")
+    assert await offered(DEV) == ["add_items", "mark_item", "reply", "ignore"]
+    assert await offered(BELA) == always  # Dev was asked about the bread
+    await home.tap_label(DEV, "Common")
+    assert await offered(BELA) == ["add_items", "mark_item", "reply", "ignore"]
+
+
+async def test_wrong_tool_calls_change_nothing_and_the_brain_can_correct_them(
+    home: FakeTelegram,
+) -> None:
+    home.sarvam.will(
+        [("add_items", {}), ("order_now", {"x": 1}), ("reply", {"text": "null"})],
+        [("mark_item", {"name": "atta"}), add("null", "!!!"), ("add_items", {"items": "[broken"})],
+        [add("atta", "Aata", "wheat flour")],
+    )
+    await home.write(DIDI, "atta khatam")
+    assert await item_states() == [("atta", "clear", "common")]
+    assert len(home.sent) == 1
+
+
+async def test_items_written_as_text_are_read(home: FakeTelegram) -> None:
+    home.sarvam.will([("add_items", {"items": '[{"name": "atta"}, {"name": "salt"}]'})])
+    await home.write(DIDI, "atta aur namak khatam")
+    assert [state[0] for state in await item_states()] == ["atta", "salt"]
+
+
+@pytest.mark.parametrize("name", ["unknown", "Item", "things", "unknown item", "something"])
+async def test_names_that_are_not_items_lead_to_a_question(home: FakeTelegram, name: str) -> None:
+    home.sarvam.will([add(name)], [("reply", {"text": "क्या खत्म हुआ?"})])
+    await home.write(DIDI, "woh wala khatam ho gaya")
+    assert "call reply" in home.sarvam.model.tool_results
+    assert await rows(CartItem) == []
+    assert [message["text"] for message in home.sent] == ["Didi, क्या खत्म हुआ?"]
+
+
+@pytest.mark.parametrize("other", ["unknown", "null"])
+async def test_real_items_are_kept_next_to_an_unknown_one(home: FakeTelegram, other: str) -> None:
+    home.sarvam.will([add("atta", other)])
+    await home.write(DIDI, "atta aur woh wala")
+    assert [state[0] for state in await item_states()] == ["atta"]
+    assert len(home.sarvam.model.seen) == 1
+    assert home.last_text == f"Didi, [{LIST_MAY_BE_INCOMPLETE}]"
+
+
+async def test_plain_text_next_to_an_item_is_not_lost_silently(home: FakeTelegram) -> None:
+    home.sarvam.will([("add_items", {"items": [item("atta"), "salt"]})])
+    await home.write(DIDI, "atta aur namak")
+    assert [state[0] for state in await item_states()] == ["atta"]
+    assert home.last_text == f"Didi, [{LIST_MAY_BE_INCOMPLETE}]"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["", "I added it!", [("order_now", {"x": 1})], [("add_items", {})], cut_off()]
+    + [cut_off(add("atta")), cut_off(("ignore", {}))],
+    ids=["empty", "text", "other tool", "broken", "cut off", "cut off after a call", "ignore"],
+)
+async def test_unusable_answers_are_always_announced(home: FakeTelegram, answer: Any) -> None:
+    for _ in range(2):
+        home.sarvam.will(answer)
+        await home.write(DIDI, "atta khatam")
+    assert [message["text"] for message in home.sent] == [NOT_READ, NOT_READ]
+    assert await rows(Cart) == await rows(CartItem) == []
+
+
+async def test_outage_is_announced_after_an_unusable_answer(home: FakeTelegram) -> None:
+    for answer in (cut_off(add("atta")), ConnectError("no network")):
+        home.sarvam.will(answer)
+        await home.write(DIDI, "atta khatam")
+    assert [message["text"] for message in home.sent] == [NOT_READ, SARVAM_IS_DOWN]
+
+
+async def test_cut_off_correction_saves_nothing(home: FakeTelegram) -> None:
+    home.sarvam.will([add("atta"), add("unknown")], cut_off(add("salt")))
+    await home.write(DIDI, "atta aur namak khatam")
+    assert home.last_text == NOT_READ
+    assert await rows(CartItem) == []
+
+
+@pytest.mark.parametrize("user", [DEV, DIDI])
+async def test_only_the_last_round_counts(home: FakeTelegram, user: dict[str, Any]) -> None:
+    amount = {"quantity": "2", "unit": "pack", "amount_words": "2"}
+    home.sarvam.will([add("soap"), add("unknown")], [add("soap", **FOR_CHARU, **amount)])
+    await home.write(user, "2 soap for Charu")
+    [soap] = await rows(CartItem)
+    assert (soap.name, soap.owner.name, soap.quantity) == ("soap", "Charu", 2)
+    assert len(home.sent) == 1
+
+
+async def test_wrong_call_in_the_last_round_keeps_the_others(home: FakeTelegram) -> None:
+    home.sarvam.will(*[[add("atta"), add("unknown")]] * 3)
+    await home.write(DIDI, "atta aur woh wala")
+    assert [state[0] for state in await item_states()] == ["atta"]
+    assert home.last_text == f"Didi, [{LIST_MAY_BE_INCOMPLETE}]"
+
+
+@pytest.mark.parametrize("last_round", [[("ignore", {})], [add("salt")]])
+async def test_item_that_a_correction_leaves_out_is_not_lost_silently(
+    home: FakeTelegram, last_round: Any
+) -> None:
+    home.sarvam.will([add("atta"), add("unknown")], last_round)
+    await home.write(DIDI, "atta aur namak")
+    assert home.last_text == f"Didi, [{LIST_MAY_BE_INCOMPLETE}]"
+
+
+async def test_repeated_items_in_a_later_round_are_not_doubled(home: FakeTelegram) -> None:
+    for_flat = {"ownership": "common", "owner_words": "for everyone"}
+    both = add(item("milk", **for_flat), item("milk", **FOR_CHARU))
+    home.sarvam.will([both, add("unknown")], [both, add("unknown")], [both])
+    await home.write(DIDI, "milk for everyone and milk for Charu")
+    assert await item_states() == [("milk", "clear", "common"), ("milk", "clear", "Charu")]
+    assert len(home.sent) == 1
+
+
+async def test_one_message_can_ask_for_the_flat_and_for_a_person(home: FakeTelegram) -> None:
+    for_flat = {"ownership": "common", "owner_words": "for everyone"}
+    home.sarvam.will([add(item("milk", **for_flat), item("milk", **FOR_CHARU))])
+    await home.write(DEV, "milk for everyone and milk for Charu")
+    assert await item_states() == [("milk", "clear", "common"), ("milk", "clear", "Charu")]
+
+
+async def test_same_item_in_a_later_message_is_not_added_twice(home: FakeTelegram) -> None:
+    await ask_for(home, DIDI, "tomato")
+    count = len(home.sent)
+    await ask_for(home, DIDI, "tamatar")
+    assert home.texts_since(count) == ["Didi, [this is already on the list: tomato.]"]
+    assert len(await rows(CartItem)) == len(await rows(Request)) == 1
+
+    # Another purpose is another item.
+    await ask_for(home, DEV, "tomato", ownership="personal", owner="Dev", owner_words="for me")
+    assert await item_states() == [("tomato", "clear", "common"), ("tomato", "clear", "Dev")]
+
+
+async def test_two_flatmates_can_each_want_the_same_unclear_item(home: FakeTelegram) -> None:
+    await ask_for(home, DEV, "bread")
+    await ask_for(home, BELA, "bread")
+    await home.tap_label(DEV, "Common", nth=0)
+    await home.tap_label(BELA, "Common")
+    assert "Common:\n- bread" in home.last_text
+    assert home.last_text.count("bread") == 1
+
+
+async def test_normal_chat_is_silent_and_not_saved(home: FakeTelegram) -> None:
+    await home.write(BELA, "chai peene chalein?")
+    assert len(home.sarvam.model.seen) == 1
+    assert home.sent == home.actions == []
+    assert await rows(Cart) == await rows(Request) == []
+
+
+async def test_typing_is_only_shown_when_a_tool_is_used(home: FakeTelegram) -> None:
+    await home.write(BELA, "good morning")
+    assert home.actions == []
+    home.failing.add("sendChatAction")
+    await ask_for(home, DIDI, "atta")
+    assert len(await rows(CartItem)) == 1
+    home.failing.clear()
+    await ask_for(home, DIDI, "salt")
+    assert {action["action"] for action in home.actions} == {"typing"}
+
+
+async def test_replies(home: FakeTelegram) -> None:
+    home.sarvam.will([("reply", {"text": "Kaunsa  tel?"}), ("reply", {"text": "Second"})])
+    await home.write(DEV, "tel wala")
+    assert [m["text"] for m in home.sent] == ["Dev, Kaunsa tel?"]
+    assert home.sent[0]["entities"][0]["user"]["id"] == DEV["id"]
+    assert home.voices == []
+
+    home.sarvam.will([("reply", {"text": "a" * 5000})])
+    await home.write(DEV, "tel wala")
+    assert len(home.last_text) == len("Dev, ") + 300
+
+
+@pytest.mark.parametrize("text", ["null", "", None, "KAL movie  dekhne chalein?"])
+async def test_empty_and_repeating_replies_are_not_sent(home: FakeTelegram, text: Any) -> None:
+    home.sarvam.will([("reply", {"text": text})])
+    await home.write(DEV, "kal movie dekhne chalein?")
+    assert home.sent == []
+
+
+async def test_list_and_reply_are_both_sent(home: FakeTelegram) -> None:
+    home.sarvam.will([("reply", {"text": "Kaunsa tel?"}), add("atta")])
+    await home.write(DIDI, "atta aur tel")
+    assert [message["text"] for message in home.sent] == [
+        "Grocery list\n\nCommon:\n- atta",
+        "Didi, Kaunsa tel?",
+    ]
+
+
+async def test_cook_gets_a_voice_note_with_a_reply(home: FakeTelegram) -> None:
+    home.sarvam.will([("reply", {"text": "कौन सा तेल?"})])
+    await home.write(DIDI, "tel wala")
+    assert home.sarvam.spoken == [("hi-IN", "Didi, कौन सा तेल?")]
+    assert len(home.voices) == 1
+    home.sarvam.speech_works = False
+    home.sarvam.will([("reply", {"text": "कौन सा तेल?"})])
+    await home.write(DIDI, "tel wala")
+    assert len(home.sent) == 2
+    assert len(home.voices) == 1
+
+
+async def test_the_brain_is_stopped_after_some_rounds(home: FakeTelegram) -> None:
+    await ask_for(home, DIDI, "bread")
+    home.sent.clear()
+    home.sarvam.model.seen.clear()
+    wrong_mark = ("mark_item", {"name": "bread"})
+    home.sarvam.will(*[[wrong_mark]] * 50)
+    await home.write(DEV, "is the bread here?")
+    assert len(home.sarvam.model.seen) == MAX_ROUNDS
+    assert [message["text"] for message in home.sent] == [f"Dev, {LIST_MAY_BE_INCOMPLETE}"]
+
+
+async def test_very_long_lists_still_fit_in_telegram(home: FakeTelegram) -> None:
+    names = [f"🥛 {'very ' * 10}{number}" for number in range(35)]
+    for user in (DEV, BELA, DIDI):
+        await ask_for(home, user, *names)
+    assert "...and" in home.sent[-2]["text"]
+    assert len(await rows(CartItem)) == 90  # 30 for each message
+    assert LIST_MAY_BE_INCOMPLETE in home.last_text
+
+
+@pytest.mark.parametrize(
+    "text", ["/add bread", "/unknown", "/stock"], ids=["add", "unknown", "stock"]
+)
+async def test_commands_never_reach_sarvam(home: FakeTelegram, text: str) -> None:
+    await home.write(DEV, text)
+    assert home.sarvam.model.seen == []
+
+
+async def test_messages_from_others_never_reach_sarvam(home: FakeTelegram) -> None:
+    stranger = person(80, "Stranger")
+    await home.write(stranger, "add bread")
+    await home.write(OTHER_BOT, "add bread")
+    await home.write(DEV, "add bread", sender_chat={"id": -5000, "type": "channel", "title": "x"})
+    await home.write(DEV, "add bread", chat=-300)  # a group without a flat
+    await home.edit(DEV, "add bread")
+    origin = {"type": "hidden_user", "date": 1, "sender_user_name": "Someone"}
+    await home.write(DEV, "add bread", forward_origin=origin)
+    await home.write(DEV, "add bread", via_bot=OTHER_BOT)
+    assert home.sarvam.model.seen == []
+    assert home.sent == []
+
+
+async def test_flatmate_who_became_inactive_is_ignored(home: FakeTelegram) -> None:
+    await home.tap(AMAN, f"cook:yes:{BELA['id']}")
+    await home.tap(AMAN, f"cook:no:{BELA['id']}")
+    home.sent.clear()
+    await home.write(BELA, "add bread")
+    assert home.sarvam.model.seen == []
+
+
+async def test_brain_gets_the_situation_and_the_message_apart(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    await ask_for(home, DIDI, "mustard oil")
+    await ask_for(home, DEV, "bread")
+    await ask_for(home, DEV, "shampoo", **FOR_CHARU)
+    await home.write(BELA, "hello")
+    instructions, message = home.sarvam.model.seen[-1]
+    assert message.content == "Sender: Bela\nMessage: hello"
+    for line in (
+        'Flatmates: "Aman", "Bela", "Charu", "Dev"',
+        'Cook: "Didi"',
+        '- "shampoo": for "Charu"',
+        '- "bread": not decided who it is for',
+        '- "Didi" was asked if "mustard oil" was found or is still needed.',
+        '- "Dev" was asked if "bread" is common or personal.',
+    ):
+        assert line in instructions.content
+
+
+async def test_sarvam_failure_saves_nothing_and_is_said_once(home: FakeTelegram) -> None:
+    home.sarvam.will([add("atta"), add("unknown")], ConnectError("secret text"))
+    await home.write(DIDI, "atta khatam")
+    assert await rows(Cart) == await rows(Request) == await rows(CartItem) == []
+    home.sarvam.will(ConnectError("secret text"))
+    await home.write(BELA, "good morning")
+    assert [message["text"] for message in home.sent] == [SARVAM_IS_DOWN]
+
+    await ask_for(home, DIDI, "atta")  # Sarvam works again
+    assert len(await rows(CartItem)) == 1
+    home.sarvam.will(ConnectError("secret text"))
+    await home.write(BELA, "good morning")
+    assert home.last_text == SARVAM_IS_DOWN
+
+
+async def test_missing_key_behaves_like_a_failure(home: FakeTelegram) -> None:
+    home.app.bot_data["chat_model"] = None
+    for _ in range(2):
+        await home.write(DEV, "add bread")
+    await home.write(person(80, "Stranger"), "add bread")
+    assert [message["text"] for message in home.sent] == [SARVAM_IS_DOWN]
+
+
+async def test_slow_brain_is_stopped(home: FakeTelegram, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("saarthi.agent.run.MESSAGE_SECONDS", 0)
+    await ask_for(home, DIDI, "atta")
+    assert home.last_text == SARVAM_IS_DOWN
+    assert await rows(CartItem) == []
+
+
+async def test_old_list_is_closed_and_not_used_again(home: FakeTelegram) -> None:
+    await ask_for(home, DIDI, "atta")
+    async with get_session_factory().begin() as session:
+        await session.execute(update(Cart).values(opened_at=datetime.now(UTC) - timedelta(days=1)))
+    await ask_for(home, DIDI, "atta")
+    assert [cart.stage for cart in await rows(Cart)] == ["cancelled", "collecting"]
+    assert home.last_text == "Grocery list\n\nCommon:\n- atta"
+
+
+async def test_flats_do_not_share_a_list(home: FakeTelegram) -> None:
+    await ask_for(home, DIDI, "atta")
+    home.set_status(AMAN, "creator", -200)
+    await home.write(AMAN, "/start", chat=-200)
+    await home.tap(AMAN, "join", chat=-200)
+    home.sarvam.will([add("salt")])
+    await home.write(AMAN, "salt", chat=-200)
+    assert home.sent[-1]["chat_id"] == -200
+    assert "atta" not in home.last_text
+    assert '"atta"' not in home.sarvam.model.seen[-1][0].content
+    assert len(await rows(Cart)) == 2

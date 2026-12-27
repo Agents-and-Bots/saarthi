@@ -2,14 +2,7 @@
 
 from saarthi.db.models import Household
 from saarthi.db.repository import HouseholdRepository
-from saarthi.permissions import Action, refusal
-
-
-class Refused(Exception):
-    """Saarthi will not do this. The text is polite and is shown to the person.
-
-    Raising it cancels unsaved database changes. on_error() in app.py sends the text.
-    """
+from saarthi.permissions import Action, Refused, refusal
 
 
 async def require(

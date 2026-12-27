@@ -6,7 +6,7 @@ Your flatmates, your cook and Saarthi share one Telegram group. The cook sends a
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
-> **Status:** Early development. These documents describe the planned design. The code covers only the first build phase, joining and stock. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
+> **Status:** Early development. These documents describe the planned design. The code covers the first two build phases: joining and stock, and requests in chat. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
 
 ---
 
@@ -74,7 +74,7 @@ flowchart TD
 | **Sarvam-105B** | The brain of the agent. Understands messages and chooses the next step. |
 | **Bulbul v4 Flash** | Turns replies to the cook into voice notes. Supports 10 Indian languages plus English. |
 
-Saarthi is an **AI agent** built with LangGraph, which runs its steps and waits for people when needed. **Normal code** controls permissions, orders and all money calculations. See [Agent Design](docs/architecture.md#agent-design).
+Saarthi is an **AI agent** built with LangGraph, which runs its steps in the right order. **Normal code** controls permissions, orders and all money calculations. See [Agent Design](docs/architecture.md#agent-design).
 
 ---
 
@@ -124,7 +124,7 @@ Saarthi uses Python 3.12 and [`uv`](https://docs.astral.sh/uv/) for dependency m
 # 1. Install dependencies into .venv
 uv sync --python 3.12
 
-# 2. Create your settings file, then add your Telegram bot token to it
+# 2. Create your settings file, then add your Telegram bot token and Sarvam API key to it
 cp .env.example .env
 
 # 3. Run the tests and the code style check
@@ -139,13 +139,24 @@ uv run saarthi api
 uv run saarthi all
 ```
 
-The tests use a pretend Telegram and a temporary database. They never contact a real service.
+The tests use a pretend Telegram, a pretend Sarvam and a temporary database. They never contact a real service.
 
 ### Try It in a Group
 
-1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token in `.env`.
+1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token in `.env`. Put your Sarvam API key there too.
 2. Start the bot, add it to a Telegram group and make it a group admin.
 3. Tap **Join**. The first Telegram group admin who joins becomes the Saarthi admin.
+4. Ask for groceries by text or voice note (up to 30 seconds), in any supported language.
+
+| Write or say | What Saarthi does |
+| :--- | :--- |
+| *"Add 2 packets coffee, and shampoo for Charu"* | Adds both, tags Charu, and asks if the coffee is common or personal |
+| *"Atta aur tamatar khatam ho gaye"* (the cook) | Adds both as common items |
+| *"The bread is mine"* (any flatmate) | Changes who an item on the list is for. While Saarthi's question about the item is open, only the person who was asked can do this. |
+| *"Mil gaya"* or *"Still needed"* | Answers Saarthi's question about a recently bought item |
+| Normal chat or a forwarded message | Nothing. Saarthi stays silent. |
+
+Saarthi's questions also have buttons, and each personal item on the list has a **Not mine** button. A list closes after 24 hours.
 
 | Command | What it does | Who can use it |
 | :--- | :--- | :--- |
@@ -162,23 +173,40 @@ The tests use a pretend Telegram and a temporary database. They never contact a 
 src/saarthi/
 ├── main.py           # Starts the bot, the web server, or both
 ├── permissions.py    # Who may do what
+├── grocery_list.py   # Rules of the open list: who may answer, and what happens next
 ├── languages.py      # Languages a person can choose
+├── agent/            # The LangGraph agent
+│   ├── graph.py      # Its steps: brain, tools, questions
+│   ├── prompt.py     # Everything the model reads
+│   ├── tools.py      # What each tool does
+│   ├── quotes.py     # Checks the model's words against the real message
+│   ├── ownership.py  # Decides who an item is for, from the quoted words
+│   ├── run.py        # Runs the agent for one message and saves the result
+│   └── wording.py    # Puts Saarthi's questions into a person's language
 ├── logging_setup.py  # Logs that never contain the bot token
 ├── api/              # Web server with a health check
 ├── bot/              # Telegram messages, commands and buttons
 ├── db/               # Tables, database connection, and reading and saving data
-├── domain/           # Recent-order check and price comparison (not used by the bot yet)
+├── domain/           # Item names, recent-order check, and price comparison (not used yet)
 ├── mcp_clients/      # Zepto and Swiggy Instamart connections (not used by the bot yet)
-└── sarvam/           # Sarvam AI connection (not used by the bot yet)
+└── sarvam/           # Sarvam AI connection: chat model, speech to text, text to speech
 ```
 
 ### What the Current Code Does Not Do Yet
 
-The bot can set up a flat, add flatmates and the cook, and show the stock and regular items. These parts are still missing:
+The bot can set up a flat, read requests by text and voice note, ask its questions, and keep one open grocery list. These parts are still missing:
 
-- It does not read grocery requests or voice notes. The LangGraph agent is not built yet.
-- The stock list stays empty, because no orders can be placed yet.
-- It has no shop accounts, weekly buyer, cart, orders, cost splits, settlement or savings.
+- The list has no prices, and nothing can be ordered from it.
+- The stock list stays empty, because no orders can be placed yet. So the recent-order check finds nothing in real use.
+- Items cannot be removed, and their amounts cannot be changed, by chat.
+- It has no shop accounts, weekly buyer, orders, cost splits, settlement or savings.
+- It cannot match a name written in two scripts, such as "Charu" and "चारू", so it asks who the item is for.
+- It takes a flatmate's name in a request as the owner, even if the sentence means something else, such as "for Charu's friend". Charu can then tap **Not mine**.
+- A name used in passing, such as "Bela said we need shampoo", may also be taken as the owner. Bela can then tap **Not mine**.
+- A guest with the same first name as a flatmate is taken for the flatmate.
+- If two flatmates have the same name, their buttons look the same.
+- If a Telegram group changes into a supergroup while people use both, a list started in the newer one can be lost.
+- It reads one message at a time, so while Sarvam works on a message, the next one waits.
 - Shop prices in `mcp_clients/` are sample data. The live Zepto and Swiggy connections do not work yet.
 - A flatmate cannot leave the flat, and the admin role cannot be passed on.
 

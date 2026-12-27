@@ -16,11 +16,12 @@ from telegram.ext import (
     filters,
 )
 
-from saarthi.bot import buttons, cook, flatmates, group, lists
+from saarthi.bot import answers, buttons, cook, flatmates, group, lists, requests
 from saarthi.bot.access import Refused
 from saarthi.bot.telegram_tools import answer_tap
 from saarthi.config import Settings
 from saarthi.db.database import init_db
+from saarthi.sarvam import SarvamClient
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,19 @@ def build_telegram_application(settings: Settings) -> Application:
         .build()
     )
     add_handlers(app)
+    _connect_sarvam(app, settings)
     return app
+
+
+def _connect_sarvam(app: Application, settings: Settings) -> None:
+    """Give the handlers Sarvam. Tests put a pretend chat model and client here instead."""
+    sarvam = SarvamClient(settings)
+    app.bot_data["sarvam"] = sarvam
+    app.bot_data["chat_model"] = sarvam.make_chat_model()
+    if not sarvam.is_configured:
+        logger.error(
+            "SARVAM_API_KEY is missing in .env. Saarthi cannot read grocery requests without it."
+        )
 
 
 async def _prepare_database(_: Application) -> None:
@@ -69,10 +82,19 @@ def add_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("stock", lists.stock_command, in_group))
     app.add_handler(CommandHandler("staples", lists.staples_command, in_group))
 
+    # Commands are never sent to Sarvam, not even ones Saarthi does not know.
+    text = filters.TEXT & ~filters.COMMAND
+    app.add_handler(MessageHandler(in_group & text, requests.text_received))
+    app.add_handler(MessageHandler(in_group & filters.VOICE, requests.voice_received))
+
     app.add_handler(CallbackQueryHandler(flatmates.join_tapped, buttons.JOIN_PATTERN))
     app.add_handler(CallbackQueryHandler(flatmates.language_tapped, buttons.LANGUAGE_PATTERN))
     app.add_handler(CallbackQueryHandler(cook.is_cook_tapped, buttons.IS_COOK_PATTERN))
     app.add_handler(CallbackQueryHandler(cook.cook_language_tapped, buttons.COOK_LANGUAGE_PATTERN))
+    app.add_handler(CallbackQueryHandler(answers.recent_tapped, buttons.RECENT_PATTERN))
+    app.add_handler(CallbackQueryHandler(answers.owner_tapped, buttons.OWNER_PATTERN))
+    app.add_handler(CallbackQueryHandler(answers.owner_name_tapped, buttons.OWNER_NAME_PATTERN))
+    app.add_handler(CallbackQueryHandler(answers.not_mine_tapped, buttons.NOT_MINE_PATTERN))
     app.add_handler(CallbackQueryHandler(_unknown_button))
 
     app.add_error_handler(on_error)

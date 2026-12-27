@@ -1,0 +1,91 @@
+"""Runs the agent for one Telegram message and saves the result."""
+
+import asyncio
+import logging
+import os
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+
+from langchain_core.language_models import BaseChatModel
+from langgraph.graph.state import CompiledStateGraph
+from langsmith.run_helpers import tracing_context
+
+from saarthi.agent.graph import MAX_ROUNDS, build_graph
+from saarthi.agent.prompt import choose_tools, first_messages
+from saarthi.agent.tools import Turn
+from saarthi.db.database import get_session_factory
+from saarthi.db.repository import HouseholdRepository
+from saarthi.grocery_list import GroceryList, ListUpdate, Person
+from saarthi.sarvam import SarvamUnavailable
+
+logger = logging.getLogger(__name__)
+
+MESSAGE_SECONDS = 30  # leaves some time for wording the questions afterwards
+
+
+@dataclass
+class AgentResult:
+    sender: Person
+    update: ListUpdate
+    reply: str | None  # a question from the agent
+    refusal: str | None  # why something in the message was not done
+    is_incomplete: bool  # something in the message may have been missed
+
+
+async def _nothing() -> None: ...
+
+
+async def read_message(
+    chat_model: BaseChatModel | None,
+    group_id: int,
+    user_id: int,
+    message: str,
+    on_tool_use: Callable[[], Awaitable[None]] = _nothing,
+) -> AgentResult | None:
+    """Let the agent read one message. Everything it did is saved at the end, or nothing is.
+
+    Returns None if the sender is not the cook or an active flatmate: then nothing is sent to
+    Sarvam. Raises SarvamUnavailable if Sarvam does not answer, or UnusableAnswer if
+    its answer is not complete.
+    """
+    async with get_session_factory().begin() as session:
+        people = HouseholdRepository(session)
+        household = await people.find_household(group_id)
+        sender = await people.find_person(household.id, user_id) if household else None
+        if sender is None:
+            return None
+        if chat_model is None:
+            raise SarvamUnavailable
+
+        grocery_list = await GroceryList.load(session, household, sender)
+        flatmates = await people.list_flatmates(household.id)
+        cooks = await people.list_cooks(household.id)
+        turn = Turn(message, grocery_list, flatmates, on_tool_use)
+        tools = choose_tools(grocery_list)
+        start = first_messages(message, grocery_list, flatmates, cooks, tools)
+        update = await _run_graph(build_graph(chat_model, tools), start, turn)
+
+    return AgentResult(sender, update, turn.reply, turn.refusal, turn.is_incomplete)
+
+
+async def _run_graph(graph: CompiledStateGraph, start: list, turn: Turn) -> ListUpdate:
+    config = {"recursion_limit": 2 * MAX_ROUNDS + 2}  # brain and tools in each round, then the end
+    try:
+        async with asyncio.timeout(MESSAGE_SECONDS):
+            with tracing_off():
+                state = await graph.ainvoke({"messages": start}, config, context=turn)
+    except TimeoutError:
+        logger.warning("The agent took too long for one message")
+        raise SarvamUnavailable from None
+    return state["update"]
+
+
+@contextmanager
+def tracing_off() -> Iterator[None]:
+    """Keep messages away from LangSmith, even if an environment variable turns it on."""
+    # LangChain refuses to run with these old switches, so remove them.
+    for name in ("LANGCHAIN_TRACING", "LANGCHAIN_HANDLER"):
+        os.environ.pop(name, None)
+    with tracing_context(enabled=False):
+        yield

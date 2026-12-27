@@ -61,7 +61,7 @@ def test_bot_mode_creates_tables_and_asks_for_updates(
 
     monkeypatch.setattr(Application, "run_polling", run_polling)
     _run(monkeypatch, "bot")
-    assert {"households", "members", "cooks"} <= _table_names(database_file)
+    assert {"households", "members", "cooks", "carts", "cart_items"} <= _table_names(database_file)
     assert asked_for["allowed_updates"] == EXPECTED_UPDATES
 
 
@@ -76,7 +76,7 @@ def test_all_mode_creates_tables_and_asks_for_updates(
     monkeypatch.setattr(Updater, "stop", AsyncMock())
     monkeypatch.setattr(uvicorn.Server, "serve", serve)
     _run(monkeypatch, "all")
-    assert {"households", "members", "cooks"} <= _table_names(database_file)
+    assert {"households", "members", "cooks", "carts", "cart_items"} <= _table_names(database_file)
     start_polling.assert_awaited_once_with(allowed_updates=EXPECTED_UPDATES)
     serve.assert_awaited_once()
 
@@ -96,6 +96,20 @@ def test_safe_logging_is_on_before_anything_runs(
 def test_bot_needs_a_token() -> None:
     with pytest.raises(RuntimeError, match="TELEGRAM_BOT_TOKEN"):
         build_telegram_application(Settings(telegram_bot_token=""))
+
+
+@pytest.mark.parametrize("key", ["", "your_sarvam_api_key_here"])
+def test_missing_sarvam_key_is_clear_in_the_log(caplog: pytest.LogCaptureFixture, key: str) -> None:
+    app = build_telegram_application(Settings(telegram_bot_token=TOKEN, sarvam_api_key=key))
+    assert "SARVAM_API_KEY is missing" in caplog.text
+    assert app.bot_data["chat_model"] is None
+
+
+def test_sarvam_key_is_used_and_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    app = build_telegram_application(Settings(telegram_bot_token=TOKEN, sarvam_api_key="key-1"))
+    assert app.bot_data["chat_model"].sarvam_api_key.get_secret_value() == "key-1"
+    assert "key-1" not in repr(app.bot_data["chat_model"])
+    assert caplog.text == ""
 
 
 def test_bot_handles_one_update_at_a_time() -> None:

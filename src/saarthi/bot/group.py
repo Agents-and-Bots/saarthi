@@ -11,7 +11,9 @@ from saarthi.db.repository import HouseholdRepository
 WELCOME = (
     "Namaste! I am Saarthi, the grocery helper for your flat.\n"
     "Flatmates, please tap Join. The cook does not need to.\n"
-    "The first group admin who joins will manage the setup."
+    "The first group admin who joins will manage the setup.\n"
+    "To find grocery requests, I send messages and voice notes from flatmates and the cook to "
+    "Sarvam AI."
 )
 NEEDS_ADMIN = "Please make me a group admin. Until then, I cannot read normal messages here."
 GROUP_ONLY = "Namaste! Saarthi works only in a group. Please add me to your flat's Telegram group."

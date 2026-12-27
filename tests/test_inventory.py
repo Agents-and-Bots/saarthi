@@ -2,7 +2,9 @@
 
 from datetime import UTC, datetime, timedelta
 
-from saarthi.domain.inventory import check_recent_inventory, normalize_item_name
+import pytest
+
+from saarthi.domain.inventory import check_recent_inventory, names_match, normalize_item_name
 from saarthi.domain.schemas import InventorySnapshot, RequestedItem
 
 
@@ -52,3 +54,97 @@ def test_catches_recently_bought_duplicate_and_keeps_needed_items() -> None:
     assert hit.days_since_purchase == 3
     assert hit.estimated_saved_inr == 300.0
     assert result.total_duplicate_savings_inr == 300.0
+
+
+def _bought(name: str, days: int) -> InventorySnapshot:
+    return InventorySnapshot(
+        canonical_name=normalize_item_name(name),
+        display_name=name,
+        last_purchased_at=datetime.now(UTC) - timedelta(days=days),
+        estimated_days_supply=14,
+    )
+
+
+@pytest.mark.parametrize("name", ["atta", "Aata", "flour", "Wheat flour", "whole wheat flour"])
+def test_wheat_flour_and_atta_are_the_same_item(name: str) -> None:
+    assert normalize_item_name(name) == "whole wheat atta"
+
+
+def test_names_in_other_scripts_are_kept() -> None:
+    assert normalize_item_name(" चीनी! ") == "चीनी"
+    assert normalize_item_name("நல்ல  எண்ணெய்") == "நல்ல எண்ணெய்"
+    assert normalize_item_name("!!! 🥛") == ""
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("mustard oil", "Fortune Mustard Oil", True),
+        ("sarson ka tel", "Fortune mustard oil", True),
+        ("Aashirvaad atta", "atta", True),
+        ("egg", "eggplant", False),
+        ("oil", "foil", False),
+        ("चीनी", "नमक", False),
+        ("चीनी", "देसी चीनी", True),
+        ("", "salt", False),
+        ("🥛", "salt", False),
+    ],
+)
+def test_partial_names_must_be_whole_words(first: str, second: str, expected: bool) -> None:
+    assert names_match(first, second) == expected
+    assert names_match(second, first) == expected
+
+
+@pytest.mark.parametrize("name", ["दूध", "!!!", "egg"])
+def test_other_items_are_not_recent_purchases(name: str) -> None:
+    stock = [_bought("Eggplant", 1), _bought("Salt", 1)]
+    result = check_recent_inventory([RequestedItem(name=name)], stock)
+    assert result.duplicate_hits == []
+
+
+@pytest.mark.parametrize(
+    ("name", "same_as"),
+    [
+        ("dhaniya", "coriander leaves"),
+        ("adrak", "ginger"),
+        ("hing", "asafoetida"),
+        ("nimbu", "lemons"),
+        ("bhindi", "lady finger"),
+        ("okra", "ladies fingers"),
+        ("kanda", "pyaaz"),
+        ("batata", "aaloo"),
+        ("badam", "almonds"),
+        ("haldi", "turmeric powder"),
+        ("jeera", "cumin seeds"),
+    ],
+)
+def test_hindi_and_english_names_are_the_same_item(name: str, same_as: str) -> None:
+    assert normalize_item_name(name) == normalize_item_name(same_as)
+
+
+@pytest.mark.parametrize(
+    ("name", "stock", "found"),
+    [
+        # (name, bought days ago, lasts days)
+        ("milk", [("Milk", 3, 14), ("Milk chocolate", 1, 2)], "Milk"),
+        ("rice", [("Rice", 5, 30), ("Rice noodles", 4, 6)], "Rice"),
+        ("milk", [("Milk", 6, 14), ("Coconut milk", 1, 14)], "Milk"),
+        ("milk", [("Milk", 9, 14), ("Amul milk", 1, 14)], "Amul milk"),
+        ("milk", [("Milk", 9, 14), ("Milk chocolate", 1, 2)], None),
+    ],
+)
+def test_recent_purchases_with_the_exact_name_count_first(
+    name: str, stock: list[tuple[str, int, int]], found: str | None
+) -> None:
+    inventory = [
+        _bought(bought, days).model_copy(update={"estimated_days_supply": lasts})
+        for bought, days, lasts in stock
+    ]
+    hits = check_recent_inventory([RequestedItem(name=name)], inventory).duplicate_hits
+    assert [hit.inventory_display_name for hit in hits] == ([found] if found else [])
+
+
+def test_newest_matching_purchase_counts() -> None:
+    stock = [_bought("Old brand mustard oil", 12), _bought("Fortune mustard oil", 2)]
+    [hit] = check_recent_inventory([RequestedItem(name="mustard oil")], stock).duplicate_hits
+    assert hit.days_since_purchase == 2

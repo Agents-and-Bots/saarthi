@@ -3,6 +3,13 @@
 from enum import StrEnum
 
 
+class Refused(Exception):
+    """Saarthi will not do this. The text is polite and is shown to the person.
+
+    Raising it cancels unsaved database changes. on_error() in bot/app.py sends the text.
+    """
+
+
 class Role(StrEnum):
     ADMIN = "admin"
     FLATMATE = "flatmate"
@@ -16,6 +23,8 @@ class Action(StrEnum):
     SEE_LISTS = "see_lists"
     MANAGE_COOK = "manage_cook"
     MANAGE_STAPLES = "manage_staples"
+    ASK_FOR_ITEMS = "ask_for_items"
+    MARK_ITEMS = "mark_items"
 
 
 _ALLOWED: dict[Action, set[Role]] = {
@@ -24,6 +33,8 @@ _ALLOWED: dict[Action, set[Role]] = {
     Action.SEE_LISTS: set(Role),
     Action.MANAGE_COOK: {Role.ADMIN},
     Action.MANAGE_STAPLES: {Role.ADMIN},
+    Action.ASK_FOR_ITEMS: {Role.COOK, Role.FLATMATE, Role.ADMIN},
+    Action.MARK_ITEMS: {Role.FLATMATE, Role.ADMIN},
 }
 
 _ADMIN_ONLY = (
@@ -36,6 +47,8 @@ _REFUSALS: dict[Action, str] = {
     Action.SET_OWN_PREFERENCES: "Sorry, this is only for flatmates who have tapped Join.",
     Action.MANAGE_COOK: _ADMIN_ONLY,
     Action.MANAGE_STAPLES: _ADMIN_ONLY,
+    Action.ASK_FOR_ITEMS: "Sorry, this is only for the cook and flatmates who have tapped Join.",
+    Action.MARK_ITEMS: "Sorry, only flatmates can say who an item is for.",
 }
 
 

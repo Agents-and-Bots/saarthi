@@ -7,10 +7,10 @@ everything at the end, or nothing if an error happens.
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from saarthi.db.models import Cook, Household, InventoryItem, Member, RecurringStaple
+from saarthi.db.models import Cook, Household, InventoryItem, Member, RecurringStaple, Request
 from saarthi.domain.inventory import normalize_item_name
 from saarthi.permissions import Role
 
@@ -23,14 +23,6 @@ STARTER_STAPLES: list[tuple[str, str | None]] = [
     ("Detergent", "Surf Excel"),
     ("Dishwash gel", "Vim"),
 ]
-
-
-def item_key(name: str) -> str:
-    """Return the name used to match items, so "Eggs" and "ande" are the same item."""
-    if name.isascii():
-        return normalize_item_name(name)
-    # normalize_item_name keeps only English letters, so it would empty a name like "नमक".
-    return " ".join(name.casefold().split())
 
 
 class HouseholdRepository:
@@ -107,6 +99,27 @@ class HouseholdRepository:
             return Role.VISITOR
         return Role(member.role)
 
+    async def find_person(self, household_id: int, telegram_user_id: int) -> Member | Cook | None:
+        """Return the cook or active flatmate with this Telegram ID, or None for anyone else."""
+        if cook := await self.find_cook(household_id, telegram_user_id):
+            return cook
+        member = await self.find_member(household_id, telegram_user_id)
+        return member if member and member.is_active else None
+
+    async def list_flatmates(self, household_id: int) -> list[Member]:
+        members = await self.session.scalars(
+            select(Member)
+            .where(Member.household_id == household_id, Member.is_active)
+            .order_by(Member.buyer_order)
+        )
+        return list(members)
+
+    async def list_cooks(self, household_id: int) -> list[Cook]:
+        cooks = await self.session.scalars(
+            select(Cook).where(Cook.household_id == household_id).order_by(Cook.id)
+        )
+        return list(cooks)
+
     async def find_member(self, household_id: int, telegram_user_id: int) -> Member | None:
         return await self.session.scalar(
             select(Member).where(
@@ -170,10 +183,18 @@ class HouseholdRepository:
         return cook
 
     async def remove_cook(self, household_id: int, telegram_user_id: int) -> None:
+        """Remove a cook. The admin takes over their requests, so no item is lost."""
         cook = await self.find_cook(household_id, telegram_user_id)
-        if cook is not None:
-            await self.session.delete(cook)
-            await self.session.flush()
+        if cook is None:
+            return
+        if admin := await self.find_admin(household_id):
+            await self.session.execute(
+                update(Request)
+                .where(Request.cook_id == cook.id)
+                .values(cook_id=None, member_id=admin.id)
+            )
+        await self.session.delete(cook)
+        await self.session.flush()
 
     # --- Stock ---
 
@@ -204,7 +225,7 @@ class HouseholdRepository:
         if owner is not None and owner.household_id != household_id:
             raise ValueError("The owner must live in this flat")
         owner_id = owner.id if owner else None
-        key = item_key(name)
+        key = normalize_item_name(name)
         item = await self.session.scalar(
             select(InventoryItem).where(
                 InventoryItem.household_id == household_id,
@@ -237,11 +258,23 @@ class HouseholdRepository:
         )
         return list(staples)
 
+    async def list_key_terms(self, household_id: int) -> list[str]:
+        """Return names that voice notes may contain: flatmates, brands, regular items, stock."""
+        flatmates = await self.list_flatmates(household_id)
+        staples = await self.list_staples(household_id)
+        stock = await self.list_stock(household_id)
+        terms = [member.name for member in flatmates]
+        terms += [brand for member in flatmates for brand in member.preferred_brands.split(", ")]
+        terms += [staple.name for staple in staples]
+        terms += [staple.preferred_brand or "" for staple in staples]
+        terms += [item.name for item, _ in stock]
+        return list({term.casefold(): term for term in terms if term}.values())
+
     async def _find_staple(self, household_id: int, name: str) -> RecurringStaple | None:
         return await self.session.scalar(
             select(RecurringStaple).where(
                 RecurringStaple.household_id == household_id,
-                RecurringStaple.canonical_name == item_key(name),
+                RecurringStaple.canonical_name == normalize_item_name(name),
             )
         )
 
@@ -252,7 +285,7 @@ class HouseholdRepository:
         self.session.add(
             RecurringStaple(
                 household_id=household_id,
-                canonical_name=item_key(name),
+                canonical_name=normalize_item_name(name),
                 name=name,
                 preferred_brand=brand,
             )

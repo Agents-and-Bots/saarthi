@@ -8,7 +8,16 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, StatementError
 
-from saarthi.db.models import Cook, Household, InventoryItem, Member, RecurringStaple
+from saarthi.db.models import (
+    Cart,
+    CartItem,
+    Cook,
+    Household,
+    InventoryItem,
+    Member,
+    RecurringStaple,
+    Request,
+)
 from saarthi.db.repository import HouseholdRepository
 
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
@@ -150,6 +159,67 @@ async def test_a_person_is_never_flatmate_and_cook(repo: HouseholdRepository) ->
         await repo.join_flat(household.id, 50, "Didi", is_group_admin=True)
     with pytest.raises(ValueError, match="admin"):
         await repo.set_cook(household.id, 1, "Aman")
+
+
+async def _new_request(repo: HouseholdRepository) -> tuple[Cart, Member, Request]:
+    household, aman = await _new_flat(repo)
+    cart = Cart(household_id=household.id, opened_at=NOW)
+    repo.session.add(cart)
+    await repo.session.flush()
+    request = Request(cart_id=cart.id, source="flatmate", member_id=aman.id, message_text="milk")
+    repo.session.add(request)
+    await repo.session.flush()
+    return cart, aman, request
+
+
+async def test_a_flat_has_one_collecting_cart(repo: HouseholdRepository) -> None:
+    cart, _, _ = await _new_request(repo)
+    repo.session.add(Cart(household_id=cart.household_id, stage="cancelled", opened_at=NOW))
+    await repo.session.flush()
+    repo.session.add(Cart(household_id=cart.household_id, opened_at=NOW))
+    with pytest.raises(IntegrityError):
+        await repo.session.flush()
+
+
+@pytest.mark.parametrize("requesters", ["nobody", "both"])
+async def test_a_request_has_one_requester(repo: HouseholdRepository, requesters: str) -> None:
+    cart, aman, _ = await _new_request(repo)
+    cook = await repo.set_cook(cart.household_id, 50, "Didi")
+    ids = {"member_id": aman.id, "cook_id": cook.id} if requesters == "both" else {}
+    repo.session.add(Request(cart_id=cart.id, source="cook", message_text="milk", **ids))
+    with pytest.raises(IntegrityError):
+        await repo.session.flush()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"ownership": "personal"},
+        {"ownership": "common", "owner_member_id": 1},
+        {"ownership": "unknown", "owner_member_id": 1},
+        {"ownership": "shared"},
+        {"quantity": Decimal(0), "unit": "kg"},
+        {"quantity": Decimal(1)},
+        {"unit": "kg"},
+        {"recent_check": "maybe"},
+        {"request_id": 999},
+    ],
+)
+async def test_database_refuses_wrong_cart_items(
+    repo: HouseholdRepository, changes: dict[str, Any]
+) -> None:
+    _, aman, request = await _new_request(repo)
+    assert aman.id == 1
+    values = {
+        "request_id": request.id,
+        "name": "Milk",
+        "canonical_name": "milk",
+        "recent_check": "clear",
+        "ownership": "common",
+    }
+    repo.session.add(CartItem(**(values | changes)))
+    with pytest.raises(IntegrityError):
+        await repo.session.flush()
 
 
 async def test_no_phone_numbers_are_stored(repo: HouseholdRepository) -> None:

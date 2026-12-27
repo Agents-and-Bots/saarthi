@@ -5,18 +5,21 @@ from telegram.ext import ContextTypes
 
 from saarthi.bot.access import Refused, require
 from saarthi.bot.buttons import cook_language_buttons, is_cook_buttons, join_button
+from saarthi.bot.speaking import Speaker
 from saarthi.bot.telegram_tools import (
     NOT_FOUND_IN_GROUP,
     answer_tap,
     clean_name,
+    continue_after_refusal,
     is_in_group,
     look_up_person,
     replace_message,
-    tag_at_start,
+    tag_person,
 )
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Member
 from saarthi.db.repository import HouseholdRepository
+from saarthi.grocery_list import GroceryList
 from saarthi.languages import LANGUAGES
 from saarthi.permissions import Action
 
@@ -72,7 +75,7 @@ async def _ask_if_cook(message: Message, user: User, admin: Member | None) -> No
         return
     await message.reply_text(
         f"{admin.name}, please answer: {question}",
-        entities=[tag_at_start(admin.telegram_user_id, admin.name)],
+        entities=[tag_person(admin.telegram_user_id, admin.name)],
         reply_markup=buttons,
     )
 
@@ -105,15 +108,21 @@ async def is_cook_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if person.user.is_bot:
         raise Refused(BOT_IS_NOT_COOK)
     async with get_session_factory().begin() as session:
-        cook = await HouseholdRepository(session).set_cook(
-            household.id, person_id, clean_name(person.user)
-        )
-    await answer_tap(query)
+        repo = HouseholdRepository(session)
+        former_flatmate = await repo.find_person(household.id, person_id)
+        cook = await repo.set_cook(household.id, person_id, clean_name(person.user))
+        grocery_list = await GroceryList.load(session, household, admin)
+        if isinstance(former_flatmate, Member):
+            await grocery_list.remove_flatmate(former_flatmate)
+        list_update = await grocery_list.finish()
+    with continue_after_refusal():
+        await answer_tap(query)
     await replace_message(
         query,
         f"{cook.name} is now the cook. Admin, please choose the cook's language.",
         cook_language_buttons(person_id),
     )
+    await Speaker(chat, context).post_update(list_update, admin)
 
 
 async def cook_language_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

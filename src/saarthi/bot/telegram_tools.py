@@ -60,34 +60,53 @@ async def answer_tap(query: CallbackQuery, text: str | None = None, popup: bool 
 async def replace_message(
     query: CallbackQuery, text: str, buttons: InlineKeyboardMarkup | None = None
 ) -> None:
-    """Change the message whose button was tapped."""
-    if not query.message.is_accessible:  # deleted, or too old for Telegram to change
-        await query.message.chat.send_message(text, reply_markup=buttons)
-        return
-    with _allow_repeated_change():
-        await query.edit_message_text(text, reply_markup=buttons)
-
-
-async def replace_buttons(query: CallbackQuery, buttons: InlineKeyboardMarkup) -> None:
-    """Change only the buttons of the message that was tapped, if Telegram still allows it."""
+    """Change the message whose button was tapped, or send a new one if that is not possible."""
     if query.message.is_accessible:
-        with _allow_repeated_change():
+        try:
+            await query.edit_message_text(text, reply_markup=buttons)
+            return
+        except TelegramError as error:
+            if "not modified" in error.message.lower():  # the second tap of a double tap
+                return
+    with continue_after_refusal():
+        await query.message.chat.send_message(text, reply_markup=buttons)
+
+
+async def replace_buttons(query: CallbackQuery, buttons: InlineKeyboardMarkup | None) -> None:
+    """Change only the buttons of the message that was tapped. None removes all of them.
+
+    Button data can be faked, so a message is only changed if it really has the tapped button.
+    """
+    if query.message.is_accessible and _has_button(query.message.reply_markup, query.data):
+        with continue_after_refusal():
             await query.edit_message_reply_markup(buttons)
 
 
+def _has_button(buttons: InlineKeyboardMarkup | None, data: str) -> bool:
+    rows = buttons.inline_keyboard if buttons else []
+    return any(button.callback_data == data for row in rows for button in row)
+
+
 @contextmanager
-def _allow_repeated_change() -> Iterator[None]:
-    """A double tap asks for the same change twice, and Telegram refuses the second one."""
+def continue_after_refusal() -> Iterator[None]:
+    """After saving, one refused message must not stop the messages that follow it.
+
+    Telegram also refuses the second tap of a double tap, because nothing changes.
+    """
     try:
         yield
-    except BadRequest as error:
-        if "not modified" not in error.message.lower():
-            raise
+    except TelegramError as error:
+        logger.warning("Telegram refused a message or its answer: %s", type(error).__name__)
 
 
-def tag_at_start(user_id: int, name: str) -> MessageEntity:
-    """Tag a person whose name is the start of a message. This also works without a username."""
-    # Telegram counts text length in UTF-16 units, so some characters count as two.
-    length = len(name.encode("utf-16-le")) // 2
+def telegram_length(text: str) -> int:
+    """Telegram counts text length in UTF-16 units, so some characters count as two."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def tag_person(user_id: int, name: str, offset: int = 0) -> MessageEntity:
+    """Tag a person whose name is in a message. This also works without a username."""
     user = User(id=user_id, first_name=name, is_bot=False)
-    return MessageEntity(MessageEntity.TEXT_MENTION, offset=0, length=length, user=user)
+    return MessageEntity(
+        MessageEntity.TEXT_MENTION, offset=offset, length=telegram_length(name), user=user
+    )
