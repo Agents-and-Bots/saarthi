@@ -6,6 +6,8 @@ Saarthi is a Telegram bot for shared flats. The cook and the flatmates ask for g
 
 This document describes the planned design. The money rules are explained with examples in [Splits, Weekly Buyer & Settlement](splits-and-settlement.md).
 
+> **Practice shop:** for development and tests, Saarthi has a practice shop with sample products, fees and payments. It never contacts a real shop. The cart always says when the practice shop is used.
+
 > **First version: Zepto only.** Development and testing use only Zepto. Swiggy Instamart will be added later, so the price comparison between shops is not part of the first version. All other steps stay the same. The rest of this document describes the full design with both shops.
 
 ---
@@ -52,7 +54,7 @@ flowchart TD
 | **Telegram bot** | Receives text, voice notes and button taps. Knows which flat and which person each message belongs to. |
 | **Saaras v4** | Turns voice notes into text. |
 | **Agent (Sarvam-105B)** | Understands each message and chooses the next tool. |
-| **LangGraph** | Runs the agent's steps, saves its progress and waits for people. |
+| **LangGraph** | Runs the agent's steps in the right order for each message. |
 | **Fixed rules** | Decide what happens next, who is allowed to do it, and how money is divided. |
 | **Bulbul v4 Flash** | Turns Saarthi's replies to the cook into voice notes. |
 | **Shop connections** | Search products, read prices and fees, build the cart, place the order and check its payment. |
@@ -63,7 +65,7 @@ flowchart TD
 
 ## Agent Design
 
-Saarthi is an **AI agent**: Sarvam-105B is its brain, and [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) runs its steps. LangGraph is a Python library that describes an agent as a set of steps, remembers where each one stopped, and can wait for a person.
+Saarthi is an **AI agent**: Sarvam-105B is its brain, and [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) runs its steps. LangGraph is a Python library that describes an agent as a set of steps and the rules for moving between them.
 
 ```mermaid
 flowchart TD
@@ -93,19 +95,32 @@ flowchart TD
 
 | Agent tool | What it does | Check made by code |
 | :--- | :--- | :--- |
-| `check_recent_orders` | Looks for recent purchases of an item | – |
-| `add_to_cart` | Adds an item and notes who it is for | Refuses an item that has not been checked against recent orders |
+| `add_items` | Adds all items from the message, with amounts and who they are for | Compares every item with recent orders |
+| `answer_recent_check` | Saves "found it" or "still needed" | Only the person who was asked can answer |
+| `mark_item` | Changes who an item is for | Only flatmates can do this, not the cook |
 | `search_products` | Finds products and prices in the shop | Search only |
-| `ask_group` | Asks a question with buttons | Only the right person's answer counts |
-| `reply` | Sends a short message | Sends only to this flat's group |
+| `reply` | Asks a short question when a request is unclear | Sends only to this flat's group |
+| `ignore` | Does nothing, because the message is normal chat | – |
+
+**The agent only gets the tools that make sense now.** For example, if no question about a recent order is open, it does not get `answer_recent_check`. For every message it must choose a tool, so a request cannot be lost silently.
+
+**The agent must quote the message.** When it gives an amount or says who an item is for, it must copy the exact words that say so. Code checks two things:
+
+1. The words are really in the message.
+2. The words really say who the item is for: exactly one flatmate's name, a word such as "me" or "mine", or a phrase such as "for everyone".
+
+If a check fails, the amount stays empty, or Saarthi asks who the item is for. Code cannot compare a name written in two different scripts, such as "Charu" and "चारू", so Saarthi asks in that case too.
+
+**Code decides when to ask a question**, so the agent cannot forget one. Sarvam only writes the words of the question, in the person's language.
 
 **The agent has no tool for placing orders, paying, changing splits or changing the buyer.** Even if a message tricks the agent, it cannot spend money.
 
 ### How the agent remembers
 
-- Each cart has its own saved progress. If Saarthi restarts while waiting for the buyer, it continues from the same place.
-- LangGraph stores only the **progress** of a conversation. Orders, stock and money are stored in Saarthi's own database, which is always the correct record.
-- After a pause, LangGraph runs the current step again from its beginning. So asking and ordering are always **separate steps**, and an order can never be placed twice by a restart.
+- After every message, the items, the open questions and the answers are saved in Saarthi's own database. This is the only record.
+- For each new message, the agent gets a fresh summary from the database: who lives in the flat, what is on the list and which questions are open. It does not keep old chat messages.
+- Waiting is safe. While Saarthi waits for an answer, nothing is running. If Saarthi restarts, it continues from what is saved.
+- A message is saved completely or not at all. If something fails halfway, nothing changes.
 - Each request has a limit on how many tools it can use, so the agent cannot run forever.
 - LangSmith, an online service that can record an agent's messages, stays switched off to protect the flat's privacy.
 
@@ -152,6 +167,7 @@ stateDiagram-v2
     Cancelled --> [*]
 ```
 
+- A cart closes 24 hours after it was opened if nobody places the order.
 - A button tap in Telegram never marks an order as paid. Only the shop's own answer does.
 - If the shop's answer is unclear, Saarthi looks for the order at the shop before doing anything else. It never repeats an order automatically.
 - Tapping **Place order** twice still creates only one order.
@@ -435,7 +451,8 @@ The diagrams show the most important fields, not every field. An empty box means
 | **Chat only, no phone calls** | It is simpler to build, and every request has a written record. |
 | **One group, no private chats** | One place for everyone and a simpler setup. In return, the cook can see the flat's costs. |
 | **An agent with Sarvam as its brain** | People write in many ways and languages. An agent can handle this better than fixed commands. |
-| **LangGraph runs the agent** | An order may wait hours for a person. LangGraph can pause, save its progress and continue after a restart. |
+| **LangGraph runs the agent** | The steps are written down clearly, and the fixed checks cannot be skipped. |
+| **Progress is saved only in our database** | An order may wait hours for a person. One record is simpler and safer than two that could disagree. |
 | **Code controls permissions and money** | An AI can misread or invent things. Permissions and money must give the same correct result every time. |
 | **The common or personal check is a fixed step** | A wrong guess would make someone pay for another person's item. |
 | **Only the current buyer can place the order** | Their account and money are used. |
@@ -458,7 +475,8 @@ The diagrams show the most important fields, not every field. An empty box means
 5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it.
 6. **Saarthi never holds money.** The buyer pays the shop, and flatmates pay each other directly.
 7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group.
-8. **Outside text is not trusted.** Product names, shop replies and chat messages can never change permissions or rules.
+8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. It says so when it joins the group. Forwarded messages and messages from people who have not joined are not sent. Only messages with a grocery request are saved.
+9. **Outside text is not trusted.** Product names, shop replies and chat messages can never change permissions or rules.
 
 ---
 
@@ -475,8 +493,10 @@ Checked on 27 December 2026.
 | **Swiggy payment** | The [order page](https://mcp.swiggy.com/builders/docs/reference/instamart/checkout.md) lists UPI, cash and Swiggy Money. The older page above says cash only. | Test payment before building on it. |
 | **Swiggy cancellation** | The order page sends users to customer care by phone. | Saarthi cannot cancel a placed order. It shows the buyer what to do. |
 | **Zepto login** | Sign-in and product search work from our own computer. [Zepto's page](https://github.com/zeptonow/mcp) allows `localhost`, but other web addresses need its approval. | Fine for development. **Ask Zepto for approval before real use.** |
-| **Zepto search** | It needs a delivery location before it can search. | Set the flat's address first. |
-| **Zepto payment** | Its page lists cash, UPI, cards and Zepto Cash. | Test payment before building on it. |
+| **Zepto search** | It needs a delivery location before it can search. One request answers at most 5 searches and drops the rest without an error. | Set the flat's address first, and search in groups of 5. |
+| **Zepto fees** | Fees are only shown in the preview of a real cart in the buyer's account. [Zepto says](https://github.com/zeptonow/mcp) this cart is the same one the buyer sees in the app. | Saarthi never overwrites a cart that contains things it did not add. It tells the buyer instead. |
+| **Zepto preview** | We have not seen a real preview yet. It needs a login that also allows carts and orders. | Until this is tested, Saarthi shows item prices and says that fees are not known. |
+| **Zepto payment** | Its tools offer cash, an online payment link, Zepto Cash and UPI Reserve Pay. | Test payment before building on it. |
 | **Zepto cancellation** | We found no tool to cancel an order. | Saarthi cannot cancel a placed order. |
 | **Zepto and price comparison** | Another developer [asked whether this is allowed](https://github.com/zeptonow/mcp/issues/127). There is no answer yet. | Wait for an answer before adding the second shop. |
 | **Swiggy connection** | Sign-in works, but every request after it is refused with a 403 error. [Others report the same](https://github.com/Swiggy/swiggy-mcp-server-manifest/issues/172) since 24 December 2026. | Add Swiggy later, when this is solved. |
@@ -485,4 +505,3 @@ Checked on 27 December 2026.
 
 - **Flatmates who are away:** common items are currently split between all active flatmates. Should someone on a long trip be left out?
 - **Someone else pays:** everyone can see the payment link, and any flatmate can pay cash at the door. How should Saarthi record that someone other than the buyer paid?
-- **Old carts:** how long should a cart stay open if nobody places the order?

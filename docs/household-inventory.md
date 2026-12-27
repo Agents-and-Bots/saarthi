@@ -63,7 +63,10 @@ The full rules are in [Common or Personal?](splits-and-settlement.md#1-common-or
 
 Saarthi checks both shops at the same time, using **this week's buyer's accounts**.
 
-- **Right amount for the flat:** "atta" becomes a suitable pack size for the number of flatmates. A personal item is sized for one person.
+- **Right product:** the shop's search also returns things nobody asked for, such as chocolate milk for "milk". The agent marks which results really match. Code then chooses from those.
+- **Right amount for the flat:** if the request gives an amount, code finds the packs that cover it. If not, "atta" becomes a suitable amount for the number of flatmates, from a small table of common items. A personal item is sized for one person.
+- **Preferred brands:** a preferred brand is chosen first, if it is in stock and matches.
+- **Not available:** if nothing matches or there is not enough stock, the item is shown as "not found" and the rest of the cart continues.
 - **Fair price comparison:** prices are compared per kg or litre, so a small pack does not look cheaper than it is.
 - **Coupons:** available coupons are included.
 - **Real total:** Saarthi compares the final amount to pay, including delivery, handling and small-cart fees.
@@ -80,7 +83,7 @@ Shops often add a fee when a cart is just below a limit. Instead of paying it, S
 
 1. Saarthi checks whether the cheaper cart has a fee that can be avoided.
 2. It looks at the flat's list of regular items and skips anything already in stock.
-3. It chooses the smallest useful item that removes the fee.
+3. It chooses the cheapest useful item that lowers the fee, but only if the item costs the flat no more than the fee it saves. For example, a ₹65 item that removes a ₹35 fee really costs ₹30, so it is fine.
 4. It shows the calculation, and the flatmates can remove the item:
    > *"Adding ₹55 dishwash gel removes the ₹35 fee, so it really costs ₹20."*
 

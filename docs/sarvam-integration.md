@@ -44,15 +44,16 @@ Saarthi uses it for voice notes from the cook and the flatmates.
 
 Sarvam-105B is Sarvam's main language model. It is the **brain** of Saarthi's agent: it reads a message, chooses a tool, looks at the result and decides what to do next. This is called **tool calling**. LangGraph runs these steps, and Sarvam's official `langchain-sarvam` package connects the two.
 
-For *"Add 2 bread, and shampoo for Charu"*, the agent makes these tool calls:
+For *"Add 2 bread, and shampoo for Charu"*, the agent makes this tool call:
 
 ```text
-check_recent_orders(items=["bread", "shampoo"])
-add_to_cart(name="bread", quantity=2, unit="pack", ownership="not_said")
-add_to_cart(name="shampoo", quantity=1, unit="pack", ownership="personal", owner="Charu")
+add_items(items=[
+  {name="bread",   quantity=2, unit="pack", amount_words="2", ownership="not_said"},
+  {name="shampoo", ownership="personal", owner="Charu", owner_words="for Charu"}
+])
 ```
 
-The bread is marked `not_said`, so code makes sure Saarthi asks whether it is common or personal.
+The bread is marked `not_said`, so code makes sure Saarthi asks whether it is common or personal. The words "for Charu" are really in the message, so the shampoo is Charu's.
 
 | The agent does | Normal code does |
 | :--- | :--- |
@@ -64,7 +65,8 @@ The bread is marked `not_said`, so code makes sure Saarthi asks whether it is co
 **The agent never decides who pays, calculates a split or places an order.** It has no tools for these actions. See [Agent Design](architecture.md#agent-design).
 
 - **Amounts:** if a message gives no amount, code chooses the pack size for the flat. The agent must not guess.
-- **Speed:** in our first trial, a grocery request took about 4 to 9 seconds. Saarthi shows "typing" in the group while it works.
+- **Speed:** Sarvam-105B can "think" before it answers. In our trials, this took up to 18 seconds and sometimes cut off the answer. We turn it off, and an answer now takes about half a second.
+- **Cut-off answers:** if an answer is incomplete, Saarthi treats it as an error and says so. It never ignores a request silently.
 - **If Sarvam does not answer:** Saarthi says so in the group and asks the person to try again. Nothing is ordered.
 
 ---

@@ -29,8 +29,9 @@ flowchart TD
 ```
 
 - If several items are unclear, Saarthi asks about them in **one message**.
+- Only the flatmate who asked for the item can answer. If the cook asked for it, any flatmate can answer.
 - An unanswered item does not block the other items.
-- Anyone can correct a wrong mark until the buyer places the order.
+- Any flatmate can correct a wrong mark until the buyer places the order, for example by writing *"The bread is mine"*.
 
 ### Ordering for someone else
 
