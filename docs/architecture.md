@@ -71,7 +71,7 @@ flowchart TD
 
 ### 1. Interface Layer
 - **Telegram Group Bot (Multilingual Text & Voice Router):** Lives inside the flat's shared Telegram group. Identifies each onboarded flatmate, accepts text or voice notes in any Indian language or English, surfaces compact comparison and inventory cards, and delivers one-tap payment checkout links.
-- **Sarvam Voice Agents (Samvaad):** Handles outbound and interactive telephony calls in 11 Indian languages plus English — both for **proactive kitchen check-in calls with the cook** (with live inventory lookups) and **concise confirmation calls with flatmates** (with full barge-in and live mid-call cart edits).
+- **Sarvam Voice Agents (Samvaad):** Handles telephony calls in 11 Indian languages plus English — both for **inbound kitchen check-in calls from the cook** (with live inventory lookups in the cook's regional language) and **final confirmation calls to roommates** in each roommate's preferred language only after all pricing, duplicate checks, and fee-avoidance steps are complete.
 
 ### 2. Sarvam AI Intelligence Layer
 - **Saaras v4 (ASR):** Transcribes multilingual Telegram voice notes from flatmates and live 8 kHz telephony audio from cook and flatmate calls across 22 Indian languages plus English, with automatic language detection and keyterm prompting for household brands and regional ingredient names.
@@ -89,29 +89,26 @@ flowchart TD
 - **Zepto MCP:** Live inventory lookup, pricing, active deals, fee calculation, and cart composition.
 
 ### 5. Action & Execution Layer
-- **Indus Cowork:** Sarvam's agentic workspace. Drives scheduled cook check-in runs and executes confirmed multi-step grocery order placements under human approval.
+- **Indus Cowork:** Sarvam's agentic workspace. Executes confirmed multi-step grocery order placements under human approval.
 - **Telegram Payment Checkout:** Delivers a verified payment/checkout link directly inside the flat's Telegram group so the confirming flatmate authorizes payment cleanly.
 
 ---
 
 ## Core Sequence Flows
 
-### Flow 1: Proactive Cook Call, Live Inventory Check, Fee-Avoidance & Confirmation
+### Flow 1: Cook-Initiated Call (or Chat Voice Note), Live Inventory Check, Fee-Avoidance & Roommate Final Confirmation
 
 ```mermaid
 sequenceDiagram
-    participant Cowork as "Indus Cowork (Scheduler)"
-    participant Voice as "Sarvam Voice Agent (Samvaad)"
     participant Cook as "Cook / Helper"
+    participant Voice as "Sarvam Voice Agent (Samvaad)"
     participant Inv as "Household Inventory Ledger"
     participant Core as "Sarvam-105B Engine"
     participant MCP as "Zepto & Swiggy Instamart MCPs"
-    participant Admin as "Flatmate / Admin"
+    participant Admin as "Roommate (Preferred Language)"
     participant TG as "Telegram Group & Payment"
 
-    Cowork->>Voice: "Start scheduled kitchen check-in call"
-    Voice->>Cook: "Namaste Didi, kitchen mein kya khatam ho raha hai?"
-    Cook->>Voice: "Sarson ka tel, atta aur tamatar khatam hai."
+    Cook->>Voice: "Calls Saarthi (or sends regional voice note): Sarson ka tel, atta aur tamatar khatam hai."
     Voice->>Inv: "Live check: mustard oil, atta, tomatoes"
     Inv-->>Voice: "Mustard oil (2 L) delivered 3 days ago; atta & tomatoes needed"
     Voice->>Cook: "Didi, 2 L sarson ka tel 3 din pehle aaya tha — check kijiye! Atta aur tamatar note kar liya."
@@ -119,10 +116,10 @@ sequenceDiagram
     Voice->>Core: "Confirmed needed items: atta, tomatoes"
     Core->>MCP: "Parallel search, unit pricing, coupons & fees (scaled for 4 flatmates)"
     MCP-->>Core: "Swiggy Instamart cheaper by ₹95, but ₹35 handling/delivery fee applies"
-    Core->>Core: "Add recurring non-perishable (1 kg salt / dishwash gel) to waive fee"
-    Core->>Voice: "Call flatmate to confirm cart & non-perishable filler"
-    Voice->>Admin: "Cook needs atta & tomatoes. Instamart saves ₹95; added ₹65 dishwash gel to waive ₹35 fee. Confirm?"
-    Admin->>Voice: "Confirmed, send the payment link."
+    Core->>Core: "Add recurring non-perishable (₹65 dishwash gel) to waive fee"
+    Core->>Voice: "Final confirmation ready -> call roommate in their preferred language"
+    Voice->>Admin: "Cook needs atta & tomatoes (caught duplicate oil). Instamart saves ₹95; added ₹65 dishwash gel to waive ₹35 fee. Confirm?"
+    Admin->>Voice: "Confirmed, place it and send the payment link."
     Voice->>TG: "Send checkout card + payment link to Telegram group"
     Admin->>TG: "Completes payment"
     TG->>Inv: "Log delivered items & update Savings Ledger"

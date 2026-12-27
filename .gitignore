@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Saarthi local artifacts
+*.db
+*.db-journal
+graphify-out/
+

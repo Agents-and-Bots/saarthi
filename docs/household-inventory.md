@@ -19,13 +19,13 @@ Because Saarthi knows what is currently stocked in the flat, it prevents acciden
 
 ---
 
-## 2. Proactive Cook Calling & Live Inventory Cross-Check
+## 2. Cook-Initiated Check-Ins & Live Inventory Cross-Check
 
-Instead of relying on missed messages or language barriers between flatmates and domestic staff, Saarthi **calls the cook directly** via **Sarvam Voice Agents (Samvaad)** — on a regular schedule (via **Indus Cowork**) or whenever a flatmate triggers a check-in:
+There is no fixed calling schedule — whenever supplies run low in the kitchen, your cook either **calls Saarthi** (inbound **Sarvam Voice Agents / Samvaad** call) or **sends a regional voice message in Telegram**:
 
-1. **Natural Regional Conversation:** Saarthi speaks in the cook's preferred language (Hindi, Marathi, Tamil, Telugu, Bengali, Kannada, Malayalam, Gujarati, Punjabi, Odia, Assamese, or English) and asks what is running low in the kitchen.
-2. **Real-Time Inventory Check Mid-Call:** As the cook lists items, Saarthi queries the **Household Inventory Ledger** live during the call.
-3. **Instant Feedback to the Cook:** If the cook asks for an item the flatmates recently bought, Saarthi tells the cook right away on the phone:
+1. **Natural Regional Conversation:** Saarthi listens and responds in the cook's preferred language (Hindi, Marathi, Tamil, Telugu, Bengali, Kannada, Malayalam, Gujarati, Punjabi, Odia, Assamese, or English).
+2. **Real-Time Inventory Check:** As the cook lists items, Saarthi queries the **Household Inventory Ledger** live.
+3. **Instant Feedback to the Cook:** If the cook asks for an item the flatmates recently bought, Saarthi tells the cook right away in their regional language (on the call, or as a regional reply in chat):
    > *"Didi, 2 litre sarson ka tel abhi 3 din pehle hi mangwaya tha — ek baar upar wale cabinet mein check kar lijiye. Kya aapko refined oil chahiye tha?"*
 4. **Clean Refill List:** Only genuinely needed items move forward — saving money immediately by preventing duplicate purchases and pantry waste.
 
@@ -63,26 +63,25 @@ Saarthi turns that fee structure into genuine savings:
 
 ---
 
-## 6. Voice Confirmation, Execution & Payment
+## 6. Final Confirmation Call (In the Roommate's Language) & Payment
 
-Once the optimized cart is ready:
-1. **Brief Flatmate Voice Call (Samvaad):** Saarthi calls the designated flatmate or household admin in their preferred language to confirm:
+Saarthi handles all intermediate steps first (talking to the cook about recently ordered items, comparing both MCP carts, and adding a non-perishable filler if handling/delivery fees apply). Only when **final confirmation** is ready:
+1. **Brief Roommate Voice Call (Samvaad):** Saarthi calls the roommate in **that roommate's preferred language** to confirm:
    - What was requested (and what was skipped because it's already in inventory).
    - Which platform won (**Zepto** vs. **Swiggy Instamart**) and exact rupee savings.
    - Any **non-perishable filler item** added to eliminate delivery/handling fees, plus optional cost-vs-quality brand swaps.
    - Live mid-call edits are supported (*"Keep Aashirvaad atta, drop the tomatoes, keep the dishwash gel filler"*).
-2. **Checkout & Payment:** Executes the confirmed cart through **Indus Cowork** or sends a clean one-tap payment/checkout link in the **Telegram group chat**.
+2. **Checkout & Payment:** Once confirmed on the call, Saarthi places the order through **Indus Cowork** or sends a clean one-tap payment/checkout link in the **Telegram group chat**.
 3. **Automatic Ledger Sync:** Once payment completes, Saarthi posts a compact summary in the Telegram group and updates both the **Household Inventory Ledger** and the **Savings Ledger**.
 
 ---
 
 ## End-to-End Walkthroughs
 
-### Walkthrough A: Proactive Cook Call with Duplicate Catch & Fee-Avoidance Filler
+### Walkthrough A: Cook-Initiated Call with Duplicate Catch & Fee-Avoidance Filler
 
-1. **5:00 PM (Outbound Samvaad Call to Cook — Hindi):**
-   > **Saarthi:** *"Namaste Sunita didi, aaj kitchen mein kya mangwana hai?"*
-   > **Cook:** *"Sarson ka tel, atta aur tamatar khatam ho gaye hain."*
+1. **5:00 PM (Cook Calls Saarthi via Samvaad — Hindi):**
+   > **Cook:** *"Namaste, sarson ka tel, atta aur tamatar khatam ho gaye hain."*
    > **Saarthi (live inventory check):** *"Didi, 2 litre sarson ka tel abhi 3 din pehle hi aaya tha — upar wale shelf mein check kar lijiye! Atta aur tamatar main note kar leti hoon."*
    > **Cook:** *"Haan mil gaya! Bas atta aur tamatar mangwa dijiye."*
 2. **5:02 PM (Dual MCP Comparison — 4 Flatmates):**

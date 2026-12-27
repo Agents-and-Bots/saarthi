@@ -53,8 +53,8 @@ Saaras v4 is Sarvam's speech-recognition model: **22 Indian languages plus Engli
 
 ### 2. Sarvam Voice Agents (Samvaad)
 Samvaad is Sarvam's platform for building, testing, and deploying AI calling agents. It speaks **11 Indian languages plus English** (Hindi, Tamil, Telugu, Bengali, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Odia, Assamese), and every model in the loop is self-hosted by Sarvam: **Saaras v4** for speech recognition, **`sarvam-105b-conversations`** for dialogue, and **Bulbul** for speech synthesis. Telephony is generally available. In Saarthi, Samvaad orchestrates two distinct call flows:
-- **Proactive Cook Check-In Calls:** Calls the cook in their native language, listens to what is running low, invokes the **Household Inventory Ledger tool live mid-call** to detect recently bought items, and informs the cook right away before finalizing the refill list.
-- **Flatmate Confirmation Calls:** Calls the designated flatmate or admin with the finalized comparison, supports **full barge-in** (if the flatmate interrupts mid-sentence, the agent stops immediately and pivots), and runs **live mid-call tool calls** to swap brands, drop items, or adjust the non-perishable fee-avoidance filler on the fly.
+- **Inbound Cook Check-In Calls:** Answers calls from the cook in their native language whenever supplies run low, invokes the **Household Inventory Ledger tool live mid-call** to detect recently bought items, and informs the cook right away before finalizing the refill list.
+- **Roommate Final Confirmation Calls:** Triggered only once all intermediate steps (cook conversation, inventory checks, dual-MCP comparison, and fee-avoidance filler selection) are complete — calls the roommate **in that roommate's preferred language**, supports **full barge-in**, and runs **live mid-call tool calls** to swap brands, drop items, or adjust the non-perishable filler on the fly.
 
 ### 3. Bulbul v4 Flash (Text-to-Speech / TTS)
 Bulbul v4 Flash is Sarvam's latest text-to-speech model: **11 languages** (10 Indian languages + English), **200+ persona voices**, **first audio in under 250 ms**, pace/pitch/loudness controls, and **8 kHz telephony output**. It delivers telephony-grade audio tuned specifically for Indian households:
@@ -72,8 +72,7 @@ Sarvam-105B is Sarvam's flagship mixture-of-experts chat model (**105B+ paramete
 
 ### 5. Indus Cowork
 Indus Cowork is Sarvam's agentic workspace: agents that plan a task, work through it with connected apps, skills, knowledge bases, and scheduled runs, and return the result for approval. In Saarthi it bridges the last mile between *deciding* and *doing*:
-- Runs **scheduled cook check-in workflows** (triggering outbound Samvaad calls at the flat's preferred kitchen check-in time).
-- Executes confirmed quick-commerce cart placements after flatmate approval.
+- Executes confirmed quick-commerce cart placements after roommate approval on the final confirmation call.
 - Maintains a structured audit trail of every inventory check and order placed on the flat's behalf.
 
 ---
