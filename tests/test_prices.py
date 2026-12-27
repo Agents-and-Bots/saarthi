@@ -19,7 +19,7 @@ from saarthi.pricing.choosing import Problem, Wish
 from saarthi.pricing.matching import INSTRUCTIONS, find_matches
 from saarthi.pricing.offer import MAX_EXTRA_TRIES, make_offer
 from saarthi.pricing.reprice import CartView, put_back, reprice
-from saarthi.shops import CartPrice, Line, Product, ShopUnavailable
+from saarthi.shops import Account, CartPrice, Line, Product, ShopUnavailable
 from tests.fake_sarvam import ScriptedModel, cut_off
 from tests.fake_telegram import CHARU, DEV, DIDI, FakeTelegram
 from tests.helpers import ask_for, buy, buy_recently, rows
@@ -32,6 +32,7 @@ def _product(name: str, rupees: int, pack_size: str = "1 pc", available: int = 9
 class SmallShop:
     """A shop with exact products. A cart below the limit pays the fee."""
 
+    key = "practice"
     name = "Small shop"
     warning = ""
 
@@ -42,6 +43,9 @@ class SmallShop:
         self.priced: list[list[Line]] = []
         self.is_closed = False
         self.while_searching: Callable[[], Awaitable[None]] | None = None
+
+    def for_account(self, account: Account | None) -> "SmallShop":
+        return self
 
     async def search(self, queries: list[str]) -> dict[str, list[Product]]:
         self.searches.append(queries)
@@ -144,6 +148,36 @@ async def test_missing_model_uses_the_words() -> None:
 def test_similar_products_are_explained_to_sarvam() -> None:
     """Without this example, the real model took spring onion for "onion"."""
     assert "spring onion is not onion" in INSTRUCTIONS
+
+
+@pytest.mark.parametrize(
+    ("name", "products", "kept"),
+    [
+        ("onion", ["Fresh Onion", "Spring Onions"], ["Fresh Onion"]),
+        ("pyaaz", ["Hara Pyaz (Spring Onion)"], []),
+        ("spring onion", ["Spring Onion"], ["Spring Onion"]),
+        ("potatoes", ["Potato", "Sweet Potato"], ["Potato"]),
+        ("sweet potato", ["Sweet Potato"], ["Sweet Potato"]),
+        (
+            "doodh",
+            ["Coconut Milk", "Soya Milk", "Almond Milk", "Milk Powder", "Amul Milk"],
+            ["Amul Milk"],
+        ),
+        ("almond milk", ["Almond Milk", "Soy Milk"], ["Almond Milk"]),
+        ("butter", ["Peanut Butter", "Amul Butter"], ["Amul Butter"]),
+        ("tomato", ["Cherry Tomatoes", "Tomato Local"], ["Tomato Local"]),
+        ("tomato", ["Cherry Tomatoes"], ["Cherry Tomatoes"]),
+        ("hari mirch", ["Green Chilli", "Chilli Powder", "Chili Flakes"], ["Green Chilli"]),
+        ("green chilli", ["Green Chilli Seeds"], []),
+        ("chilli powder", ["Red Chilli Powder"], ["Red Chilli Powder"]),
+    ],
+)
+async def test_known_other_items_are_removed(
+    name: str, products: list[str], kept: list[str]
+) -> None:
+    """Even if the model marks everything."""
+    everything = list(range(1, len(products) + 1))
+    assert await _match(everything, [_product(p, 20) for p in products], name) == kept
 
 
 async def test_shop_text_stays_quoted() -> None:

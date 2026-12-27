@@ -1,7 +1,30 @@
-"""A pretend shop with sample products and simple fees. It never uses the network."""
+"""A pretend shop with sample products, simple fees and payments. It never uses the network.
 
+Its orders are only kept in memory. Without help, every payment works. A test can choose other
+endings with `next_order`, `change_product` and `set_state`.
+"""
+
+import asyncio
+import secrets
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from enum import StrEnum
+from typing import Any
+
+from saarthi import clock
 from saarthi.domain.inventory import item_words
-from saarthi.shops.base import CartPrice, Line, Product
+from saarthi.shops.base import (
+    Account,
+    Address,
+    CartPrice,
+    Line,
+    OrderState,
+    Product,
+    ShopOrder,
+    ShopUnavailable,
+    SignedIn,
+    SignIn,
+)
 
 # Carts below the limit pay the fee. Large carts get a discount.
 SMALL_CART_LIMIT = 430_00
@@ -9,6 +32,8 @@ SMALL_CART_FEE = 35_00
 DISCOUNT_FROM = 1000_00
 DISCOUNT = 50_00
 MAX_RESULTS = 10
+DELIVERY_TIME = timedelta(minutes=10)
+PAYMENT_LINK = "https://example.com/practice-payment"  # a page that is reserved for examples
 
 # (name, pack size, price in paise, available packs). Some names are only similar, as in real shops.
 _CATALOGUE: list[tuple[str, str, int, int]] = [
@@ -61,15 +86,66 @@ _CATALOGUE: list[tuple[str, str, int, int]] = [
 ]
 
 
+class Ending(StrEnum):
+    """How the next order goes."""
+
+    PAID = "paid"
+    FAILED = "failed"
+    NEVER_PAID = "never paid"
+    ANSWER_LOST = "answer lost"  # the order exists and is paid, but the shop's answer is lost
+    REQUEST_LOST = "request lost"  # there is no answer and no order
+
+
+@dataclass
+class _PracticeOrder:
+    shop_order_id: str
+    state: OrderState
+    ending: Ending
+    lines: list[Line]
+    paid_at: datetime | None = None
+
+
 class PracticeShop:
+    key = "practice"
     name = "Practice shop"
     warning = "Practice shop - not real prices"
+    can_order = True
 
     def __init__(self) -> None:
         self._products = [
             Product(f"practice-{number}", f"practice-store-{number}", *values)
             for number, values in enumerate(_CATALOGUE, start=1)
         ]
+        self.next_order = Ending.PAID
+        self.orders: dict[str, _PracticeOrder] = {}  # by our own reference
+
+    # --- What a test can choose ---
+
+    def change_product(self, name: str, **changes: Any) -> None:
+        """Change the price or the stock of all products with this name."""
+        self._products = [replace(p, **changes) if p.name == name else p for p in self._products]
+
+    def set_state(self, reference: str, state: OrderState) -> None:
+        self.orders[reference].state = state
+
+    # --- Accounts ---
+
+    async def start_sign_in(self) -> SignIn:
+        async def sign_in() -> SignedIn:
+            number = secrets.randbelow(100)
+            return SignedIn(
+                f"practice login {number}", f"the practice number ending in {number:02}"
+            )
+
+        return SignIn(None, asyncio.create_task(sign_in()))
+
+    def for_account(self, account: Account | None) -> "PracticeShop":
+        return self  # every account sees the same products and prices
+
+    async def list_addresses(self) -> list[Address]:
+        return [Address("practice-home", "Home"), Address("practice-office", "Office")]
+
+    # --- Products and prices ---
 
     async def search(self, queries: list[str]) -> dict[str, list[Product]]:
         return {query: self._find(query) for query in queries}
@@ -88,3 +164,31 @@ class PracticeShop:
         items = sum(line.price_paise for line in lines)
         fees = SMALL_CART_FEE if 0 < items < SMALL_CART_LIMIT else 0
         return CartPrice(items, fees, DISCOUNT if items >= DISCOUNT_FROM else 0)
+
+    # --- Orders ---
+
+    async def place_order(self, reference: str, lines: list[Line]) -> ShopOrder:
+        ending, self.next_order = self.next_order, Ending.PAID
+        if ending != Ending.REQUEST_LOST:
+            order_id = f"practice-order-{secrets.token_hex(4)}"
+            self.orders[reference] = _PracticeOrder(order_id, OrderState.UNPAID, ending, lines)
+        if ending in (Ending.ANSWER_LOST, Ending.REQUEST_LOST):
+            raise ShopUnavailable
+        return ShopOrder(OrderState.UNPAID, order_id, PAYMENT_LINK)
+
+    async def find_order(self, reference: str) -> ShopOrder:
+        """Return the order. Nobody can really pay here, so asking for it also ends the payment."""
+        order = self.orders.get(reference)
+        if order is None:
+            return ShopOrder(OrderState.NOT_FOUND)
+        if order.state == OrderState.UNPAID and order.ending == Ending.FAILED:
+            order.state = OrderState.FAILED
+        elif order.state == OrderState.UNPAID and order.ending != Ending.NEVER_PAID:
+            order.state, order.paid_at = OrderState.PLACED, clock.now()
+        elif order.state == OrderState.PLACED and _is_delivered(order.paid_at):
+            order.state = OrderState.DELIVERED
+        return ShopOrder(order.state, order.shop_order_id, PAYMENT_LINK)
+
+
+def _is_delivered(paid_at: datetime | None) -> bool:
+    return paid_at is not None and clock.now() - paid_at >= DELIVERY_TIME

@@ -1,7 +1,5 @@
 """Writes the grocery list without prices: nothing is ready yet, or there are no prices."""
 
-from telegram import InlineKeyboardButton
-
 from saarthi.bot.buttons import not_mine_button
 from saarthi.bot.drafts import Draft, Line, Section, write_drafts
 from saarthi.db.models import CartItem, Ownership, RecentCheck
@@ -16,10 +14,8 @@ from saarthi.grocery_list import (
 NOTHING_NEEDED = "Nothing is needed any more, so I closed the grocery list."
 
 
-def write_list(
-    items: list[CartItem], note: str = "", button: InlineKeyboardButton | None = None
-) -> list[Draft]:
-    """Return the list, and an optional note with a button at the end."""
+def write_list(items: list[CartItem], note: Line | None = None) -> list[Draft]:
+    """Return the list, and an optional note at the end."""
     ready = [item for item in items if is_ready(item)]
     parts = {
         "Common:": [_line(i) for i in ready if i.ownership == Ownership.COMMON],
@@ -28,14 +24,14 @@ def write_list(
     }
     sections = [Section(Line(heading), lines) for heading, lines in parts.items() if lines]
     if note:
-        sections.append(Section(Line(note, button=button)))
+        sections.append(Section(note))
     return write_drafts([Section(Line("Grocery list")), *sections])
 
 
 def _line(item: CartItem) -> Line:
     text = item.name + describe_amount(item.quantity, item.unit)
     if item.recent_check == RecentCheck.NEEDED:
-        text += f" (bought {describe_days(item.bought_days_ago)}, but checked and needed)"
+        text += f" ({describe_purchase(item)}, but checked and needed)"
     if not is_ready(item):
         text += f" ({describe_question(item)})"
     if item.owner is None:
@@ -54,7 +50,15 @@ def describe_question(item: CartItem) -> str:
     return f"{person.name if person else 'any flatmate'}: {question}"
 
 
-def describe_days(days: int) -> str:
+def describe_purchase(item: CartItem) -> str:
+    """Return when an item was bought. The words follow its name, or "is" or "was"."""
+    days = item.bought_days_ago
+    if days is None:
+        return "being ordered right now"
     if days == 0:
-        return "less than a day ago"
-    return "1 day ago" if days == 1 else f"{days} days ago"
+        return "bought less than a day ago"
+    return "bought 1 day ago" if days == 1 else f"bought {days} days ago"
+
+
+def is_or_was(item: CartItem) -> str:
+    return "is" if item.bought_days_ago is None else "was"

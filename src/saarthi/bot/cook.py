@@ -4,7 +4,9 @@ from telegram import Message, Update, User
 from telegram.ext import ContextTypes
 
 from saarthi.bot.access import Refused, require
+from saarthi.bot.accounts import refuse_while_paying
 from saarthi.bot.buttons import cook_language_buttons, is_cook_buttons, join_button
+from saarthi.bot.buyer import announce_buyer
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.telegram_tools import (
     NOT_FOUND_IN_GROUP,
@@ -16,6 +18,7 @@ from saarthi.bot.telegram_tools import (
     replace_message,
     tag_person,
 )
+from saarthi.buyers import remove_accounts
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Member
 from saarthi.db.repository import HouseholdRepository
@@ -82,7 +85,7 @@ async def _ask_if_cook(message: Message, user: User, admin: Member | None) -> No
 
 async def is_cook_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle Yes or No under "Is this the cook?"."""
-    query, chat = update.callback_query, update.effective_chat
+    query, chat, shop = update.callback_query, update.effective_chat, context.bot_data["shop"]
     answer, person_id = context.match.group(1), int(context.match.group(2))
 
     async with get_session_factory().begin() as session:
@@ -110,10 +113,16 @@ async def is_cook_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     async with get_session_factory().begin() as session:
         repo = HouseholdRepository(session)
         former_flatmate = await repo.find_person(household.id, person_id)
+        was_flatmate = isinstance(former_flatmate, Member)
+        if was_flatmate:
+            await refuse_while_paying(session, former_flatmate)
         cook = await repo.set_cook(household.id, person_id, clean_name(person.user))
         grocery_list = await GroceryList.load(session, household, admin)
-        if isinstance(former_flatmate, Member):
+        if was_flatmate:
+            await remove_accounts(session, household, shop.key, former_flatmate)
             await grocery_list.remove_flatmate(former_flatmate)
+            if grocery_list.cart and grocery_list.cart.buyer_id == former_flatmate.id:
+                grocery_list.price_again()
         list_update = await grocery_list.finish()
     with continue_after_refusal():
         await answer_tap(query)
@@ -122,7 +131,10 @@ async def is_cook_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"{cook.name} is now the cook. Admin, please choose the cook's language.",
         cook_language_buttons(person_id),
     )
-    await Speaker(chat, context).post_update(list_update, admin)
+    speaker = Speaker(chat, context)
+    if was_flatmate:
+        await announce_buyer(speaker, household.id)
+    await speaker.post_update(list_update, admin)
 
 
 async def cook_language_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

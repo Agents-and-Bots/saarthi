@@ -7,10 +7,25 @@ everything at the end, or nothing if an error happens.
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
-from saarthi.db.models import Cook, Household, InventoryItem, Member, RecurringStaple, Request
+from saarthi.db.models import (
+    LIST_STAGES,
+    Cart,
+    CartItem,
+    CartStage,
+    Cook,
+    Household,
+    InventoryItem,
+    Member,
+    Order,
+    OrderItem,
+    RecurringStaple,
+    Request,
+    ShopAccount,
+)
 from saarthi.domain.inventory import normalize_item_name
 from saarthi.permissions import Role
 
@@ -60,6 +75,7 @@ class HouseholdRepository:
         real_flat, *extra_flats = flats
         for extra_flat in extra_flats:
             await self._move_new_people(extra_flat.id, real_flat.id)
+            await self._move_orders(extra_flat.id, real_flat.id)
             await self.session.delete(extra_flat)
             await self.session.flush()
         real_flat.telegram_group_id = new_id
@@ -76,13 +92,56 @@ class HouseholdRepository:
             select(Member).where(Member.household_id == from_id).order_by(Member.buyer_order)
         )
         for member in members.all():
-            if await self._knows_person(to_id, member.telegram_user_id):
+            if known := await self.find_member(to_id, member.telegram_user_id):
+                await self._give_everything_to(member.id, known.id)
                 continue
+            if await self.find_cook(to_id, member.telegram_user_id):
+                member.is_active = False
             if await self.find_admin(to_id):
                 member.role = Role.FLATMATE
             member.buyer_order = await self._next_buyer_order(to_id)
             member.household_id = to_id
             await self.session.flush()
+
+    async def _give_everything_to(self, old_id: int, new_id: int) -> None:
+        """The same person is in both flats, so what they did in the newer one follows them."""
+        has_account = await self.session.scalar(
+            select(ShopAccount.id).where(ShopAccount.member_id == new_id).limit(1)
+        )
+        if has_account is None:
+            await self._replace(ShopAccount.member_id, old_id, new_id)
+        for column in (
+            Cart.buyer_id,
+            Cart.closed_by_id,
+            CartItem.owner_member_id,
+            Request.member_id,
+            Order.buyer_id,
+            OrderItem.owner_member_id,
+        ):
+            await self._replace(column, old_id, new_id)
+
+    async def _replace(self, column: InstrumentedAttribute, old_id: int, new_id: int) -> None:
+        await self.session.execute(
+            update(column.class_).where(column == old_id).values({column: new_id})
+        )
+
+    async def _move_orders(self, from_id: int, to_id: int) -> None:
+        """Move the orders and their carts. An order that is being paid must never be lost."""
+        has_order = and_(Cart.household_id == from_id, Cart.id.in_(select(Order.cart_id)))
+        # A flat has only one open list. One that was opened again goes back to "Try again".
+        reopened = select(Cart.id).where(has_order, Cart.stage.in_(LIST_STAGES))
+        await self.session.execute(
+            update(Order).where(Order.cart_id.in_(reopened)).values(is_posted=False)
+        )
+        await self.session.execute(
+            update(Cart)
+            .where(has_order, Cart.stage.in_(LIST_STAGES))
+            .values(stage=CartStage.ORDERING)
+        )
+        await self.session.execute(update(Cart).where(has_order).values(household_id=to_id))
+        await self.session.execute(
+            update(Order).where(Order.household_id == from_id).values(household_id=to_id)
+        )
 
     async def _knows_person(self, household_id: int, telegram_user_id: int) -> bool:
         member = await self.find_member(household_id, telegram_user_id)
@@ -220,19 +279,14 @@ class HouseholdRepository:
         expected_days: int,
         status: str = "on_the_way",
         owner: Member | None = None,
+        order_item_id: int | None = None,
     ) -> InventoryItem:
         """Save the latest purchase of an item. Common and personal stock never mix."""
         if owner is not None and owner.household_id != household_id:
             raise ValueError("The owner must live in this flat")
         owner_id = owner.id if owner else None
         key = normalize_item_name(name)
-        item = await self.session.scalar(
-            select(InventoryItem).where(
-                InventoryItem.household_id == household_id,
-                InventoryItem.canonical_name == key,
-                InventoryItem.owner_member_id == owner_id,
-            )
-        )
+        item = await self.find_stock(household_id, key, owner_id)
         if item is None:
             item = InventoryItem(
                 household_id=household_id, canonical_name=key, owner_member_id=owner_id
@@ -245,8 +299,20 @@ class HouseholdRepository:
         item.last_bought_at = bought_at
         item.expected_days = expected_days
         item.status = status
+        item.order_item_id = order_item_id
         await self.session.flush()
         return item
+
+    async def find_stock(
+        self, household_id: int, canonical_name: str, owner_id: int | None
+    ) -> InventoryItem | None:
+        return await self.session.scalar(
+            select(InventoryItem).where(
+                InventoryItem.household_id == household_id,
+                InventoryItem.canonical_name == canonical_name,
+                InventoryItem.owner_member_id == owner_id,
+            )
+        )
 
     # --- Regular items ---
 

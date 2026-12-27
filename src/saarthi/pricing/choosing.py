@@ -9,7 +9,7 @@ from enum import StrEnum
 from statistics import median_low
 
 from saarthi.domain.amounts import to_base_unit
-from saarthi.domain.inventory import is_part_of
+from saarthi.domain.inventory import is_part_of, spoils_soon
 from saarthi.pricing.packs import read_pack_size
 from saarthi.shops import Line, Product
 
@@ -59,6 +59,11 @@ _GRAMS_PER_PIECE: dict[str, int] = {
     "orange": 180,
 }
 
+# How many days an item lasts, if the table above does not say it.
+_DAYS_UNKNOWN = 14
+_DAYS_SPOILS_SOON = 5
+_MAX_DAYS = 60
+
 Way = Callable[[list[Product]], Line | None]
 
 
@@ -106,6 +111,18 @@ def find_problem(products: list[Product], wish: Wish) -> Problem:
     if choose(unlimited, wish, max_packs=sys.maxsize):
         return Problem.TOO_LARGE
     return Problem.NOT_FOUND
+
+
+def days_it_lasts(canonical_name: str, pack_size: str, packs: int, people: int) -> int:
+    """Return for about how many days a purchase is enough for this number of people."""
+    weekly, unit = _WEEKLY_AMOUNTS.get(canonical_name, (0, ""))
+    sizes = read_pack_size(pack_size)
+    if unit == "piece" and unit not in sizes and canonical_name in _GRAMS_PER_PIECE:
+        weekly, unit = weekly * _GRAMS_PER_PIECE[canonical_name], "g"
+    if unit not in sizes:
+        return _DAYS_SPOILS_SOON if spoils_soon(canonical_name) else _DAYS_UNKNOWN
+    days = round(sizes[unit] * packs * 7 / (weekly * people))
+    return min(max(days, 1), _MAX_DAYS)
 
 
 def _ways(wish: Wish, max_packs: int) -> list[Way]:

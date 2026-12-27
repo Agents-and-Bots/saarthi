@@ -8,7 +8,7 @@ from saarthi.bot.telegram_tools import tag_person, telegram_length
 from saarthi.db.models import Member
 
 MAX_LENGTH = 4000  # Telegram allows 4096 units. The rest is for "(Part 1 of 2)".
-MAX_BUTTONS = 90  # Telegram allows 100
+MAX_BUTTONS = 90  # Telegram allows 100. The cart adds a few at the end.
 
 
 @dataclass

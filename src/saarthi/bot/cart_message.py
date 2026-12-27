@@ -1,8 +1,8 @@
 """Writes the priced cart. Everything that the total contains is shown."""
 
-from saarthi.bot.buttons import not_mine_button, remove_extra_button
+from saarthi.bot.buttons import cart_buttons, not_mine_button, remove_extra_button
 from saarthi.bot.drafts import Draft, Line, Section, write_drafts
-from saarthi.bot.list_message import describe_days, describe_question
+from saarthi.bot.list_message import describe_purchase, describe_question, is_or_was
 from saarthi.db.models import Cart, CartItem, Member, Ownership, RecentCheck
 from saarthi.domain.amounts import describe_amount
 from saarthi.grocery_list import is_ready
@@ -20,7 +20,10 @@ PRODUCT_NAME_LENGTHS = (50, 25, 12)
 def write_cart(view: CartView, shop: Shop) -> list[Draft]:
     """Return one message, or more if everything does not fit in one."""
     tries = [write_drafts(_sections(view, shop, length)) for length in PRODUCT_NAME_LENGTHS]
-    return next((drafts for drafts in tries if len(drafts) == 1), tries[0])
+    drafts = next((drafts for drafts in tries if len(drafts) == 1), tries[0])
+    # At the end, so that the buttons are always under the last message.
+    drafts[-1].buttons += cart_buttons(view.cart, any(item.packs for item in view.items))
+    return drafts
 
 
 def _sections(view: CartView, shop: Shop, name_length: int) -> list[Section]:
@@ -43,7 +46,12 @@ def _sections(view: CartView, shop: Shop, name_length: int) -> list[Section]:
         sections.append(Section(Line("Extra item:"), [line, Line(_reason(view))]))
     if found:
         sections.append(_fees(view.cart))
-    return [*sections, *_other_items(view, ready, found), Section(Line(QUESTION))]
+    return [*sections, *_other_items(view, ready, found), Section(Line(_ending(view)))]
+
+
+def _ending(view: CartView) -> str:
+    whose = "This week's buyer" if view.is_this_weeks_buyer else "The buyer of this cart"
+    return f"{QUESTION} {whose}: {view.cart.buyer.name}"
 
 
 def _title(cart: Cart, shop: Shop, has_products: bool) -> Section:
@@ -117,5 +125,5 @@ def _other_items(view: CartView, ready: list[CartItem], found: list[CartItem]) -
 def _checked(item: CartItem) -> str:
     request = item.request
     who = "the cook" if request.source == Role.COOK else request.member.name
-    days = describe_days(item.bought_days_ago)
-    return f"{item.name} was bought {days}, but {who} checked and it is needed"
+    purchase = f"{is_or_was(item)} {describe_purchase(item)}"
+    return f"{item.name} {purchase}, but {who} checked and it is needed"

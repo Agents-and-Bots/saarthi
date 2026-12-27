@@ -16,13 +16,26 @@ from telegram.ext import (
     filters,
 )
 
-from saarthi.bot import answers, buttons, cook, flatmates, group, lists, requests
+from saarthi.bot import (
+    accounts,
+    answers,
+    buttons,
+    buyer,
+    cook,
+    flatmates,
+    group,
+    lists,
+    ordering,
+    requests,
+)
 from saarthi.bot.access import Refused
 from saarthi.bot.processor import ChatProcessor
 from saarthi.bot.restart import finish_interrupted_work
 from saarthi.bot.telegram_tools import answer_tap
+from saarthi.bot.timer import start_timer, stop_timer
 from saarthi.config import Settings
 from saarthi.db.database import init_db
+from saarthi.logins import read_key_from_keychain, set_login_key
 from saarthi.sarvam import SarvamClient
 from saarthi.shops import make_shop
 
@@ -43,12 +56,15 @@ def build_telegram_application(settings: Settings) -> Application:
         Application.builder()
         .token(token)
         .concurrent_updates(ChatProcessor())
-        .post_init(prepare)
+        .post_init(start_work)
+        .post_stop(stop_work)
         .build()
     )
     add_handlers(app)
     _connect_sarvam(app, settings)
     app.bot_data["shop"] = make_shop(settings)
+    if not set_login_key(settings.shop_login_key or read_key_from_keychain()):
+        logger.error("SHOP_LOGIN_KEY is missing or not usable. Nobody can connect a shop account.")
     return app
 
 
@@ -63,10 +79,21 @@ def _connect_sarvam(app: Application, settings: Settings) -> None:
         )
 
 
+async def start_work(app: Application) -> None:
+    """Run once before the first update."""
+    await prepare(app)
+    start_timer(app)
+
+
 async def prepare(app: Application) -> None:
-    """Run once before the first update: finish what stopped halfway in the last run."""
+    """Create the tables, and finish what stopped halfway in the last run."""
     await init_db()
     await finish_interrupted_work(app)
+
+
+async def stop_work(app: Application) -> None:
+    await stop_timer(app)
+    await accounts.stop_sign_ins(app)
 
 
 def add_handlers(app: Application) -> None:
@@ -80,10 +107,16 @@ def add_handlers(app: Application) -> None:
     app.add_handler(
         MessageHandler(in_group & filters.StatusUpdate.NEW_CHAT_MEMBERS, cook.people_entered)
     )
+    app.add_handler(
+        MessageHandler(in_group & filters.StatusUpdate.LEFT_CHAT_MEMBER, accounts.person_left)
+    )
 
     app.add_handler(CommandHandler("start", group.start_command, in_group))
     app.add_handler(CommandHandler("brands", flatmates.brands_command, in_group))
     app.add_handler(CommandHandler("cook", cook.cook_command, in_group))
+    app.add_handler(CommandHandler("connect", accounts.connect, in_group))
+    app.add_handler(CommandHandler("disconnect", accounts.disconnect_command, in_group))
+    app.add_handler(CommandHandler("buyer", buyer.buyer_command, in_group))
     app.add_handler(CommandHandler("stock", lists.stock_command, in_group))
     app.add_handler(CommandHandler("staples", lists.staples_command, in_group))
 
@@ -102,6 +135,15 @@ def add_handlers(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(answers.not_mine_tapped, buttons.NOT_MINE_PATTERN))
     app.add_handler(CallbackQueryHandler(answers.remove_extra_tapped, buttons.REMOVE_EXTRA_PATTERN))
     app.add_handler(CallbackQueryHandler(answers.try_again_tapped, buttons.TRY_AGAIN_PATTERN))
+    app.add_handler(CallbackQueryHandler(accounts.connect, buttons.CONNECT_PATTERN))
+    app.add_handler(CallbackQueryHandler(accounts.account_tapped, buttons.ACCOUNT_PATTERN))
+    app.add_handler(CallbackQueryHandler(accounts.address_tapped, buttons.ADDRESS_PATTERN))
+    app.add_handler(CallbackQueryHandler(buyer.change_buyer_tapped, buttons.CHANGE_BUYER_PATTERN))
+    app.add_handler(CallbackQueryHandler(buyer.new_buyer_tapped, buttons.NEW_BUYER_PATTERN))
+    app.add_handler(CallbackQueryHandler(ordering.cart_tapped, buttons.CART_PATTERN))
+    app.add_handler(
+        CallbackQueryHandler(ordering.failed_order_tapped, buttons.FAILED_ORDER_PATTERN)
+    )
     app.add_handler(CallbackQueryHandler(_unknown_button))
 
     app.add_error_handler(on_error)

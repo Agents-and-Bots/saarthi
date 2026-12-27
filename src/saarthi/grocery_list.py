@@ -259,6 +259,12 @@ class GroceryList:
     async def _check_recent(self, item: CartItem) -> None:
         """Compare a personal item with its owner's own stock, and others with the flat's."""
         owner_id = item.owner.id if item.owner else None
+        for ordered in await self.carts.list_being_ordered(self.household.id, owner_id):
+            if names_match(item.name, ordered.name):
+                item.recent_check = RecentCheck.ASKED
+                item.recent_purchase = f"{ordered.name} ({ordered.packs} x {ordered.pack_size})"
+                item.bought_days_ago = None
+                return
         stock = await self.carts.list_stock_of(self.household.id, owner_id)
         purchases = [
             InventorySnapshot(
@@ -281,6 +287,14 @@ class GroceryList:
         item.recent_check = RecentCheck.ASKED
         item.recent_purchase = f"{hit.inventory_display_name} ({amount})"
         item.bought_days_ago = hit.days_since_purchase
+
+    async def check_again(self) -> None:
+        """Something was bought after these items were added, so some may not be needed now."""
+        for item in self.items:
+            if item.recent_check == RecentCheck.CLEAR:
+                await self._check_recent(item)
+                if waits_for_recent_answer(item):
+                    self._mark_changed(item)
 
     # --- Found it, or still needed? ---
 
@@ -381,6 +395,16 @@ class GroceryList:
         left_out.recent_check = RecentCheck.SKIPPED
         self._already_listed.append(kept)
 
+    def join_repeats(self) -> None:
+        """After two lists were joined, keep only one of the items that are on both."""
+        for item in self.items:
+            for other in self.items:
+                is_same_item = other.id < item.id and other.canonical_name == item.canonical_name
+                is_decided = item.ownership != Ownership.UNKNOWN
+                if is_same_item and is_decided and is_for(other, item.ownership, item.owner):
+                    self._join(item, other)
+                    break
+
     # --- The extra item that avoids a fee ---
 
     def remove_extra(self, item_id: int) -> None:
@@ -394,6 +418,10 @@ class GroceryList:
         raise Refused(NOT_ON_LIST)
 
     # --- Checks and results ---
+
+    def price_again(self) -> None:
+        """The buyer changed, and prices can differ between accounts."""
+        self._changed = self.cart is not None
 
     @property
     def _is_flatmate(self) -> bool:
@@ -436,9 +464,11 @@ class GroceryList:
         return ListUpdate(must_post, self.items, questions, self._already_listed, cart_id)
 
     async def ask_again(self) -> ListUpdate:
-        """Return all open questions, because the group may not have seen them."""
+        """Return the list with all open questions, because the group may not have seen them."""
         self._touched = self.items
-        return await self.finish()
+        update = await self.finish()
+        update.must_post = True
+        return update
 
     def _next_questions(self) -> list[Question]:
         questions = []

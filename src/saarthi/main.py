@@ -7,7 +7,12 @@ import uvicorn
 from telegram.error import InvalidToken
 
 from saarthi.api.app import create_app
-from saarthi.bot.app import ALLOWED_UPDATES, build_telegram_application, prepare
+from saarthi.bot.app import (
+    ALLOWED_UPDATES,
+    build_telegram_application,
+    start_work,
+    stop_work,
+)
 from saarthi.config import Settings, get_settings
 from saarthi.logging_setup import setup_logging
 
@@ -26,7 +31,7 @@ async def _run_all(settings: Settings) -> None:
         uvicorn.Config(create_app(), host=settings.api_host, port=settings.api_port)
     )
     async with bot:
-        await prepare(bot)
+        await start_work(bot)
         await bot.start()
         await bot.updater.start_polling(allowed_updates=ALLOWED_UPDATES)
         try:
@@ -34,6 +39,7 @@ async def _run_all(settings: Settings) -> None:
         finally:
             await bot.updater.stop()
             await bot.stop()
+            await stop_work(bot)
 
 
 def cli() -> None:

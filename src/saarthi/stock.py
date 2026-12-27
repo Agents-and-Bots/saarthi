@@ -1,0 +1,87 @@
+"""Puts ordered items into the stock, and takes them out again if the shop cancels the order.
+
+The stock has one row for each item, with its newest purchase. Each ordered item remembers the row
+it replaced. So a cancelled purchase can be taken back exactly, even if a newer one came after it.
+"""
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from saarthi.db.models import InventoryItem, Order, OrderItem
+from saarthi.db.repository import HouseholdRepository
+
+ON_THE_WAY, IN_STOCK = "on_the_way", "in_stock"
+
+
+async def add_purchase(session: AsyncSession, order: Order, item: OrderItem) -> None:
+    repo = HouseholdRepository(session)
+    before = await repo.find_stock(order.household_id, item.canonical_name, item.owner_member_id)
+    item.stock_before = _to_json(before) if before else None
+    await repo.record_purchase(
+        order.household_id,
+        name=item.name,
+        quantity=Decimal(item.packs),
+        pack_size=item.pack_size,
+        ordered_by=item.requested_by,
+        bought_at=order.placed_at,
+        expected_days=item.expected_days,
+        status=ON_THE_WAY,
+        owner=item.owner,
+        order_item_id=item.id,
+    )
+
+
+async def set_delivered(session: AsyncSession, item: OrderItem) -> None:
+    if row := await _find_row(session, item):
+        row.status = IN_STOCK
+    elif later := await _find_later_purchase(session, item):
+        later.stock_before = later.stock_before | {"status": IN_STOCK}
+
+
+async def take_back(session: AsyncSession, item: OrderItem) -> None:
+    if row := await _find_row(session, item):
+        if item.stock_before is None:
+            await session.delete(row)
+        else:
+            _restore(row, item.stock_before)
+    elif later := await _find_later_purchase(session, item):
+        later.stock_before = item.stock_before
+    item.stock_before = None  # only the newer purchase leads to the older one now
+
+
+async def _find_row(session: AsyncSession, item: OrderItem) -> InventoryItem | None:
+    return await session.scalar(select(InventoryItem).where(InventoryItem.order_item_id == item.id))
+
+
+async def _find_later_purchase(session: AsyncSession, item: OrderItem) -> OrderItem | None:
+    """Return the purchase that replaced this one."""
+    replaced_id = OrderItem.stock_before["order_item_id"].as_integer()
+    return await session.scalar(select(OrderItem).where(replaced_id == item.id))
+
+
+def _to_json(row: InventoryItem) -> dict[str, Any]:
+    return {
+        "name": row.name,
+        "quantity": str(row.quantity),
+        "pack_size": row.pack_size,
+        "ordered_by": row.ordered_by,
+        "status": row.status,
+        "last_bought_at": row.last_bought_at.isoformat(),
+        "expected_days": row.expected_days,
+        "order_item_id": row.order_item_id,
+    }
+
+
+def _restore(row: InventoryItem, saved: dict[str, Any]) -> None:
+    row.name = saved["name"]
+    row.quantity = Decimal(saved["quantity"])
+    row.pack_size = saved["pack_size"]
+    row.ordered_by = saved["ordered_by"]
+    row.status = saved["status"]
+    row.last_bought_at = datetime.fromisoformat(saved["last_bought_at"])
+    row.expected_days = saved["expected_days"]
+    row.order_item_id = saved["order_item_id"]

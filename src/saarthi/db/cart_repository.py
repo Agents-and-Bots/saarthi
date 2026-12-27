@@ -1,14 +1,24 @@
 """Reads and saves the open grocery list. Like HouseholdRepository, it does not commit."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from saarthi.db.models import Cart, CartItem, CartStage, InventoryItem, Request
+from saarthi import clock
+from saarthi.db.models import (
+    LIST_STAGES,
+    Cart,
+    CartItem,
+    CartStage,
+    InventoryItem,
+    Order,
+    OrderItem,
+    Request,
+)
+from saarthi.db.order_repository import IN_PAYMENT
 
 CART_LIFETIME = timedelta(hours=24)
-FINISHED_STAGES = (CartStage.CANCELLED,)
 
 
 class CartRepository:
@@ -16,26 +26,51 @@ class CartRepository:
         self.session = session
 
     async def find_open_cart(self, household_id: int) -> Cart | None:
-        """Return the unfinished cart. One that is too old is closed here and never used again."""
+        """Return the flat's open list. One that is too old is closed here and never used again.
+
+        A cart that is being ordered is not the open list, so new requests start another one.
+        """
         cart = await self.session.scalar(
-            select(Cart).where(
-                Cart.household_id == household_id, Cart.stage.not_in(FINISHED_STAGES)
-            )
+            select(Cart).where(Cart.household_id == household_id, Cart.stage.in_(LIST_STAGES))
         )
-        if cart and datetime.now(UTC) - cart.opened_at >= CART_LIFETIME:
-            cart.stage = CartStage.CANCELLED
-            await self.session.flush()
+        if cart and is_too_old(cart):
+            await self.close_old(cart)
             return None
         return cart
 
+    async def close_old(self, cart: Cart) -> None:
+        cart.stage = CartStage.CANCELLED
+        cart.is_posted = False  # the timer tells the group
+        await self.session.flush()
+
+    async def list_unfinished(self, household_id: int) -> list[Cart]:
+        """Return the open list and the carts that are being ordered."""
+        carts = await self.session.scalars(
+            select(Cart).where(
+                Cart.household_id == household_id,
+                Cart.stage.in_((*LIST_STAGES, CartStage.ORDERING)),
+            )
+        )
+        return list(carts)
+
+    async def list_closed_unposted(self, household_id: int) -> list[Cart]:
+        """Return the closed carts that the group has not heard about."""
+        carts = await self.session.scalars(
+            select(Cart).where(
+                Cart.household_id == household_id,
+                Cart.stage == CartStage.CANCELLED,
+                Cart.is_posted.is_(False),
+            )
+        )
+        return list(carts)
+
     async def find_unfinished(self, cart_id: int) -> Cart | None:
+        """Return a cart that people can still change."""
         cart = await self.session.get(Cart, cart_id)
-        return cart if cart and cart.stage not in FINISHED_STAGES else None
+        return cart if cart and cart.stage in LIST_STAGES else None
 
     async def open_cart(self, household_id: int) -> Cart:
-        cart = Cart(
-            household_id=household_id, stage=CartStage.COLLECTING, opened_at=datetime.now(UTC)
-        )
+        cart = Cart(household_id=household_id, stage=CartStage.COLLECTING, opened_at=clock.now())
         self.session.add(cart)
         await self.session.flush()
         return cart
@@ -43,15 +78,13 @@ class CartRepository:
     async def list_households_with_unposted_cart(self) -> list[int]:
         """Return the flats that have not seen the newest state of their cart."""
         ids = await self.session.scalars(
-            select(Cart.household_id).where(
-                Cart.stage.not_in(FINISHED_STAGES), Cart.is_posted.is_(False)
-            )
+            select(Cart.household_id).where(Cart.stage.in_(LIST_STAGES), Cart.is_posted.is_(False))
         )
         return list(ids)
 
-    async def set_posted(self, cart_id: int) -> None:
+    async def set_posted(self, cart_id: int, is_posted: bool = True) -> None:
         cart = await self.session.get(Cart, cart_id)
-        cart.is_posted = True
+        cart.is_posted = is_posted
 
     async def replace_messages(self, cart_id: int, message_ids: list[int]) -> list[int]:
         """Remember the newest cart messages with buttons, and return the ones before them."""
@@ -77,3 +110,20 @@ class CartRepository:
             )
         )
         return list(stock)
+
+    async def list_being_ordered(self, household_id: int, owner_id: int | None) -> list[OrderItem]:
+        """Return what is in an order whose payment is not finished, like list_stock_of()."""
+        items = await self.session.scalars(
+            select(OrderItem)
+            .join(Order, OrderItem.order_id == Order.id)
+            .where(
+                Order.household_id == household_id,
+                Order.stage.in_(IN_PAYMENT),
+                OrderItem.owner_member_id == owner_id,
+            )
+        )
+        return list(items)
+
+
+def is_too_old(cart: Cart) -> bool:
+    return clock.now() - cart.opened_at >= CART_LIFETIME

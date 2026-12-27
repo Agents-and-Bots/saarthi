@@ -305,7 +305,7 @@ async def test_questions_that_were_not_sent_are_asked_at_the_start(
 ) -> None:
     await buy_recently("Mustard oil")
     await ask_for(home, DIDI, "mustard oil")
-    await _stop_at(monkeypatch, "ask", ask_for(home, DEV, "coffee"))
+    await _stop_at(monkeypatch, "ask_and_post", ask_for(home, DEV, "coffee"))
     home.sent.clear()
     await prepare(home.app)
     recent, owner, grocery_list = home.sent
@@ -323,7 +323,7 @@ async def test_question_that_was_not_repeated_is_asked_at_the_start(
     home: FakeTelegram, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await ask_for(home, DEV, "coffee")
-    await _stop_at(monkeypatch, "ask", ask_for(home, DEV, "coffee"))
+    await _stop_at(monkeypatch, "ask_and_post", ask_for(home, DEV, "coffee"))
     home.sent.clear()
     await prepare(home.app)
     assert "common (for the whole flat) or personal? coffee" in home.sent[0]["text"]

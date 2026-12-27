@@ -1,0 +1,546 @@
+"""The steps from the buyer's yes to an order. They make sure that one yes never orders twice.
+
+    cart:   open -> rechecking -> ordering -> ordered
+    order:  payment_pending -> placed -> delivered, or cancelled by the shop
+            payment_pending -> needs_checking   no clear answer from the shop
+            payment_pending -> payment_failed   then the buyer can open the cart again, or stop
+            payment_failed  -> placed           if the payment only arrived late
+
+Each step is saved before the next one starts, and only one tap can win a step. The order is saved
+before the shop hears about it, with our own reference. So after a stop at any point, Saarthi looks
+for that reference at the shop. It never sends the same order again.
+
+No database transaction is open while Saarthi waits for the shop.
+"""
+
+import asyncio
+import logging
+import re
+import secrets
+from collections import Counter
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from saarthi import clock, stock
+from saarthi.buyers import is_expired, open_account
+from saarthi.db.buyer_repository import BuyerRepository
+from saarthi.db.cart_repository import CartRepository
+from saarthi.db.database import get_session_factory
+from saarthi.db.models import (
+    LIST_STAGES,
+    Cart,
+    CartItem,
+    CartStage,
+    Household,
+    Member,
+    Order,
+    OrderItem,
+    OrderStage,
+    Request,
+)
+from saarthi.db.order_repository import AT_THE_SHOP, IN_PAYMENT, LATE_PAYMENT_TIME, OrderRepository
+from saarthi.db.repository import HouseholdRepository
+from saarthi.grocery_list import GroceryList, is_on_list, is_ready
+from saarthi.logins import SavedLogin
+from saarthi.money import divide_in_proportion
+from saarthi.permissions import Refused
+from saarthi.pricing.choosing import days_it_lasts
+from saarthi.shops import (
+    Account,
+    Line,
+    LoginExpired,
+    OrderState,
+    Shop,
+    ShopOrder,
+    ShopUnavailable,
+)
+
+logger = logging.getLogger(__name__)
+
+PAYMENT_TIME = timedelta(minutes=15)
+DELIVERY_TIME = timedelta(days=2)  # after this, one more look is enough
+PLACE_SECONDS = 40
+FIND_SECONDS = 20
+MAX_LINK_LENGTH = 500
+MAX_ID_LENGTH = 64
+
+CART_CHANGED = "The cart has changed. Please use the buttons under the newest one."
+ORDER_IS_DECIDED = "This order does not wait for an answer any more."
+NEWER_LIST_FIRST = (
+    "An earlier payment may still arrive, so I cannot join this list with the newer one. "
+    "Please order or cancel the newer list first."
+)
+
+
+# --- 1. Only one tap can win ---
+
+
+async def claim_cart(session: AsyncSession, cart_id: int, version: int, buyer_id: int) -> bool:
+    """Take an open cart for ordering. The database lets only one tap do this."""
+    result = await session.execute(
+        update(Cart)
+        .where(
+            Cart.id == cart_id,
+            Cart.stage == CartStage.OPEN,
+            Cart.version == version,
+            Cart.buyer_id == buyer_id,
+            Cart.is_posted,  # nobody can say yes to a cart that the group has not seen
+        )
+        .values(stage=CartStage.RECHECKING, is_posted=False)
+    )
+    return result.rowcount == 1
+
+
+async def cancel_cart(session: AsyncSession, cart_id: int, version: int, by: Member) -> bool:
+    result = await session.execute(
+        update(Cart)
+        .where(Cart.id == cart_id, Cart.stage == CartStage.OPEN, Cart.version == version)
+        .values(stage=CartStage.CANCELLED, closed_by_id=by.id, is_posted=False)
+    )
+    return result.rowcount == 1
+
+
+# --- 2. The price is checked again ---
+
+
+async def recheck(shop: Shop, cart_id: int) -> list[Line] | None:
+    """Return the cart's lines if every price is still the same, or None if something changed."""
+    async with get_session_factory()() as session:
+        cart = await session.get(Cart, cart_id)
+        items = _to_order(await CartRepository(session).list_items(cart))
+        saved = await BuyerRepository(session).find_account(cart.buyer_id, shop.key)
+    shop = shop.for_account(open_account(saved))
+    found = await shop.search(list(dict.fromkeys(item.name for item in items)))
+    lines = []
+    for item in items:
+        same = [p for p in found.get(item.name, []) if p.product_id == item.product_id]
+        product = same[0] if same else None
+        if product is None or item.price_paise != product.price_paise * item.packs:
+            return None
+        shown = (item.store_product_id, item.product_name, item.pack_size)
+        if shown != (product.store_product_id, product.name, product.pack_size):
+            return None
+        lines.append(Line(product, item.packs))
+    packs: Counter[str] = Counter()
+    for line in lines:
+        packs[line.product.product_id] += line.packs
+        if packs[line.product.product_id] > line.product.available:
+            return None
+    price = await shop.price_cart(lines)
+    now = (price.items_paise, price.fees_paise, price.discount_paise)
+    return lines if now == (cart.items_paise, cart.fees_paise, cart.discount_paise) else None
+
+
+def _to_order(items: list[CartItem]) -> list[CartItem]:
+    """Return what the cart's total contains: decided items that the shop has, and the extra one."""
+    return [item for item in items if is_ready(item) and item.packs]
+
+
+# --- 3. The order is saved before the shop hears about it ---
+
+
+async def create_order(
+    session: AsyncSession, cart_id: int, version: int, shop: Shop
+) -> tuple[Order, int | None]:
+    """Save the order, and return it with the ID of a new list for everything that is not in it."""
+    result = await session.execute(
+        update(Cart)
+        .where(Cart.id == cart_id, Cart.stage == CartStage.RECHECKING, Cart.version == version)
+        .values(stage=CartStage.ORDERING, is_posted=True)
+    )
+    if result.rowcount != 1:
+        raise Refused(CART_CHANGED)
+    cart = await session.get(Cart, cart_id)
+    items = _to_order(await CartRepository(session).list_items(cart))
+    prices = [item.price_paise for item in items]
+    if not items or sum(prices) != cart.items_paise or cart.total_paise is None:
+        raise ValueError("The items do not add up to the total")
+    order = Order(
+        household_id=cart.household_id,
+        cart_id=cart.id,
+        buyer=cart.buyer,
+        shop=shop.key,
+        reference=f"saarthi-{secrets.token_hex(16)}",
+        items_paise=cart.items_paise,
+        fees_paise=cart.fees_paise,
+        discount_paise=cart.discount_paise,
+        total_paise=cart.total_paise,
+        stage=OrderStage.PAYMENT_PENDING,
+        created_at=clock.now(),
+        is_watched=True,
+        is_posted=False,
+    )
+    session.add(order)
+    await session.flush()
+    flatmates = await HouseholdRepository(session).list_flatmates(cart.household_id)
+    discounts = divide_in_proportion(cart.discount_paise, prices)
+    copies = [
+        _copy(item, order.id, discount, people=1 if item.owner else max(1, len(flatmates)))
+        for item, discount in zip(items, discounts, strict=True)
+    ]
+    session.add_all(copies)
+    return order, await _move_rest(session, cart, copies)
+
+
+def _copy(item: CartItem, order_id: int, discount: int, people: int) -> OrderItem:
+    return OrderItem(
+        order_id=order_id,
+        name=item.name,
+        canonical_name=item.canonical_name,
+        ownership=item.ownership,
+        owner=item.owner,
+        owner_name=item.owner.name if item.owner else None,
+        requested_by=(item.request.cook or item.request.member).name,
+        is_fee_filler=item.is_fee_filler,
+        product_id=item.product_id,
+        product_name=item.product_name,
+        pack_size=item.pack_size,
+        packs=item.packs,
+        price_paise=item.price_paise,
+        discount_paise=discount,
+        expected_days=days_it_lasts(item.canonical_name, item.pack_size, item.packs, people),
+    )
+
+
+async def _move_rest(session: AsyncSession, cart: Cart, ordered: list[OrderItem]) -> int | None:
+    """Move everything that was not ordered to the open list, or to a new one. Return its ID.
+
+    An open question must still find its request, so the request moves too. The ordered items of
+    the same message then get a copy of it.
+    """
+    await session.flush()
+    carts = CartRepository(session)
+    keys = {(copy.canonical_name, copy.ownership, copy.owner_member_id) for copy in ordered}
+    items = await carts.list_items(cart)
+    rest = [
+        item
+        for item in items
+        if is_on_list(item)
+        and not item.is_fee_filler
+        and (item.canonical_name, item.ownership, item.owner_member_id) not in keys
+    ]
+    if not rest:
+        return None
+    new_cart = await carts.find_open_cart(cart.household_id)
+    new_cart = new_cart or await carts.open_cart(cart.household_id)
+    for request in {item.request.id: item.request for item in rest}.values():
+        staying = [item for item in items if item.request is request and item not in rest]
+        if staying:
+            copy = Request(
+                cart_id=cart.id,
+                source=request.source,
+                member=request.member,
+                cook=request.cook,
+                message_text=request.message_text,
+            )
+            for item in staying:
+                item.request = copy
+        request.cart_id = new_cart.id
+    await _change_list(session, new_cart)
+    return new_cart.id
+
+
+async def _change_list(session: AsyncSession, cart: Cart) -> None:
+    """Items from another cart are on this open list now, so its prices do not count any more."""
+    cart.stage = CartStage.COLLECTING
+    cart.is_posted = False
+    cart.forget_prices()
+    await session.flush()
+    household = await session.get(Household, cart.household_id)
+    grocery_list = await GroceryList.load(session, household, person=None)
+    grocery_list.join_repeats()
+    await session.flush()
+
+
+# --- 4. The shop is asked once ---
+
+
+async def send_order(shop: Shop, order: Order, lines: list[Line]) -> int | None:
+    """Send a new order to the shop, and save its answer. This is the only place that does so.
+
+    Without a clear answer, the order may exist. So it is looked for, and not sent again. Like
+    check_order(), this returns the ID of a new list if there is one.
+    """
+    shop = await _with_account(shop, order)
+    try:
+        async with asyncio.timeout(PLACE_SECONDS):
+            answer = await shop.place_order(order.reference, lines)
+    except Exception as error:
+        logger.warning("The shop did not confirm an order: %s", type(error).__name__)
+        return await check_order(shop, order.id)
+    return await _save_answer(order.id, await _check_answer(order, answer))
+
+
+async def check_order(shop: Shop, order_id: int) -> int | None:
+    """Ask the shop about an order, and save the answer. This never creates or repeats an order."""
+    async with get_session_factory()() as session:
+        order = await session.get(Order, order_id)
+    answer = await _find(await _with_account(shop, order), order)
+    return await _save_answer(order_id, answer)
+
+
+async def check_earlier_orders(shop: Shop, cart_id: int) -> int | None:
+    """Before a cart is ordered again, find out if an earlier try was paid after all."""
+    async with get_session_factory()() as session:
+        orders = await OrderRepository(session).list_for_cart(cart_id)
+    new_list_id = None
+    for order in orders:
+        if order.may_still_be_paid:
+            answer = await _find(await _with_account(shop, order), order)
+            new_list_id = await _save_answer(order.id, answer) or new_list_id
+            if not _is_clear(answer):
+                raise ShopUnavailable
+    return new_list_id
+
+
+async def _with_account(shop: Shop, order: Order) -> Shop:
+    async with get_session_factory()() as session:
+        saved = await BuyerRepository(session).find_account(order.buyer_id, order.shop)
+    account = Account(SavedLogin(saved.id), saved.flat_address_id) if saved else None
+    return shop.for_account(account)
+
+
+async def _find(shop: Shop, order: Order) -> ShopOrder | None:
+    """Return what the shop says about an order, or None if it does not answer."""
+    try:
+        async with asyncio.timeout(FIND_SECONDS):
+            answer = await shop.find_order(order.reference)
+    except LoginExpired:
+        await _ask_to_sign_in(order)
+        return ShopOrder(OrderState.UNKNOWN)
+    except Exception as error:
+        logger.warning("The shop did not answer about an order: %s", type(error).__name__)
+        return None
+    return await _check_answer(order, answer)
+
+
+async def _ask_to_sign_in(order: Order) -> None:
+    """Remember that the login ended, and tell the buyer about their order once more."""
+    async with get_session_factory().begin() as session:
+        buyers = BuyerRepository(session)
+        account = await buyers.find_account(order.buyer_id, order.shop)
+        if account is None or is_expired(account) or not order.may_still_be_paid:
+            return
+        await buyers.set_login_expired(order.buyer_id, order.shop)
+        (await session.get(Order, order.id)).is_posted = False
+
+
+# --- 5. Only the shop's answer decides ---
+
+
+async def _check_answer(order: Order, answer: Any) -> ShopOrder:
+    """Return the shop's answer, or UNKNOWN if it does not clearly belong to this order."""
+    async with get_session_factory()() as session:
+        if await _is_usable(session, order, answer):
+            return answer
+    logger.warning("The shop's answer about an order makes no sense")
+    return ShopOrder(OrderState.UNKNOWN)
+
+
+async def _is_usable(session: AsyncSession, order: Order, answer: Any) -> bool:
+    if not isinstance(answer, ShopOrder) or not isinstance(answer.state, OrderState):
+        return False
+    if answer.state == OrderState.UNKNOWN:
+        return False
+    shop_order_id = answer.shop_order_id
+    if shop_order_id is None:
+        has_no_order = answer.state in (OrderState.NOT_FOUND, OrderState.FAILED)
+        return has_no_order or order.shop_order_id is not None
+    if not isinstance(shop_order_id, str) or not 0 < len(shop_order_id) <= MAX_ID_LENGTH:
+        return False
+    if order.shop_order_id not in (None, shop_order_id):
+        return False
+    return not await OrderRepository(session).is_known(order, shop_order_id)
+
+
+def _is_clear(answer: ShopOrder | None) -> bool:
+    return answer is not None and answer.state != OrderState.UNKNOWN
+
+
+async def _save_answer(order_id: int, answer: ShopOrder | None) -> int | None:
+    """Save what the shop said, or that it said nothing (None), and everything that follows.
+
+    Returns the ID of the list with everything that was left over, if there is something.
+    """
+    async with get_session_factory().begin() as session:
+        order = await session.get(Order, order_id)
+        old_stage = order.stage
+        stage = _next_stage(order, answer.state if answer else None)
+        link = _safe_link(answer.payment_link) if answer else None
+        can_pay_now = stage == OrderStage.PAYMENT_PENDING and link and not order.payment_link
+        has_news = stage != old_stage or can_pay_now
+        values: dict[str, Any] = {
+            "stage": stage,
+            "payment_link": order.payment_link or link,  # never a second link for one order
+            "shop_order_id": order.shop_order_id or (answer.shop_order_id if answer else None),
+            "is_posted": order.is_posted and not has_news,
+        }
+        if stage in (OrderStage.PLACED, OrderStage.CANCELLED):
+            values["placed_at"] = order.placed_at or clock.now()
+        values["is_watched"] = _must_ask_again(order, stage, answer, values.get("placed_at"))
+        result = await session.execute(
+            update(Order).where(Order.id == order_id, Order.stage == old_stage).values(values)
+        )
+        if result.rowcount != 1 or stage == old_stage:
+            return None
+        await session.refresh(order)
+        return await _follow_up(session, order)
+
+
+def _next_stage(order: Order, state: OrderState | None) -> str:
+    if order.stage == OrderStage.PLACED:
+        if state == OrderState.DELIVERED:
+            return OrderStage.DELIVERED
+        return OrderStage.CANCELLED if state == OrderState.CANCELLED else order.stage
+    if order.stage in (OrderStage.DELIVERED, OrderStage.CANCELLED):
+        return order.stage
+    if state in (OrderState.PLACED, OrderState.DELIVERED):
+        return OrderStage.PLACED  # the next check sees that it is already delivered
+    if state == OrderState.CANCELLED:
+        return OrderStage.CANCELLED  # it was placed and cancelled since the last check
+    if state == OrderState.FAILED or order.stage == OrderStage.PAYMENT_FAILED:
+        return OrderStage.PAYMENT_FAILED
+    is_late = clock.now() - order.created_at >= PAYMENT_TIME
+    if state is None and order.shop_order_id and not is_late:
+        return order.stage  # one missing answer says nothing while the buyer still has time to pay
+    if state in (None, OrderState.UNKNOWN):
+        return OrderStage.NEEDS_CHECKING
+    if is_late:
+        return OrderStage.PAYMENT_FAILED
+    if order.shop_order_id:
+        return order.stage  # the buyer was already asked to pay, and is not asked twice
+    is_unpaid = state == OrderState.UNPAID
+    return OrderStage.PAYMENT_PENDING if is_unpaid else OrderStage.NEEDS_CHECKING
+
+
+def _must_ask_again(
+    order: Order, stage: str, answer: ShopOrder | None, placed_at: datetime | None
+) -> bool:
+    """Decide if the shop is asked about this order again.
+
+    It stops after a time, but only with a clear answer that came after that time. So a long break
+    never hides the end of an order.
+    """
+    if stage in IN_PAYMENT:
+        return True
+    if stage == OrderStage.PLACED:
+        is_over = clock.now() - placed_at >= DELIVERY_TIME
+    elif stage == OrderStage.PAYMENT_FAILED:
+        is_failed = answer is not None and answer.state == OrderState.FAILED
+        is_over = is_failed or clock.now() - order.created_at >= LATE_PAYMENT_TIME
+    else:
+        return False
+    return not (is_over and _is_clear(answer))
+
+
+def _safe_link(link: Any) -> str | None:
+    """Return a payment link only if it is a normal web address."""
+    is_link = isinstance(link, str) and re.fullmatch(r"https://[\x21-\x7e]+", link)
+    return link if is_link and len(link) <= MAX_LINK_LENGTH else None
+
+
+async def _follow_up(session: AsyncSession, order: Order) -> int | None:
+    """Change the stock and the lists together with the order's stage."""
+    items = await OrderRepository(session).list_items(order.id)
+    if order.stage == OrderStage.PLACED:
+        for item in items:
+            await stock.add_purchase(session, order, item)
+    elif order.stage == OrderStage.DELIVERED:
+        for item in items:
+            await stock.set_delivered(session, item)
+    elif order.stage == OrderStage.CANCELLED:
+        for item in items:
+            await stock.take_back(session, item)
+    new_list_id = await _finish_ordered_cart(session, order)
+    if order.stage == OrderStage.PLACED and new_list_id is None:
+        await _ask_if_still_needed(session, order.household_id)
+    return new_list_id
+
+
+async def _finish_ordered_cart(session: AsyncSession, order: Order) -> int | None:
+    """Close the order's cart if it was bought and no other try for it is still being paid.
+
+    What is in no order that was bought goes to the open list, and its ID is returned.
+    """
+    cart = await session.get(Cart, order.cart_id)
+    tries = await OrderRepository(session).list_for_cart(cart.id)
+    if any(one.stage in IN_PAYMENT for one in tries):
+        return None
+    bought = [one for one in tries if one.stage in AT_THE_SHOP]
+    stages = {CartStage.ORDERING, *LIST_STAGES}
+    if order.stage == OrderStage.CANCELLED:  # this ends the cart too, unless it was opened again
+        bought.append(order)
+        stages = {CartStage.ORDERING}
+    if not bought or cart.stage not in stages:
+        return None
+    cart.stage = CartStage.ORDERED
+    repo = OrderRepository(session)
+    items = [item for one in bought for item in await repo.list_items(one.id)]
+    return await _move_rest(session, cart, items)
+
+
+async def _ask_if_still_needed(session: AsyncSession, household_id: int) -> None:
+    """A late payment can buy something that is on the open list again."""
+    household = await session.get(Household, household_id)
+    grocery_list = await GroceryList.load(session, household, person=None)
+    await grocery_list.check_again()
+    if grocery_list.cart:
+        await grocery_list.finish()
+
+
+# --- After a failed payment ---
+
+
+async def reopen_cart(session: AsyncSession, household: Household, order_id: int) -> None:
+    """Make a cart whose payment failed the flat's open list again.
+
+    Requests that arrived in the meantime are on a newer list, so both lists are joined. But not
+    while one of them may still be paid, or the same items could be bought twice.
+    """
+    order = await _get_failed(session, order_id)
+    cart = await session.get(Cart, order.cart_id)
+    newer = await CartRepository(session).find_open_cart(household.id)
+    if newer:
+        repo = OrderRepository(session)
+        tries = await repo.list_for_cart(cart.id) + await repo.list_for_cart(newer.id)
+        if any(one.may_still_be_paid for one in tries):
+            raise Refused(NEWER_LIST_FIRST)
+        await session.execute(
+            update(Request).where(Request.cart_id == newer.id).values(cart_id=cart.id)
+        )
+        newer.stage = CartStage.CANCELLED
+        newer.is_posted = True
+        cart.message_ids = cart.message_ids + newer.message_ids
+        await session.flush()
+    await _finish_cart(session, cart.id, CartStage.COLLECTING)
+    cart.opened_at = clock.now()
+    await _change_list(session, cart)
+    await _ask_if_still_needed(session, household.id)
+
+
+async def stop_order(session: AsyncSession, order_id: int, by: Member) -> None:
+    order = await _get_failed(session, order_id)
+    await _finish_cart(session, order.cart_id, CartStage.CANCELLED)
+    cart = await session.get(Cart, order.cart_id)
+    cart.closed_by_id = by.id
+    cart.is_posted = False
+
+
+async def _get_failed(session: AsyncSession, order_id: int) -> Order:
+    order = await session.get(Order, order_id)
+    tries = await OrderRepository(session).list_for_cart(order.cart_id)
+    if order.stage != OrderStage.PAYMENT_FAILED or tries[-1] is not order:
+        raise Refused(ORDER_IS_DECIDED)
+    return order
+
+
+async def _finish_cart(session: AsyncSession, cart_id: int, stage: CartStage) -> None:
+    """Move a cart out of ordering. Only the first of two taps can do this."""
+    result = await session.execute(
+        update(Cart).where(Cart.id == cart_id, Cart.stage == CartStage.ORDERING).values(stage=stage)
+    )
+    if result.rowcount != 1:
+        raise Refused(ORDER_IS_DECIDED)

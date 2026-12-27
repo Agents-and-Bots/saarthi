@@ -1,16 +1,19 @@
-"""Database tables for people, stock and the grocery list."""
+"""Database tables for people, buyers, stock, the grocery list and orders."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -77,6 +80,8 @@ class Member(Base):
     preferred_brands: Mapped[str] = mapped_column(String(200), default="")  # "Amul, Tata"
     buyer_order: Mapped[int]
     is_active: Mapped[bool] = mapped_column(default=True)
+    # They have an open sign-in link. After a restart, that link does not work any more.
+    is_signing_in: Mapped[bool] = mapped_column(default=False)
 
 
 class Cook(Base):
@@ -88,6 +93,69 @@ class Cook(Base):
     telegram_user_id: Mapped[int] = mapped_column(BigInteger)
     name: Mapped[str] = mapped_column(String(128))
     language: Mapped[str] = mapped_column(String(8), default=DEFAULT_COOK_LANGUAGE)
+
+
+class ShopAccount(Base):
+    """One flatmate's login for one shop. Only the owner's yes in the group makes it usable."""
+
+    __tablename__ = "shop_accounts"
+    __table_args__ = (
+        # A new login waits for the yes next to the one that is still in use.
+        UniqueConstraint("member_id", "shop", "is_confirmed"),
+        # Never use an ID again: an old button must not confirm a newer login.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id", ondelete="CASCADE"))
+    shop: Mapped[str] = mapped_column(String(32))
+    encrypted_login: Mapped[bytes] = mapped_column(LargeBinary)
+    description: Mapped[str] = mapped_column(String(80), default="")  # to recognise the account
+    login_expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    is_confirmed: Mapped[bool] = mapped_column(default=False)
+    flat_address_id: Mapped[str | None] = mapped_column(String(200))  # as the shop calls it
+
+    member: Mapped[Member] = relationship(lazy="joined")
+
+
+class BuyerWeek(Base):
+    """Who buys in the week that starts on this Monday. Empty while nobody has an account."""
+
+    __tablename__ = "buyer_weeks"
+    __table_args__ = (UniqueConstraint("household_id", "week_start"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    week_start: Mapped[date] = mapped_column(Date)
+    planned_buyer_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    current_buyer_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    is_announced: Mapped[bool] = mapped_column(default=False)  # the group knows the current buyer
+
+    planned_buyer: Mapped[Member | None] = relationship(
+        lazy="joined", foreign_keys=[planned_buyer_id]
+    )
+    current_buyer: Mapped[Member | None] = relationship(
+        lazy="joined", foreign_keys=[current_buyer_id]
+    )
+
+
+class BuyerChange(Base):
+    """One change of the buyer in the middle of a week."""
+
+    __tablename__ = "buyer_changes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    buyer_week_id: Mapped[int] = mapped_column(ForeignKey("buyer_weeks.id", ondelete="CASCADE"))
+    from_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    to_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    # Empty if Saarthi did it, because the buyer has no account any more.
+    changed_by_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    changed_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+    from_member: Mapped[Member | None] = relationship(lazy="joined", foreign_keys=[from_member_id])
+    changed_by: Mapped[Member | None] = relationship(
+        lazy="joined", foreign_keys=[changed_by_member_id]
+    )
 
 
 class InventoryItem(Base):
@@ -128,6 +196,7 @@ class InventoryItem(Base):
     status: Mapped[str] = mapped_column(String(16))
     last_bought_at: Mapped[datetime] = mapped_column(UtcDateTime)
     expected_days: Mapped[int]
+    order_item_id: Mapped[int | None] = mapped_column(ForeignKey("order_items.id"))
 
 
 class RecurringStaple(Base):
@@ -147,7 +216,14 @@ class CartStage(StrEnum):
     COLLECTING = "collecting"  # items or answers are still coming in
     COMPARING = "comparing"  # waiting for the shop's prices
     OPEN = "open"  # priced and posted in the group
+    RECHECKING = "rechecking"  # the buyer said yes, and the price is checked once more
+    ORDERING = "ordering"  # there is an order, see OrderStage. Nobody can change this cart
+    ORDERED = "ordered"
     CANCELLED = "cancelled"
+
+
+# In these stages, the cart is the flat's open list, and there is only one for each flat.
+LIST_STAGES = (CartStage.COLLECTING, CartStage.COMPARING, CartStage.OPEN, CartStage.RECHECKING)
 
 
 class RecentCheck(StrEnum):
@@ -171,7 +247,9 @@ class Cart(Base):
     __tablename__ = "carts"
     __table_args__ = (
         CheckConstraint(
-            "stage IN ('collecting', 'comparing', 'open', 'cancelled')", name="cart_stage"
+            "stage IN ('collecting', 'comparing', 'open', 'rechecking', 'ordering', 'ordered', "
+            "'cancelled')",
+            name="cart_stage",
         ),
         CheckConstraint("stage != 'open' OR items_paise IS NOT NULL", name="open_cart_is_priced"),
         CheckConstraint(
@@ -185,12 +263,14 @@ class Cart(Base):
             "one_unfinished_cart",
             "household_id",
             unique=True,
-            sqlite_where=text("stage != 'cancelled'"),
+            sqlite_where=text("stage IN ('collecting', 'comparing', 'open', 'rechecking')"),
         ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    # Whose account is used, and who can place the order. Empty while nobody has an account.
+    buyer_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
     stage: Mapped[str] = mapped_column(String(16), default=CartStage.COLLECTING)
     opened_at: Mapped[datetime] = mapped_column(UtcDateTime)
     version: Mapped[int] = mapped_column(default=0)  # goes up every time the cart is priced
@@ -202,6 +282,11 @@ class Cart(Base):
     is_posted: Mapped[bool] = mapped_column(default=False)
     # The newest messages about this cart that have buttons.
     message_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    # Who closed this list. Empty if it was closed because of its age, or because it was empty.
+    closed_by_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+
+    buyer: Mapped[Member | None] = relationship(lazy="joined", foreign_keys=buyer_id)
+    closed_by: Mapped[Member | None] = relationship(lazy="joined", foreign_keys=closed_by_id)
 
     def forget_prices(self) -> None:
         self.items_paise = self.fees_paise = self.discount_paise = self.total_paise = None
@@ -259,7 +344,7 @@ class CartItem(Base):
     recent_check: Mapped[str] = mapped_column(String(16))
     # What was bought recently and when, such as "Mustard oil (1 x 2 L)", or empty.
     recent_purchase: Mapped[str | None] = mapped_column(String(200))
-    bought_days_ago: Mapped[int | None]
+    bought_days_ago: Mapped[int | None]  # empty if it is still being ordered
     ownership: Mapped[str] = mapped_column(String(16))
     owner_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
     # Added by Saarthi to avoid a fee, and saved with the request of a common item.
@@ -273,4 +358,109 @@ class CartItem(Base):
     price_paise: Mapped[int | None]  # for all packs together
 
     request: Mapped[Request] = relationship(lazy="joined")
+    owner: Mapped[Member | None] = relationship(lazy="joined")
+
+
+class OrderStage(StrEnum):
+    """What is known about an order. Only an answer from the shop makes it PLACED."""
+
+    PAYMENT_PENDING = "payment_pending"  # saved before the shop is asked to create it
+    NEEDS_CHECKING = "needs_checking"  # nobody knows if the shop has it
+    PAYMENT_FAILED = "payment_failed"
+    PLACED = "placed"
+    DELIVERED = "delivered"
+    CANCELLED = "cancelled"  # by the shop, after it was placed
+
+
+class Order(Base):
+    """One try to buy a cart. Money is in paise."""
+
+    __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("shop", "shop_order_id"),
+        CheckConstraint(
+            "stage IN ('payment_pending', 'needs_checking', 'payment_failed', 'placed', "
+            "'delivered', 'cancelled')",
+            name="order_stage",
+        ),
+        CheckConstraint(
+            "stage NOT IN ('placed', 'delivered', 'cancelled') OR "
+            "(shop_order_id IS NOT NULL AND placed_at IS NOT NULL)",
+            name="placed_order_is_known_to_the_shop",
+        ),
+        CheckConstraint(
+            "items_paise > 0 AND fees_paise >= 0 AND discount_paise >= 0 AND total_paise >= 0",
+            name="order_money",
+        ),
+        CheckConstraint(
+            "total_paise = items_paise + fees_paise - discount_paise", name="order_total_adds_up"
+        ),
+        Index(
+            "one_order_in_payment",
+            "cart_id",
+            unique=True,
+            sqlite_where=text("stage IN ('payment_pending', 'needs_checking')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    cart_id: Mapped[int] = mapped_column(ForeignKey("carts.id", ondelete="CASCADE"))
+    buyer_id: Mapped[int] = mapped_column(ForeignKey("members.id"))
+    shop: Mapped[str] = mapped_column(String(32))
+    reference: Mapped[str] = mapped_column(String(64), unique=True)  # our own ID, to find it again
+    shop_order_id: Mapped[str | None] = mapped_column(String(64))
+    items_paise: Mapped[int]
+    fees_paise: Mapped[int]
+    discount_paise: Mapped[int]
+    total_paise: Mapped[int]
+    stage: Mapped[str] = mapped_column(String(16), default=OrderStage.PAYMENT_PENDING)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    placed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    payment_link: Mapped[str | None] = mapped_column(String(500))
+    # Saarthi still asks the shop about it. Also after a payment ran out of time, because the shop
+    # may still say that it was paid.
+    is_watched: Mapped[bool] = mapped_column(default=True)
+    is_posted: Mapped[bool] = mapped_column(default=False)  # the group knows the current stage
+
+    buyer: Mapped[Member] = relationship(lazy="joined")
+
+    @property
+    def may_still_be_paid(self) -> bool:
+        waits = (OrderStage.PAYMENT_PENDING, OrderStage.NEEDS_CHECKING, OrderStage.PAYMENT_FAILED)
+        return self.is_watched and self.stage in waits
+
+
+class OrderItem(Base):
+    """A copy of one cart item, so that later changes do not touch the order."""
+
+    __tablename__ = "order_items"
+    __table_args__ = (
+        CheckConstraint("ownership IN ('common', 'personal')", name="ordered_item_is_decided"),
+        CheckConstraint(
+            "(ownership = 'personal') = (owner_member_id IS NOT NULL)", name="ordered_item_owner"
+        ),
+        CheckConstraint("packs > 0 AND price_paise > 0", name="ordered_packs_and_price"),
+        CheckConstraint("discount_paise BETWEEN 0 AND price_paise", name="ordered_discount"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(120))
+    canonical_name: Mapped[str] = mapped_column(String(120))
+    ownership: Mapped[str] = mapped_column(String(16))
+    owner_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    owner_name: Mapped[str | None] = mapped_column(String(128))
+    requested_by: Mapped[str] = mapped_column(String(128))  # name of the flatmate or cook
+    is_fee_filler: Mapped[bool] = mapped_column(default=False)
+    product_id: Mapped[str] = mapped_column(String(64))
+    product_name: Mapped[str] = mapped_column(String(120))
+    pack_size: Mapped[str] = mapped_column(String(40))
+    packs: Mapped[int]
+    price_paise: Mapped[int]  # for all packs together, before the discount
+    discount_paise: Mapped[int]
+    expected_days: Mapped[int]
+    # The stock row that this purchase replaced, to put it back if the shop cancels the order.
+    stock_before: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
     owner: Mapped[Member | None] = relationship(lazy="joined")

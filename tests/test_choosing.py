@@ -9,7 +9,14 @@ from typing import Any
 import pytest
 
 from saarthi.domain.inventory import normalize_item_name
-from saarthi.pricing.choosing import MAX_PACKS, Problem, Wish, choose, find_problem
+from saarthi.pricing.choosing import (
+    MAX_PACKS,
+    Problem,
+    Wish,
+    choose,
+    days_it_lasts,
+    find_problem,
+)
 from saarthi.pricing.packs import read_pack_size
 from saarthi.shops import Line, Product
 
@@ -315,3 +322,24 @@ def test_why_nothing_was_chosen(
     wish = _wish("flakes", amount)
     assert choose(products, wish) is None
     assert find_problem(products, wish) == problem
+
+
+@pytest.mark.parametrize(
+    ("name", "pack_size", "packs", "people", "days"),
+    [
+        ("jam", "500 g", 1, 4, 14),  # not in the table
+        ("spinach", "250 g", 1, 4, 5),  # spoils soon
+        ("atta", "5 kg", 1, 10**6, 1),
+        ("atta", "50 kg", 9, 1, 60),
+        ("atta", "one bag", 1, 4, 14),  # a size that cannot be read
+    ],
+)
+def test_how_long_a_purchase_lasts(
+    name: str, pack_size: str, packs: int, people: int, days: int
+) -> None:
+    assert days_it_lasts(normalize_item_name(name), pack_size, packs, people) == days
+
+
+def test_more_people_need_more() -> None:
+    assert days_it_lasts("rice", "5 kg", 1, 4) < days_it_lasts("rice", "5 kg", 1, 2)
+    assert days_it_lasts("rice", "5 kg", 2, 4) > days_it_lasts("rice", "5 kg", 1, 4)

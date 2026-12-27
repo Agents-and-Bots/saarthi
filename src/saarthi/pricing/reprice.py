@@ -7,23 +7,27 @@ no database transaction is open while Saarthi waits for it.
 """
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 from langchain_core.language_models import BaseChatModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from saarthi import clock
+from saarthi.buyers import open_account, set_cart_buyer
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import (
     Cart,
     CartItem,
     CartStage,
+    Household,
     InventoryItem,
     Member,
     Ownership,
     RecentCheck,
     RecurringStaple,
+    ShopAccount,
 )
 from saarthi.db.repository import HouseholdRepository
 from saarthi.domain.inventory import names_match, spoils_soon
@@ -42,6 +46,7 @@ class CartView:
     extra: CartItem | None = None
     saved_fees_paise: int = 0  # by the extra item
     problems: dict[int, Problem] = field(default_factory=dict)  # by the ID of a missing item
+    is_this_weeks_buyer: bool = True  # False if the cart is still from last week
 
 
 @dataclass
@@ -53,23 +58,28 @@ class _Task:
     wishes: dict[int, Wish]
     common_ids: set[int]
     regular_items: list[Wish]
+    account: ShopAccount | None  # of the buyer
 
 
 async def reprice(shop: Shop, chat_model: BaseChatModel | None, cart_id: int) -> CartView | None:
     """Return the cart with new prices, or None if it was closed or changed in the meantime.
 
-    A list without any ready item stays as it is. If this fails, for example with ShopUnavailable,
-    the caller must use put_back().
+    The buyer's account is used. A list without any ready item stays as it is. If this fails, for
+    example with ShopUnavailable, the caller must use put_back().
     """
     async with get_session_factory().begin() as session:
-        task = await _start(session, cart_id)
+        task = await _start(session, cart_id, shop.key)
     if task is None:
         return None
     if not task.wishes:
         return task.view
+    shop = shop.for_account(open_account(task.account))
     offer = await make_offer(shop, chat_model, task.wishes, task.common_ids, task.regular_items)
     async with get_session_factory().begin() as session:
-        return await _save(session, cart_id, task.version, offer)
+        view = await _save(session, cart_id, task.version, offer)
+    if view:
+        view.is_this_weeks_buyer = task.view.is_this_weeks_buyer
+    return view
 
 
 async def put_back(cart_id: int) -> list[CartItem]:
@@ -92,7 +102,7 @@ def _asked_for(items: list[CartItem]) -> list[CartItem]:
 # --- Reading the list ---
 
 
-async def _start(session: AsyncSession, cart_id: int) -> _Task | None:
+async def _start(session: AsyncSession, cart_id: int, shop: str) -> _Task | None:
     carts, people = CartRepository(session), HouseholdRepository(session)
     cart = await carts.find_unfinished(cart_id)
     if cart is None:
@@ -102,7 +112,10 @@ async def _start(session: AsyncSession, cart_id: int) -> _Task | None:
     flatmates = await people.list_flatmates(cart.household_id)
     staples = await people.list_staples(cart.household_id)
     ready = [item for item in items if is_ready(item)]
+    view, account = CartView(cart, items), None
     if ready:
+        household = await session.get(Household, cart.household_id)
+        account, view.is_this_weeks_buyer = await set_cart_buyer(session, household, cart, shop)
         cart.stage = CartStage.COMPARING
         cart.forget_prices()
         cart.version += 1
@@ -111,11 +124,12 @@ async def _start(session: AsyncSession, cart_id: int) -> _Task | None:
         stock = await carts.list_stock_of(cart.household_id, owner_id=None)
         regular_items = _missing_regular_items(staples, stock, saved)
     return _Task(
-        CartView(cart, items),
+        view,
         cart.version,
         {item.id: _make_wish(item, flatmates, staples) for item in ready},
         {item.id for item in ready if item.ownership == Ownership.COMMON},
         regular_items,
+        account,
     )
 
 
@@ -162,7 +176,7 @@ def _missing_regular_items(
 
 
 def _is_not_used_up(item: InventoryItem) -> bool:
-    return datetime.now(UTC) - item.last_bought_at < timedelta(days=item.expected_days)
+    return clock.now() - item.last_bought_at < timedelta(days=item.expected_days)
 
 
 # --- Saving the prices ---

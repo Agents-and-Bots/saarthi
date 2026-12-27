@@ -22,7 +22,8 @@ from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, OTHER_BOT, FakeTel
 from tests.helpers import ask_for, buy_recently, item_states, listed, rows
 
 FOR_CHARU = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
-QUESTION = "\n\nDoes anyone want to add something?"
+QUESTION = "\n\nDoes anyone want to add something? This week's buyer: Aman"
+CART_BUTTONS = ["Place order", "Change buyer", "Cancel"]
 WARNING = "\n(Practice shop - not real prices)"
 
 
@@ -78,7 +79,7 @@ async def test_whole_cart_message(home: FakeTelegram) -> None:
     )
     [tag] = message["entities"]
     assert tag["user"]["id"] == CHARU["id"]
-    assert _labels(message) == ["Not mine (Charu): shampoo"]
+    assert _labels(message) == ["Not mine (Charu): shampoo", *CART_BUTTONS]
 
 
 async def test_extra_item_is_explained(home: FakeTelegram) -> None:
@@ -93,7 +94,7 @@ async def test_extra_item_is_explained(home: FakeTelegram) -> None:
         "Adding ₹28 salt removes the ₹35 fee, so you pay ₹7 less.\n\n"
         "Fees: none" + QUESTION
     )
-    assert _labels(home.sent[-1]) == ["Remove: Salt"]
+    assert _labels(home.sent[-1]) == ["Remove: Salt", *CART_BUTTONS]
 
 
 @pytest.mark.parametrize(
@@ -182,7 +183,8 @@ async def _check_that_everything_is_shown(home: FakeTelegram) -> None:
     prices = re.findall(r"^- .* – ₹([\d,]+)$", text, re.M)
     assert sum(int(price.replace(",", "")) * 100 for price in prices) == cart.items_paise
     personal = [i for i in items if i.owner]
-    assert len(buttons) == len(personal)
+    assert len(buttons) == len(personal) + len(CART_BUTTONS)
+    assert _labels(home.sent[-1])[-3:] == CART_BUTTONS
     tagged = {tag["user"]["id"] for m in home.sent for tag in m.get("entities", [])}
     assert tagged == {i.owner.telegram_user_id for i in personal}
 

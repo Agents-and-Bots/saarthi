@@ -5,8 +5,8 @@ button cannot run together. Different flats do not wait for each other.
 """
 
 import asyncio
-from collections.abc import Awaitable
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Awaitable, Iterable
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -26,12 +26,17 @@ class ChatProcessor(BaseUpdateProcessor):
 
     async def do_process_update(self, update: object, coroutine: Awaitable[Any]) -> None:
         # The locks come first: an update that waits for its own chat takes no place from others.
+        async with self.alone_in(_chat_ids(update)), self._running:
+            await coroutine
+
+    @asynccontextmanager
+    async def alone_in(self, chat_ids: Iterable[int]) -> AsyncIterator[None]:
+        """Wait until nothing else works on these chats. The timer uses this too."""
         async with AsyncExitStack() as stack:
-            for chat_id in _chat_ids(update):
+            for chat_id in chat_ids:
                 lock = self._locks.setdefault(chat_id, asyncio.Lock())
                 await stack.enter_async_context(lock)
-            async with self._running:
-                await coroutine
+            yield
 
     async def initialize(self) -> None: ...
 

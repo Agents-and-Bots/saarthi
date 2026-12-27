@@ -1,34 +1,56 @@
 """Sends Saarthi's questions, replies and the grocery list to the group."""
 
+import asyncio
 import logging
 
 from langchain_core.language_models import BaseChatModel
-from telegram import Chat, InlineKeyboardMarkup, Message, MessageEntity
+from telegram import Chat, InlineKeyboardMarkup, LinkPreviewOptions, Message, MessageEntity
 from telegram.error import TelegramError
-from telegram.ext import ContextTypes
+from telegram.ext import Application, CallbackContext, ContextTypes
 
 from saarthi.agent.wording import put_in_words
-from saarthi.bot.buttons import owner_buttons, recent_buttons, try_again_button
+from saarthi.bot.buttons import connect_button, owner_buttons, recent_buttons, try_again_button
 from saarthi.bot.cart_message import write_cart
-from saarthi.bot.drafts import Draft
-from saarthi.bot.list_message import NOTHING_NEEDED, describe_days, write_list
+from saarthi.bot.drafts import Draft, Line
+from saarthi.bot.list_message import (
+    NOTHING_NEEDED,
+    describe_purchase,
+    is_or_was,
+    write_list,
+)
 from saarthi.bot.telegram_tools import continue_after_refusal, join_short, tag_person
+from saarthi.buyers import NoBuyer
+from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import CartStage, Cook
+from saarthi.db.models import Cart, CartStage, Cook, Household
 from saarthi.domain.amounts import describe_amount
 from saarthi.grocery_list import ListUpdate, Person, Question, QuestionKind, is_ready
 from saarthi.languages import DEFAULT_MEMBER_LANGUAGE
 from saarthi.pricing.reprice import put_back, reprice
 from saarthi.sarvam import SarvamClient, SarvamUnavailable
-from saarthi.shops import Shop
+from saarthi.shops import AddressMissing, LoginExpired, Shop
 
 logger = logging.getLogger(__name__)
 
 MAX_ITEMS_LENGTH = 1000
+# For a preview, Telegram would open the link itself. Sign-in and payment links are only for people.
+NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 NO_PRICES = (
     "I cannot reach {shop} right now, so there are no prices yet. The list is saved. "
     "I will try again when it changes, or when you tap Try again."
+)
+NO_BUYER = (
+    "Nobody has connected a {shop} account, so there is no buyer and there are no prices yet. "
+    "The list is saved. Flatmates, please tap Connect."
+)
+SIGN_IN_AGAIN = (
+    ", {shop} does not accept your login any more, so there are no prices yet. The list is saved. "
+    "Please tap Connect. Any flatmate can also change the buyer with /buyer."
+)
+CHOOSE_ADDRESS = (
+    ", the flat's address is missing in your {shop} account, so there are no prices yet. "
+    "The list is saved. Please tap Connect and choose it."
 )
 NOT_COMPLETE = (
     "I could not send the whole list, so please do not use any prices above. "
@@ -49,6 +71,15 @@ class Speaker:
         self.sarvam: SarvamClient = context.bot_data["sarvam"]
         self.shop: Shop = context.bot_data["shop"]
         self.bot = context.bot
+        self.sign_ins: dict[int, asyncio.Task] = context.bot_data.setdefault("sign_ins", {})
+        self.was_refused = False  # by Telegram, for any message
+
+    @classmethod
+    def for_flat(cls, app: Application, household: Household) -> "Speaker":
+        """Talk to a flat that has not just sent a message."""
+        chat = Chat(household.telegram_group_id, Chat.GROUP)
+        chat.set_bot(app.bot)
+        return cls(chat, CallbackContext(app))
 
     async def post_update(self, update: ListUpdate, person: Person) -> None:
         """Say what was already listed, ask the open questions, and post the list if needed."""
@@ -59,24 +90,27 @@ class Speaker:
             )
             names = join_short(list(items), MAX_ITEMS_LENGTH)
             await self.say(person, f"this is already on the list: {names}.")
-        await self.ask(update.questions)
-        if update.must_post:
+        await self.ask_and_post(update)
+
+    async def ask_and_post(self, update: ListUpdate, note: Line | None = None) -> None:
+        """Ask the open questions, and post the list if needed. With a note, it has no prices."""
+        are_asked = [await self._ask(question) for question in update.questions]
+        if note:
+            await self.post_without_prices(update.cart_id, note)
+        elif update.must_post:
             await self._post_list(update)
-        elif update.questions:
+        if update.questions and (not update.must_post or not all(are_asked)):
+            # If a question was refused, the timer asks it again.
             async with get_session_factory().begin() as session:
-                await CartRepository(session).set_posted(update.cart_id)
+                await CartRepository(session).set_posted(update.cart_id, all(are_asked))
 
-    async def ask(self, questions: list[Question]) -> None:
-        for question in questions:
-            await self._ask(question)
-
-    async def _ask(self, question: Question) -> None:
+    async def _ask(self, question: Question) -> bool:
         items = question.items
         if question.kind == QuestionKind.RECENT:
             language = question.person.language if question.person else DEFAULT_MEMBER_LANGUAGE
             buttons = recent_buttons(items, language)
             facts = [
-                f"{item.recent_purchase} was bought {describe_days(item.bought_days_ago)}"
+                f"{item.recent_purchase} {is_or_was(item)} {describe_purchase(item)}"
                 for item in items
             ]
             still_needed = "Is it still needed?" if len(items) == 1 else "Are they still needed?"
@@ -87,7 +121,7 @@ class Speaker:
             these = "is this" if len(items) == 1 else "are these"
             names = join_short([item.name for item in items], MAX_ITEMS_LENGTH)
             text = f"{these} common (for the whole flat) or personal? {names}"
-        await self.say(question.person, text, buttons)
+        return await self.say(question.person, text, buttons)
 
     async def _post_list(self, update: ListUpdate) -> None:
         if update.items:
@@ -105,15 +139,29 @@ class Speaker:
             drafts = write_cart(view, self.shop) if has_prices else write_list(view.items)
         except Exception as error:  # the group must hear about its list, whatever went wrong
             logger.warning("There are no prices: %s", type(error).__name__)
-            await self.post_without_prices(cart_id)
+            await self.post_without_prices(cart_id, await self.explain(cart_id, error))
             return
         await self._send_about_cart(cart_id, drafts)
 
-    async def post_without_prices(self, cart_id: int) -> None:
-        """Post the list with a button to try again."""
+    async def explain(self, cart_id: int, error: Exception) -> Line:
+        """Say why there are no prices, with a button that helps."""
+        shop = self.shop.name
+        if isinstance(error, NoBuyer):
+            return Line(NO_BUYER.format(shop=shop), button=connect_button())
+        if not isinstance(error, LoginExpired | AddressMissing):
+            return Line(NO_PRICES.format(shop=shop), button=try_again_button())
+        async with get_session_factory().begin() as session:
+            buyer = (await session.get(Cart, cart_id)).buyer
+            if isinstance(error, LoginExpired):
+                await BuyerRepository(session).set_login_expired(buyer.id, self.shop.key)
+        text = SIGN_IN_AGAIN if isinstance(error, LoginExpired) else CHOOSE_ADDRESS
+        return Line("", buyer, text.format(shop=shop), connect_button())
+
+    async def post_without_prices(self, cart_id: int, note: Line) -> None:
         if items := await put_back(cart_id):
-            note = NO_PRICES.format(shop=self.shop.name)
-            await self._send_about_cart(cart_id, write_list(items, note, try_again_button()))
+            if note.button and not any(map(is_ready, items)):
+                note = Line(note.text, note.person, note.text_after)  # nothing to try yet
+            await self._send_about_cart(cart_id, write_list(items, note))
 
     async def _send_about_cart(self, cart_id: int, drafts: list[Draft]) -> None:
         """Send the newest messages about a cart, and remove the buttons of the ones before."""
@@ -128,7 +176,16 @@ class Speaker:
         if not is_complete:
             await self._say_not_complete(cart_id)
             return  # the old buttons still work
-        for old_id in old_ids:
+        await self._remove_buttons(old_ids)
+
+    async def close_cart_messages(self, cart_id: int) -> None:
+        """The cart is ordered or closed, so its buttons do nothing any more."""
+        async with get_session_factory().begin() as session:
+            old_ids = await CartRepository(session).replace_messages(cart_id, [])
+        await self._remove_buttons(old_ids)
+
+    async def _remove_buttons(self, message_ids: list[int]) -> None:
+        for old_id in message_ids:
             with continue_after_refusal():
                 await self.bot.edit_message_reply_markup(self.chat.id, old_id, reply_markup=None)
 
@@ -159,22 +216,30 @@ class Speaker:
 
     async def say(
         self, person: Person | None, english: str, buttons: InlineKeyboardMarkup | None = None
-    ) -> None:
+    ) -> bool:
         """Tag a person and tell them something in their language. None means any flatmate."""
         if person is None:
-            await self._send(f"Flatmates, {english}", buttons=buttons)
-            return
+            return await self.announce(f"Flatmates, {english}", buttons)
         words = await put_in_words(self.chat_model, english, person.language)
-        await self.tell(person, words, buttons)
+        return await self.tell(person, words, buttons)
 
     async def tell(
         self, person: Person, words: str, buttons: InlineKeyboardMarkup | None = None
-    ) -> None:
-        """Tag a person and send words that are already in their language."""
+    ) -> bool:
+        """Tag a person and send exactly these words. Return False if Telegram refused them.
+
+        Messages about money use this in English, so that no model can change an amount.
+        """
         text = f"{person.name}, {words}"
-        await self._send(text, [tag_person(person.telegram_user_id, person.name)], buttons)
+        tags = [tag_person(person.telegram_user_id, person.name)]
+        is_sent = await self._send(text, tags, buttons) is not None
         if isinstance(person, Cook):
             await self._send_voice(text, person.language)
+        return is_sent
+
+    async def announce(self, text: str, buttons: InlineKeyboardMarkup | None = None) -> bool:
+        """Tell the whole group something. Return False if Telegram refused it."""
+        return await self._send(text, buttons=buttons) is not None
 
     async def _send(
         self,
@@ -183,7 +248,10 @@ class Speaker:
         buttons: InlineKeyboardMarkup | None = None,
     ) -> Message | None:
         with continue_after_refusal():
-            return await self.chat.send_message(text, entities=tags, reply_markup=buttons)
+            return await self.chat.send_message(
+                text, entities=tags, reply_markup=buttons, link_preview_options=NO_PREVIEW
+            )
+        self.was_refused = True
         return None
 
     async def _send_voice(self, text: str, language: str) -> None:

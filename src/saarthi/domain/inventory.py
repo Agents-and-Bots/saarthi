@@ -4,6 +4,7 @@ import re
 import unicodedata
 from datetime import UTC, datetime
 
+from saarthi import clock
 from saarthi.domain.schemas import (
     DuplicateCheckResult,
     DuplicateHit,
@@ -59,6 +60,7 @@ _SYNONYMS: dict[str, str] = {
     "alu": "potato",
     "hari mirch": "green chilli",
     "green chili": "green chilli",
+    "chili": "chilli",
     "palak": "spinach",
     "gajar": "carrot",
     "gobi": "cauliflower",
@@ -184,7 +186,7 @@ def check_recent_inventory(
     An item is flagged as recently bought when the elapsed days since its last purchase
     are strictly less than ``estimated_days_supply * recent_ratio``.
     """
-    current_time = _ensure_aware(now or datetime.now(UTC))
+    current_time = _ensure_aware(now or clock.now())
 
     def days_since(item: InventorySnapshot) -> int:
         return max(0, (current_time - _ensure_aware(item.last_purchased_at)).days)

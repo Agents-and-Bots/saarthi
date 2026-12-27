@@ -26,6 +26,9 @@ class Action(StrEnum):
     ASK_FOR_ITEMS = "ask_for_items"
     MARK_ITEMS = "mark_items"
     REMOVE_EXTRA_ITEM = "remove_extra_item"
+    CONNECT_SHOP = "connect_shop"
+    CHANGE_BUYER = "change_buyer"
+    ORDER = "order"  # only a first check: code also checks that this is the buyer
 
 
 _ALLOWED: dict[Action, set[Role]] = {
@@ -37,6 +40,9 @@ _ALLOWED: dict[Action, set[Role]] = {
     Action.ASK_FOR_ITEMS: {Role.COOK, Role.FLATMATE, Role.ADMIN},
     Action.MARK_ITEMS: {Role.FLATMATE, Role.ADMIN},
     Action.REMOVE_EXTRA_ITEM: {Role.FLATMATE, Role.ADMIN},
+    Action.CONNECT_SHOP: {Role.FLATMATE, Role.ADMIN},
+    Action.CHANGE_BUYER: {Role.FLATMATE, Role.ADMIN},
+    Action.ORDER: {Role.FLATMATE, Role.ADMIN},
 }
 
 _ADMIN_ONLY = (
@@ -52,6 +58,9 @@ _REFUSALS: dict[Action, str] = {
     Action.ASK_FOR_ITEMS: "Sorry, this is only for the cook and flatmates who have tapped Join.",
     Action.MARK_ITEMS: "Sorry, only flatmates can say who an item is for.",
     Action.REMOVE_EXTRA_ITEM: "Sorry, only flatmates can remove the extra item.",
+    Action.CONNECT_SHOP: "Sorry, only flatmates who have tapped Join can connect an account.",
+    Action.CHANGE_BUYER: "Sorry, only flatmates can change the buyer.",
+    Action.ORDER: "Sorry, only the buyer can do this.",
 }
 
 

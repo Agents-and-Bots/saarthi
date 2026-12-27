@@ -1,14 +1,21 @@
 """Shared test setup: a temporary database and a pretend Telegram."""
 
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
+from cryptography.fernet import Fernet
 
+from saarthi import clock
+from saarthi.bot import app as bot_app
 from saarthi.config import Settings
 from saarthi.db.database import get_engine, get_session_factory, init_db
 from saarthi.db.repository import HouseholdRepository
+from saarthi.logins import set_login_key
 from tests.fake_telegram import AMAN, BELA, BOT, CHARU, DEV, DIDI, OTHER_BOT, FakeTelegram
+from tests.helpers import connect_account, start_week
 
 
 @pytest.fixture(autouse=True)
@@ -16,8 +23,38 @@ def never_read_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(Settings.model_config, "env_file", None)
 
 
+@pytest.fixture(autouse=True)
+def login_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    """A made-up key. The real Keychain is never read."""
+    key = Fernet.generate_key().decode()
+    monkeypatch.setattr(bot_app, "read_key_from_keychain", lambda: key)
+    set_login_key(key)
+    return key
+
+
+class Clock:
+    """Saarthi's clock, which a test can move. It always starts on the same Monday."""
+
+    def __init__(self) -> None:
+        self.set("2026-12-28 12:00")
+
+    def forward(self, **amount: float) -> None:
+        self.time += timedelta(**amount)
+
+    def set(self, text: str) -> None:
+        """Set the time in India, such as "2027-01-04 00:00"."""
+        self.time = datetime.fromisoformat(text).replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+
+
 @pytest.fixture
-async def database(tmp_path: Path) -> AsyncIterator[None]:
+def time(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    moving = Clock()
+    monkeypatch.setattr(clock, "now", lambda: moving.time)
+    return moving
+
+
+@pytest.fixture
+async def database(tmp_path: Path, time: Clock) -> AsyncIterator[None]:
     await init_db(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
     yield
     await get_engine().dispose()
@@ -52,10 +89,15 @@ async def flat(telegram: FakeTelegram) -> FakeTelegram:
 
 @pytest.fixture
 async def home(flat: FakeTelegram) -> FakeTelegram:
-    """A flat with Aman (admin), Bela, Charu, Dev and the cook Didi."""
+    """A flat with Aman (admin), Bela, Charu, Dev and the cook Didi.
+
+    Only Aman has a shop account, so they are the buyer. The group already knows that.
+    """
     await flat.tap(CHARU, "join")
     await flat.tap(DEV, "join")
     await flat.tap(AMAN, f"cook:yes:{DIDI['id']}")
+    await connect_account(AMAN)
+    await start_week()
     flat.sent.clear()
     flat.edits.clear()
     return flat

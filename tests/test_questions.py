@@ -1,11 +1,12 @@
 """Tests for Saarthi's questions: found or still needed, common or personal, and "Not mine"."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import update
 
+from saarthi import clock
 from saarthi.bot.list_message import NOTHING_NEEDED
 from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE
 from saarthi.db.database import get_engine, get_session_factory
@@ -545,7 +546,7 @@ async def test_taps_from_another_group_or_on_an_old_list(home: FakeTelegram, dat
     )
 
     async with get_session_factory().begin() as session:
-        await session.execute(update(Cart).values(opened_at=datetime.now(UTC) - timedelta(days=2)))
+        await session.execute(update(Cart).values(opened_at=clock.now() - timedelta(days=2)))
     await home.tap(DEV, data)
     assert home.last_answer == NOT_ON_LIST
     assert await item_states() == before
@@ -611,7 +612,7 @@ async def test_answers_work_after_a_restart(home: FakeTelegram) -> None:
     await ask_for(home, DEV, "bread")
     await get_engine().dispose()
     after_restart = FakeTelegram()
-    after_restart.sent = home.sent
+    after_restart.with_buttons = home.with_buttons
     await after_restart.start()
     await after_restart.tap_label(DEV, "Still needed")
     await after_restart.tap_label(DEV, "Common")

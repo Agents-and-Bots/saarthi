@@ -1,6 +1,6 @@
 """Tests for asking for groceries by text: the agent, its tools and the grocery list."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -8,6 +8,7 @@ import pytest
 from httpx import ConnectError
 from sqlalchemy import update
 
+from saarthi import clock
 from saarthi.agent.graph import MAX_ROUNDS
 from saarthi.agent.tools import NAME_ITEMS_FIRST
 from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE, NOT_READ, SARVAM_IS_DOWN
@@ -783,7 +784,7 @@ async def test_slow_brain_is_stopped(home: FakeTelegram, monkeypatch: pytest.Mon
 async def test_old_list_is_closed_and_not_used_again(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "atta")
     async with get_session_factory().begin() as session:
-        await session.execute(update(Cart).values(opened_at=datetime.now(UTC) - timedelta(days=1)))
+        await session.execute(update(Cart).values(opened_at=clock.now() - timedelta(days=1)))
     await ask_for(home, DIDI, "atta")
     assert [cart.stage for cart in await rows(Cart)] == ["cancelled", "open"]
     assert home.last_text.count("atta") == 1

@@ -6,7 +6,7 @@ Your flatmates, your cook and Saarthi share one Telegram group. The cook sends a
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
-> **Status:** Early development. These documents describe the planned design. The code covers the first three build phases: joining and stock, requests in chat, and prices with an open cart. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
+> **Status:** Early development. These documents describe the planned design. The code covers the first four build phases: joining and stock, requests in chat, prices with an open cart, and the weekly buyer with orders. **Only the practice shop can order.** With Zepto, Saarthi can sign in and search, but not order. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
 
 ---
 
@@ -127,11 +127,14 @@ uv sync --python 3.12
 # 2. Create your settings file, then add your Telegram bot token and Sarvam API key to it
 cp .env.example .env
 
-# 3. Run the tests and the code style check
+# 3. Make a key that protects the shop logins, and put it in .env as SHOP_LOGIN_KEY
+uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+
+# 4. Run the tests and the code style check
 uv run pytest
 uv run ruff check .
 
-# 4. Start the Telegram group bot
+# 5. Start the Telegram group bot
 uv run saarthi bot
 
 # Optional: a small web server with only a health check, or both together
@@ -141,23 +144,34 @@ uv run saarthi all
 
 The tests use a pretend Telegram, a pretend Sarvam, a practice shop and a temporary database. They never contact a real service.
 
-The database is the file `saarthi.db`. There are no database updates yet, so **delete an old `saarthi.db`** after the tables have changed, as they did for the cart prices. Everything saved in it is lost.
+The database is the file `saarthi.db`. There are no database updates yet, so **delete an old `saarthi.db`** after the tables have changed, as they did for the shop accounts and orders. Everything saved in it is lost.
 
 ### Choose a Shop
 
 | Setting in `.env` | What it does |
 | :--- | :--- |
-| `SHOP=practice` (default) | Uses a practice shop with sample products and simple fees. The cart says that the prices are not real. |
-| `SHOP=zepto` | Searches real Zepto products. It also needs `FLAT_LATITUDE` and `FLAT_LONGITUDE`, because Zepto's prices depend on the place. |
+| `SHOP=practice` (default) | Uses a practice shop with sample products, simple fees and pretend payments. The cart says that the prices are not real. |
+| `SHOP=zepto` | Searches real Zepto products with the buyer's own login. |
 
-Zepto is **read-only**: Saarthi searches products, and has no code to change a Zepto cart or to order. It uses a Zepto login that is already saved on this Mac, and never opens a sign-in page. There is no command to create this login yet. Without it, Saarthi keeps the list and says that it cannot reach the shop.
+Zepto is **read-only**: Saarthi searches products, and has no code to change a Zepto cart or to order. If the buyer taps **Place order**, Saarthi says that they can order the list in the Zepto app.
+
+### Connect a Shop Account
+
+Each flatmate sends `/connect`, signs in on the shop's own page, says in the group that this is the right account, and chooses the flat's address. The group only sees the first name of the account's owner. The practice shop needs no sign-in.
+
+- **For Zepto, open the sign-in link in a browser on the computer that runs Saarthi.** Zepto sends the browser back to `http://localhost:8787/callback`, and only that computer can receive it. The link works once, for 10 minutes. Only one person can sign in at a time.
+- Logins are encrypted with `SHOP_LOGIN_KEY`. If you lose the key, everyone must connect again.
+- On a Mac, the key can be in the Keychain instead. Leave `SHOP_LOGIN_KEY` empty, and paste the key when this command asks for it: `security add-generic-password -a saarthi -s saarthi-database-key -w`
+- Without a key, nobody can connect an account.
+- While an order may still be paid, its buyer can only sign in to the same account again, because only that account can tell what happened to the order.
 
 ### Try It in a Group
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token in `.env`. Put your Sarvam API key there too.
 2. Start the bot, add it to a Telegram group and make it a group admin.
 3. Tap **Join**. The first Telegram group admin who joins becomes the Saarthi admin.
-4. Ask for groceries by text or voice note (up to 30 seconds), in any supported language.
+4. Send `/connect` to connect a shop account. This week's buyer needs one, because their account is used for the prices.
+5. Ask for groceries by text or voice note (up to 30 seconds), in any supported language.
 
 | Write or say | What Saarthi does |
 | :--- | :--- |
@@ -171,12 +185,28 @@ Saarthi's questions also have buttons, and each personal item has a **Not mine**
 
 As soon as an item is ready, Saarthi posts a cart with prices, and it updates the prices after every change. Every item, its number of packs and its price is shown, so a very long cart continues in a second message. If a regular item that keeps for long, such as salt, costs at most twice the fee it saves, Saarthi adds it and explains why. Any flatmate can remove it with its button. If the shop cannot be reached, the list is posted without prices and with a **Try again** button. If Saarthi was stopped in the middle, it asks its open questions and posts the list when it starts again.
 
+**The buyer.** Every Monday at 00:00 in India, the turn passes to the next flatmate with a connected account. Any flatmate can choose someone else with **Change buyer**, until the week ends.
+
+**Ordering.** Only the buyer can tap **Place order** or **Cancel**. Saarthi then checks the prices once more. If anything changed, it posts the new cart and the buyer must say yes again. Otherwise it orders once and posts the payment link. Only the shop's answer makes the order placed.
+
+- If the payment fails, or is not confirmed within 15 minutes, the buyer can choose **Try again** or **Stop**. A payment can still arrive for a day, and Saarthi keeps asking the shop about it. Until then, the list cannot be joined with a newer one, so the buyer must order or cancel the newer list first.
+- If a late payment means that something was paid twice, Saarthi warns the buyer. If a bought item is on the open list again, it asks if the item is still needed.
+- If the shop gives no clear answer, Saarthi keeps asking about the order. It never sends it again by itself.
+- Items that were not found or still wait for an answer are not ordered. They move to a new list.
+- If someone asks for an item that is being ordered right now, Saarthi asks if it is still needed.
+- After the order, the items are in the stock list as "on the way", and later as "in stock".
+
+Once a minute, a small timer checks the orders, closes lists after 24 hours, starts the new week, and posts everything that the group has not seen because of an error. If Telegram keeps refusing messages in one group, the timer waits longer each time, up to an hour. If Saarthi was off, it catches up when it starts.
+
 If you ask for the same item again with another amount, the new amount counts. If someone else asks for the same item, the larger amount stays on the list.
 
 | Command | What it does | Who can use it |
 | :--- | :--- | :--- |
 | `/start` | Sets up the flat and shows the **Join** button | Everyone |
 | `/brands Amul, Tata` | Saves your preferred brands | Flatmates |
+| `/connect` | Connects your shop account, or changes the flat's address | Flatmates |
+| `/disconnect` | Deletes your login from Saarthi | Flatmates |
+| `/buyer` | Shows this week's buyer and the next turns, with a button to change the buyer | Everyone. Only flatmates can change the buyer. |
 | `/cook` (as a reply to the cook's message) | Adds the cook | Admin |
 | `/stock` | Shows common and personal stock | Everyone |
 | `/staples` | Shows the regular items | Everyone |
@@ -189,7 +219,12 @@ src/saarthi/
 ├── main.py           # Starts the bot, the web server, or both
 ├── permissions.py    # Who may do what
 ├── grocery_list.py   # Rules of the open list: who may answer, and what happens next
-├── money.py          # Writes paise as rupees
+├── buyers.py         # Rules of the weekly buyer: whose turn it is, and who can replace them
+├── orders.py         # The steps from the buyer's yes to an order, so that it is never sent twice
+├── stock.py          # Puts ordered items into the stock, and takes cancelled ones out
+├── logins.py         # Encrypts the shop logins
+├── money.py          # Writes paise as rupees, and divides a discount exactly
+├── clock.py          # The current time, which tests can move
 ├── languages.py      # Languages a person can choose
 ├── agent/            # The LangGraph agent
 │   ├── graph.py      # Its steps: brain, tools, questions
@@ -201,10 +236,10 @@ src/saarthi/
 │   └── wording.py    # Puts Saarthi's questions into a person's language
 ├── logging_setup.py  # Logs that never contain the bot token
 ├── api/              # Web server with a health check
-├── bot/              # Telegram messages, commands and buttons
+├── bot/              # Telegram messages, commands, buttons and the timer
 ├── db/               # Tables, database connection, and reading and saving data
 ├── domain/           # Item names, amounts and the recent-order check
-├── shops/            # The practice shop and Zepto: search products and price a cart
+├── shops/            # The practice shop and Zepto: sign in, search and price a cart
 ├── pricing/          # From a list to a priced cart
 │   ├── matching.py   # Sarvam marks which search results are the wanted item
 │   ├── packs.py      # Reads pack sizes such as "2 x 500 g"
@@ -216,15 +251,19 @@ src/saarthi/
 
 ### What the Current Code Does Not Do Yet
 
-The bot can set up a flat, read requests by text and voice note, ask its questions, and post one open cart with prices. These parts are still missing:
+The bot can set up a flat, read requests by text and voice note, ask its questions, post one open cart with prices, change the buyer each week, and order in the practice shop. These parts are still missing:
 
-- Nothing can be ordered from the cart.
+- **It cannot order from Zepto.** Zepto's cart preview and payment have not been tested.
+- Zepto only tells the name of an account's owner. So Saarthi cannot tell two Zepto accounts apart if their owners have the same first name.
+- The practice shop forgets its orders when Saarthi stops. An order that was not paid yet then ends after 15 minutes, and the buyer can try again.
+- If the shop never answers about an order, its cart stays closed and Saarthi keeps asking. New requests go to a new list.
+- If Saarthi stops in the second after it sent a message, or if Telegram refuses a part of a longer message, it may send the same text once more. It never orders twice.
 - With Zepto, the fees are not known, because Zepto only shows them in a real cart. So there is no extra item to avoid a fee either.
 - It uses one shop and does not compare prices.
 - It understands common pack sizes only. If a size is not clear, the item is shown as not found. If an amount would need more than 20 packs, the cart says that it is too large. An amount in pieces is turned into a weight with rough numbers, such as 100 g for an onion.
-- The stock list stays empty, because no orders can be placed yet. So the recent-order check finds nothing in real use.
+- How long a purchase lasts is a rough guess, from the size of the packs and the number of flatmates.
 - Items cannot be removed by chat. Their amount only changes if someone asks for the same item again.
-- It has no shop accounts, weekly buyer, orders, cost splits, settlement or savings.
+- It has no cost splits, settlement or savings.
 - It cannot match a name written in two scripts, such as "Charu" and "चारू", so it asks who the item is for.
 - It takes a flatmate's name in a request as the owner, even if the sentence means something else, such as "for Charu's friend". Charu can then tap **Not mine**.
 - A name used in passing, such as "Bela said we need shampoo", may also be taken as the owner. Bela can then tap **Not mine**.
@@ -232,6 +271,6 @@ The bot can set up a flat, read requests by text and voice note, ask its questio
 - If two flatmates have the same name, their buttons look the same.
 - If a Telegram group changes into a supergroup while people use both, a list started in the newer one can be lost.
 - In one flat, it reads one message at a time, so while Sarvam or the shop works on a message, the next one waits. With Zepto this can take up to a minute or two. Other flats do not wait.
-- A flatmate cannot leave the flat, and the admin role cannot be passed on.
+- A flatmate cannot leave the flat, and the admin role cannot be passed on. If someone leaves the Telegram group, their shop login is deleted, but they still count as a flatmate.
 
 **Do not use it for real orders yet.**

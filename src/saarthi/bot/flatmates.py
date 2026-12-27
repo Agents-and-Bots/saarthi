@@ -77,6 +77,7 @@ def _joined_text(name: str, is_admin: bool, flat_has_admin: bool) -> str:
     elif not flat_has_admin:
         lines.append("There is no Saarthi admin yet. A Telegram group admin should tap Join.")
     lines.append("Choose your language below. To add brands you like: /brands Amul, Tata")
+    lines.append("To be the buyer when it is your turn, connect your shop account: /connect")
     return "\n".join(lines)
 
 

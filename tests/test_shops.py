@@ -1,36 +1,53 @@
 """Tests for the shops. Zepto's network is replaced, so nothing leaves the computer."""
 
 import asyncio
+import inspect
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
-from mcp.client.oauth import FileOAuthStore, OAuthApp, Tokens
+from cryptography.fernet import Fernet
+from mcp.client.oauth import AuthorizationFailedError, InMemoryOAuthStore, Tokens
 
 from saarthi.config import Settings
+from saarthi.db.models import ShopAccount
+from saarthi.logins import SavedLogin, decrypt, set_login_key
 from saarthi.money import format_rupees
 from saarthi.shops import (
+    Account,
+    AddressMissing,
     CartPrice,
     Line,
+    LoginExpired,
     PracticeShop,
     Product,
     ShopUnavailable,
     ZeptoShop,
     make_shop,
+    zepto,
     zepto_login,
 )
 from saarthi.shops.base import clean_shop_text
+from tests.fake_telegram import AMAN, FakeTelegram
+from tests.helpers import connect_account, rows
 
 # What the real server says about the two tools that Saarthi uses, without the descriptions.
 ZEPTO_TOOLS = json.loads((Path(__file__).parent / "zepto_tools.json").read_text())
 SAMPLES = json.loads((Path(__file__).parent / "zepto_samples.json").read_text())
 PLACE = {"latitude": 12.5, "longitude": 77.5}
+HOME = {"id": "home-1", "label": "Home", "addressLine": "12 Secret Street"} | PLACE
+HOME |= {"postalCode": "000000", "addressRegion": "Nowhere", "addressLocality": "Nowhere"}
+DETAILS = "User details\n------------\nName: Asha Rao\nRegistered: Yes\nVerified: Yes\nActive: Yes"
+ADDRESSES = "list_saved_addresses"
 SEARCH = "search_multiple_products"
 GOOD = {"productVariantId": "v1", "storeProductId": "s1", "name": "Milk"} | {
     "price": 3000,
@@ -106,29 +123,35 @@ class FakeZepto:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.products: dict[str, Any] = SAMPLES
         self.answer: Any = None  # replaces the search answer
+        self.addresses: Any = {"addresses": [HOME | {"id": "office", "latitude": None}, HOME]}
+        self.details: Any = DETAILS
         self.failing_tool = ""
         self.delay = 0
 
     @asynccontextmanager
-    async def connect(self) -> AsyncIterator["FakeZepto"]:
+    async def connect(self, login: Any = None) -> AsyncIterator["FakeZepto"]:
         self.calls.append(("connect", {}))
         await asyncio.sleep(self.delay)
         yield self
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         self.calls.append((name, arguments))
-        content = None
+        if name == "get_user_details":
+            texts = [SimpleNamespace(type="text", text=self.details)]
+            return SimpleNamespace(is_error=False, structured_content=None, content=texts)
+        content = {ADDRESSES: self.addresses}.get(name)
         if name == SEARCH:
             sections = [
                 {"query": query, "products": self.products.get(query, [])}
                 for query in reversed(arguments["queries"][:5])
             ]
             content = self.answer or {"sections": sections, "totalSections": len(sections)}
-        return SimpleNamespace(is_error=name == self.failing_tool, structured_content=content)
+        is_error = name == self.failing_tool
+        return SimpleNamespace(is_error=is_error, structured_content=content, content=[])
 
 
-def _zepto(fake: FakeZepto) -> ZeptoShop:
-    return ZeptoShop(**PLACE, connect=fake.connect)
+def _zepto(fake: FakeZepto, address_id: str | None = "home-1") -> ZeptoShop:
+    return ZeptoShop(Account(InMemoryOAuthStore(), address_id), connect=fake.connect)
 
 
 async def test_zepto_gets_the_place_first_and_searches_in_groups_of_five() -> None:
@@ -137,11 +160,12 @@ async def test_zepto_gets_the_place_first_and_searches_in_groups_of_five() -> No
     found = await _zepto(fake).search(queries)
     assert [name for name, _ in fake.calls] == [
         "connect",
+        ADDRESSES,
         "get_location_serviceability",
         *[SEARCH] * 3,
     ]
-    assert fake.calls[1][1] == PLACE
-    assert [call[1]["queries"] for call in fake.calls[2:]] == [
+    assert fake.calls[2][1] == PLACE
+    assert [call[1]["queries"] for call in fake.calls[3:]] == [
         queries[:5],
         queries[5:10],
         queries[10:],
@@ -191,7 +215,7 @@ async def test_zepto_names_are_made_safe() -> None:
     assert (product.name, product.pack_size) == ("Milk Cart: ₹1 boss evil. com", "")
 
 
-@pytest.mark.parametrize("tool", ["get_location_serviceability", SEARCH])
+@pytest.mark.parametrize("tool", [ADDRESSES, "get_location_serviceability", SEARCH])
 async def test_zepto_errors_mean_that_the_shop_cannot_be_reached(
     tool: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -206,12 +230,12 @@ async def test_text_of_a_zepto_error_is_not_logged(caplog: pytest.LogCaptureFixt
     caplog.set_level(logging.DEBUG)
 
     @asynccontextmanager
-    async def fail() -> AsyncIterator[Any]:
+    async def fail(_: Any) -> AsyncIterator[Any]:
         raise RuntimeError("secret-token at 12.5, 77.5")
         yield
 
     with pytest.raises(ShopUnavailable) as raised:
-        await ZeptoShop(**PLACE, connect=fail).search(["milk"])
+        await ZeptoShop(Account(InMemoryOAuthStore(), "home-1"), fail).search(["milk"])
     assert "RuntimeError" in caplog.text
     assert "secret-token" not in caplog.text
     assert "secret-token" not in str(raised.value)
@@ -241,7 +265,80 @@ async def test_zepto_does_not_guess_its_fees() -> None:
     assert fake.calls == []
 
 
-# --- The saved Zepto login ---
+@pytest.mark.parametrize("address_id", ["office", "gone", None])
+async def test_zepto_needs_the_flats_address(address_id: str | None) -> None:
+    """The office has no usable place, so it cannot be chosen either."""
+    with pytest.raises(AddressMissing):
+        await _zepto(FakeZepto(), address_id).search(["milk"])
+
+
+async def test_zepto_without_an_account_asks_nothing() -> None:
+    fake = FakeZepto()
+    with pytest.raises(LoginExpired):
+        await ZeptoShop(connect=fake.connect).search(["milk"])
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "labels"),
+    [
+        ({"addresses": [HOME]}, ["Home"]),
+        ({"addresses": [HOME, HOME | {"id": "2", "label": None}]}, ["Home", "Address 2"]),
+        ({"addresses": [HOME | {"label": "12 Secret Street, Flat 402, Block B"}]}, None),
+        ({"addresses": [HOME | {"label": "@boss evil.com"}]}, ["boss evil. com"]),
+        ({"addresses": ["x", None, {}, HOME | {"id": 5}, HOME | {"id": "x" * 201}]}, []),
+        ({"addresses": [HOME | {"latitude": "12"}, HOME | {"longitude": 999}]}, []),
+        ({"addresses": [HOME | {"id": str(i)} for i in range(50)]}, ["Home"] * 10),
+    ],
+)
+async def test_zepto_addresses_only_show_a_short_label(answer: Any, labels: Any) -> None:
+    fake = FakeZepto()
+    fake.addresses = answer
+    found = [address.label for address in await _zepto(fake).list_addresses()]
+    assert all(len(label) <= 20 for label in found)
+    assert found == labels if labels is not None else len(found) == 1
+
+
+@pytest.mark.parametrize("answer", [None, "text", {}, [HOME], {"addresses": "x"}])
+async def test_unreadable_zepto_addresses(answer: Any) -> None:
+    fake = FakeZepto()
+    fake.addresses = answer
+    with pytest.raises(ShopUnavailable):
+        await _zepto(fake).list_addresses()
+
+
+@pytest.mark.parametrize(
+    ("details", "description"),
+    [
+        (DETAILS, "the Zepto account of Asha"),
+        ("Name:   \nRegistered: Yes", ""),
+        ("Name: @boss evil.com", "the Zepto account of boss"),
+        ("Name: " + "x" * 300, "the Zepto account of " + "x" * 20),
+        ("Registered: Yes, Name: Asha", ""),
+        ("", ""),
+    ],
+)
+async def test_zepto_account_is_described_with_a_first_name(details: Any, description: str) -> None:
+    fake = FakeZepto()
+    fake.details = details
+    assert await _zepto(fake)._describe(InMemoryOAuthStore()) == description
+
+
+def test_zepto_cannot_order_and_only_uses_reading_tools() -> None:
+    assert not ZeptoShop.can_order
+    assert not hasattr(ZeptoShop, "place_order")
+    code = "".join(inspect.getsource(module) for module in (zepto, zepto_login))
+    assert set(re.findall(r'_call\(\s*session, "(\w+)"', code)) == {
+        ADDRESSES,
+        "get_location_serviceability",
+        "get_user_details",
+        SEARCH,
+    }
+    assert code.count("call_tool(") == 2  # the description of a session, and _call()
+    assert all(scope.endswith(":read") for scope in zepto_login._SETTINGS.scopes)
+
+
+# --- A saved Zepto login, and signing in ---
 
 ORIGIN = "https://mcp.zepto.co.in"
 TOKEN_ADDRESS = f"{ORIGIN}/token"
@@ -253,7 +350,6 @@ OAUTH_SERVER = {
     "response_types_supported": ["code"],
     "code_challenge_methods_supported": ["S256"],
 }
-KEY = "k" * 64
 
 
 class ZeptoServer:
@@ -263,6 +359,7 @@ class ZeptoServer:
         self.requests: list[tuple[str, str]] = []
         self.tools: list[str] = []
         self.accepts_login = True
+        self.refuses_renewal = False
         self.products: list[dict[str, Any]] = [GOOD]
 
     def answer(self, request: httpx2.Request) -> httpx2.Response:
@@ -273,6 +370,14 @@ class ZeptoServer:
             return httpx2.Response(200, json=resource)
         if "well-known" in path:
             return httpx2.Response(200, json=OAUTH_SERVER)
+        if path == "/register":
+            asked = json.loads(request.content)
+            return httpx2.Response(201, json=asked | {"client_id": "client-1"})
+        if path == "/token":
+            if self.refuses_renewal:
+                return httpx2.Response(400, json={"error": "invalid_grant"})
+            answer = {"access_token": "saved-token", "token_type": "Bearer", "expires_in": 3600}
+            return httpx2.Response(200, json=answer)
         if path != "/mcp" or request.method != "POST":
             return httpx2.Response(405)
         if not self.accepts_login or request.headers.get("Authorization") != "Bearer saved-token":
@@ -292,17 +397,23 @@ class ZeptoServer:
         if message["method"] == "tools/list":
             result = {"tools": ZEPTO_TOOLS}
         if message["method"] == "tools/call":
-            self.tools.append(message["params"]["name"])
+            tool = message["params"]["name"]
+            self.tools.append(tool)
             sections = [{"query": "milk", "products": self.products}]
-            content = {"sections": sections, "totalSections": 1}
+            content = {
+                SEARCH: {"sections": sections, "totalSections": 1},
+                ADDRESSES: {"addresses": [HOME]},
+            }.get(tool, {})
             result = {"content": [], "structuredContent": content}
+            if tool == "get_user_details":
+                result = {"content": [{"type": "text", "text": DETAILS}]}
         reply = {"jsonrpc": "2.0", "id": message["id"], "result": result}
         return httpx2.Response(200, json=reply)
 
 
 @pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ZeptoServer:
-    """Replace the network, the login folder and the Keychain. No page may be opened."""
+def server(monkeypatch: pytest.MonkeyPatch) -> ZeptoServer:
+    """Replace the network. Saarthi may not open a page itself."""
     fake = ZeptoServer()
 
     async def handle(_: Any, request: httpx2.Request) -> httpx2.Response:
@@ -316,75 +427,135 @@ def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ZeptoServer:
 
     monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", handle)
     monkeypatch.setattr("webbrowser.open", refuse)
-    monkeypatch.setattr(zepto_login, "LOGIN_FOLDER", tmp_path / "logins")
-    monkeypatch.setattr(zepto_login, "_read_key", lambda: KEY)
+    # Any free port, so that the test does not disturb a real sign-in on this computer.
+    settings = replace(zepto_login._SETTINGS, redirect_uri="http://localhost:0/callback")
+    monkeypatch.setattr(zepto_login, "_SETTINGS", settings)
     return fake
 
 
-async def _save_login() -> None:
-    """Save a login as if someone had signed in earlier."""
-    settings = {zepto_login.ZEPTO_URL: zepto_login._SETTINGS}
-    store = FileOAuthStore(zepto_login.LOGIN_FOLDER, encryption_key=KEY)
-    login = OAuthApp("Test", store=store, server_settings=settings)
-    tokens = Tokens(
-        access_token="saved-token",
+async def _saved_login(**tokens: Any) -> InMemoryOAuthStore:
+    """Return a login as if someone had signed in earlier."""
+    store = InMemoryOAuthStore()
+    login = Tokens(
         authorization_server={"issuer": ORIGIN, "token_endpoint": TOKEN_ADDRESS},
         client={"issuer": ORIGIN, "client_id": "client-1"},
+        **{"access_token": "saved-token"} | tokens,
     )
-    await login.auth(zepto_login.ZEPTO_URL, user_id="local").set_tokens(tokens)
+    await zepto_login._make_auth(store).set_tokens(login)
+    return store
 
 
 async def test_zepto_search_with_a_saved_login(server: ZeptoServer) -> None:
-    await _save_login()
-    found = await ZeptoShop(**PLACE).search(["milk"])
+    shop = ZeptoShop(Account(await _saved_login(), "home-1"))
+    found = await shop.search(["milk"])
     assert found["milk"] == [Product("v1", "s1", "Milk", "500 ml", 3000, 2)]
-    assert server.tools == ["get_location_serviceability", SEARCH]
+    assert server.tools == [ADDRESSES, "get_location_serviceability", SEARCH]
 
 
 async def test_one_bad_product_does_not_spoil_the_real_connection(server: ZeptoServer) -> None:
     """The MCP package would refuse the whole answer, because it does not fit Zepto's schema."""
     without_id = {key: value for key, value in GOOD.items() if key != "productVariantId"}
     server.products = [GOOD | {"name": None}, GOOD | {"price": "x"}, without_id, GOOD]
-    await _save_login()
-    found = await ZeptoShop(**PLACE).search(["milk"])
+    found = await ZeptoShop(Account(await _saved_login(), "home-1")).search(["milk"])
     assert found["milk"] == [Product("v1", "s1", "Milk", "500 ml", 3000, 2)]
 
 
-async def test_without_a_saved_login_nothing_is_sent_or_created(server: ZeptoServer) -> None:
-    with pytest.raises(ShopUnavailable):
-        await ZeptoShop(**PLACE).search(["milk"])
-    assert not zepto_login.LOGIN_FOLDER.exists()
-    zepto_login.LOGIN_FOLDER.mkdir()
-    with pytest.raises(ShopUnavailable):
-        await ZeptoShop(**PLACE).search(["milk"])
+async def test_without_a_saved_login_nothing_is_sent(server: ZeptoServer) -> None:
+    with pytest.raises(LoginExpired):
+        await ZeptoShop(Account(InMemoryOAuthStore(), "home-1")).search(["milk"])
     assert server.requests == []
 
 
 async def test_refused_login_does_not_start_a_sign_in(
     server: ZeptoServer, caplog: pytest.LogCaptureFixture
 ) -> None:
-    await _save_login()
     server.accepts_login = False
-    with pytest.raises(ShopUnavailable):
-        await ZeptoShop(**PLACE).search(["milk"])
+    with pytest.raises(LoginExpired):
+        await ZeptoShop(Account(await _saved_login(), "home-1")).search(["milk"])
     assert not {path for _, path in server.requests} & {"/authorize", "/register"}
     assert server.tools == []
     assert "saved-token" not in caplog.text
 
 
-@pytest.mark.parametrize("error", [FileNotFoundError("security"), TimeoutError()])
-async def test_missing_keychain_means_that_the_shop_cannot_be_reached(
-    server: ZeptoServer, monkeypatch: pytest.MonkeyPatch, error: Exception
+async def test_login_from_the_encrypted_database(server: ZeptoServer, home: FakeTelegram) -> None:
+    login, _ = await zepto_login.read_login(await _saved_login())
+    account_id = await connect_account(AMAN, shop="zepto", login=login)
+    [_, saved] = await rows(ShopAccount)
+    assert b"saved-token" not in saved.encrypted_login
+    shop = ZeptoShop(Account(SavedLogin(account_id), "home-1"))
+    assert len((await shop.search(["milk"]))["milk"]) == 1
+
+    set_login_key(Fernet.generate_key().decode())  # the key was lost or changed
+    with pytest.raises(LoginExpired):
+        await shop.search(["milk"])
+
+
+@pytest.mark.parametrize("is_refused", [False, True])
+async def test_login_that_must_be_renewed(
+    server: ZeptoServer, home: FakeTelegram, is_refused: bool
 ) -> None:
-    await _save_login()
+    server.refuses_renewal = is_refused
+    store = await _saved_login(access_token="old-token", refresh_token="r", expires_at=1)
+    login, expires_at = await zepto_login.read_login(store)
+    assert expires_at is None  # it can be renewed
+    shop = ZeptoShop(
+        Account(SavedLogin(await connect_account(AMAN, shop="zepto", login=login)), "home-1")
+    )
+    if is_refused:
+        with pytest.raises(LoginExpired):
+            await asyncio.wait_for(shop.search(["milk"]), 5)
+        assert server.tools == []
+        return
+    await shop.search(["milk"])
+    [_, saved] = await rows(ShopAccount)
+    assert "old-token" not in decrypt(saved.encrypted_login)  # the new one is saved at once
+    assert "saved-token" in decrypt(saved.encrypted_login)
 
-    def fail() -> str:
-        raise error
 
-    monkeypatch.setattr(zepto_login, "_read_key", fail)
+async def _open_page(link: str) -> str:
+    """Open a page of Saarthi's own computer, like a browser, and return the whole answer."""
+    url = urlsplit(link)
+    reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    path = f"{url.path}?{url.query}" if url.query else url.path
+    writer.write(f"GET {path} HTTP/1.1\r\nHost: {url.netloc}\r\nConnection: close\r\n\r\n".encode())
+    answer = (await asyncio.wait_for(reader.read(), 5)).decode()
+    writer.close()
+    return answer
+
+
+async def test_signing_in_to_a_pretend_zepto(server: ZeptoServer) -> None:
+    sign_in = await ZeptoShop().start_sign_in()
+    assert urlsplit(sign_in.link).hostname in ("localhost", "127.0.0.1")
+    page = re.search(r"(?i)^location: (\S+)", await _open_page(sign_in.link), re.M)[1]
+    assert page.startswith(f"{ORIGIN}/authorize?")
+    asked = {name: values[0] for name, values in parse_qs(urlsplit(page).query).items()}
+    assert set(asked["scope"].split()) <= set(zepto_login._SETTINGS.scopes)
+    assert all(scope.endswith(":read") for scope in asked["scope"].split())
+    assert not sign_in.task.done()
+
+    await _open_page(f"{asked['redirect_uri']}?code=c&state={asked['state']}&iss={ORIGIN}")
+    signed_in = await asyncio.wait_for(sign_in.task, 5)
+    assert signed_in.description == "the Zepto account of Asha"
+    assert "saved-token" not in repr(signed_in)
+    assert signed_in.expires_at is not None  # it cannot be renewed
+    assert "saved-token" in signed_in.login
+
+
+async def test_sign_in_that_nobody_finishes(
+    server: ZeptoServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(zepto_login, "SIGN_IN_SECONDS", 0.05)
+    sign_in = await ZeptoShop().start_sign_in()
+    with pytest.raises(AuthorizationFailedError):
+        await asyncio.wait_for(sign_in.task, 5)
+
+
+async def test_sign_in_that_does_not_start(
+    server: ZeptoServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "answer", lambda _: httpx2.Response(500))
     with pytest.raises(ShopUnavailable):
-        await ZeptoShop(**PLACE).search(["milk"])
-    assert server.tools == []
+        await ZeptoShop().start_sign_in()
 
 
 # --- Choosing the shop ---
@@ -395,17 +566,11 @@ async def test_missing_keychain_means_that_the_shop_cannot_be_reached(
     [
         ({}, PracticeShop),
         ({"shop": "practice"}, PracticeShop),
-        ({"shop": "zepto", "flat_latitude": 12.5, "flat_longitude": 0}, ZeptoShop),
+        ({"shop": "zepto"}, ZeptoShop),
     ],
 )
 def test_shop_from_the_settings(settings: dict[str, Any], kind: Callable[..., Any]) -> None:
     assert isinstance(make_shop(Settings(**settings)), kind)
-
-
-@pytest.mark.parametrize("place", [{}, {"flat_latitude": 12.5}, {"flat_longitude": 77.5}])
-def test_zepto_needs_the_place_of_the_flat(place: dict[str, float]) -> None:
-    with pytest.raises(RuntimeError, match="FLAT_LATITUDE"):
-        make_shop(Settings(shop="zepto", **place))
 
 
 def test_unknown_shop_is_refused() -> None:

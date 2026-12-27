@@ -14,6 +14,7 @@ from telegram.request import BaseRequest, RequestData
 
 from saarthi.bot.app import add_handlers
 from saarthi.bot.processor import ChatProcessor
+from saarthi.bot.timer import do_what_is_due
 from saarthi.shops import PracticeShop, Shop
 from tests.fake_sarvam import FakeSarvam
 
@@ -39,6 +40,7 @@ class FakeTelegram(BaseRequest):
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []  # new messages
         self.edits: list[dict[str, Any]] = []
+        self.with_buttons: list[dict[str, Any]] = []  # all messages and edits so far
         self.answers: list[dict[str, Any]] = []  # notes shown after a tap
         self.voices: list[RequestData] = []  # voice notes the bot sent
         self.actions: list[dict[str, Any]] = []  # such as "typing"
@@ -93,7 +95,7 @@ class FakeTelegram(BaseRequest):
         """Tap a button that the bot really sent. By default the newest one with this start."""
         found = [
             (button["callback_data"], message["reply_markup"])
-            for message in self.sent + self.edits
+            for message in self.with_buttons
             for row in message.get("reply_markup", {}).get("inline_keyboard", [])
             for button in row
             if button["text"].startswith(label)
@@ -121,6 +123,10 @@ class FakeTelegram(BaseRequest):
         }
         await self._receive({"my_chat_member": change})
 
+    async def tick(self) -> None:
+        """Let the timer look once at what is due."""
+        await do_what_is_due(self.app)
+
     async def _receive(self, content: dict[str, Any]) -> None:
         update = Update.de_json({"update_id": self._next_id(), **content}, self.app.bot)
         await self.app.update_processor.process_update(update, self.app.process_update(update))
@@ -137,6 +143,17 @@ class FakeTelegram(BaseRequest):
 
     def texts_since(self, count: int) -> list[str]:
         return [message["text"] for message in self.sent[count:]]
+
+    @property
+    def last_labels(self) -> list[str]:
+        """The buttons under the newest message."""
+        markup = self.sent[-1].get("reply_markup", {"inline_keyboard": []})
+        return [button["text"] for row in markup["inline_keyboard"] for button in row]
+
+    @property
+    def last_tagged(self) -> list[str]:
+        """The people who are tagged in the newest message."""
+        return [tag["user"]["first_name"] for tag in self.sent[-1].get("entities", [])]
 
     @property
     def last_text(self) -> str:
@@ -176,6 +193,7 @@ class FakeTelegram(BaseRequest):
         if name == "sendMessage":
             _check_message(values)
             self.sent.append(values)
+            self.with_buttons.append(values)
             return _reply(self._message(BOT, values["chat_id"], text=values["text"]))
         if name == "sendVoice":
             self.voices.append(request_data)
@@ -191,6 +209,7 @@ class FakeTelegram(BaseRequest):
             if self.edits and self.edits[-1] == values:
                 return _refuse("Bad Request: message is not modified")
             self.edits.append(values)
+            self.with_buttons.append(values)
             return _reply(self._message(BOT, values["chat_id"], text=values.get("text", "old")))
         if name == "answerCallbackQuery":
             assert len(values.get("text", "")) <= 200

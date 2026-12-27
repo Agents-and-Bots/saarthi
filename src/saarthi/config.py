@@ -18,10 +18,9 @@ class Settings(BaseSettings):
     # Telegram
     telegram_bot_token: str = ""
 
-    # The shop. Zepto also needs the place of the flat, because it only searches nearby.
+    # The shop, and the key that encrypts the flatmates' shop logins in the database.
     shop: Literal["practice", "zepto"] = "practice"
-    flat_latitude: float | None = None
-    flat_longitude: float | None = None
+    shop_login_key: str = ""
 
     # Database & HTTP Server
     database_url: str = "sqlite+aiosqlite:///./saarthi.db"

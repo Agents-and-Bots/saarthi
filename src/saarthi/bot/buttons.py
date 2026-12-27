@@ -4,13 +4,15 @@ Button data is untrusted: it only says what was tapped. The flat always comes fr
 tap came from, and permissions always come from the person who tapped. Telegram allows 64 bytes.
 """
 
+import hashlib
 import re
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from saarthi.db.models import CartItem, Member
+from saarthi.db.models import Cart, CartItem, Member
 from saarthi.grocery_list import Question
 from saarthi.languages import LANGUAGES, RECENT_ANSWERS
+from saarthi.shops import Address
 
 _LANGUAGE = "|".join(LANGUAGES)
 _USER_ID = "[0-9]{1,16}"  # Telegram IDs have at most 52 bits, which is 16 digits
@@ -28,6 +30,13 @@ OWNER_NAME_PATTERN = re.compile(rf"ownername:({_ID}):({_ID}):({_ID})\Z")
 NOT_MINE_PATTERN = re.compile(rf"notmine:({_ID})\Z")
 REMOVE_EXTRA_PATTERN = re.compile(rf"removeextra:({_ID})\Z")
 TRY_AGAIN_PATTERN = re.compile(r"tryagain\Z")
+CONNECT_PATTERN = re.compile(r"connect\Z")
+ACCOUNT_PATTERN = re.compile(rf"account:(yes|no):({_ID})\Z")
+ADDRESS_PATTERN = re.compile(rf"address:({_ID}):([0-9a-f]{{16}})\Z")
+CHANGE_BUYER_PATTERN = re.compile(r"buyer:change\Z")
+NEW_BUYER_PATTERN = re.compile(rf"buyer:({_ID})\Z")
+CART_PATTERN = re.compile(rf"cart:(place|cancel):({_ID}):([0-9]{{1,9}})\Z")
+FAILED_ORDER_PATTERN = re.compile(rf"order:(again|stop):({_ID})\Z")
 
 
 def join_button() -> InlineKeyboardMarkup:
@@ -112,6 +121,70 @@ def remove_extra_button(item: CartItem) -> InlineKeyboardButton:
 
 def try_again_button() -> InlineKeyboardButton:
     return InlineKeyboardButton("Try again", callback_data="tryagain")
+
+
+def connect_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton("Connect", callback_data="connect")
+
+
+def account_buttons(account_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Yes, use it", callback_data=f"account:yes:{account_id}"),
+                InlineKeyboardButton("No", callback_data=f"account:no:{account_id}"),
+            ]
+        ]
+    )
+
+
+def address_buttons(account_id: int, addresses: list[Address]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup.from_column(
+        [
+            InlineKeyboardButton(
+                address.label, callback_data=f"address:{account_id}:{address_code(address)}"
+            )
+            for address in addresses
+        ]
+    )
+
+
+def address_code(address: Address) -> str:
+    """Return a short code, because the shop's own ID can be too long for a button."""
+    return hashlib.sha256(address.address_id.encode()).hexdigest()[:16]
+
+
+def change_buyer_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton("Change buyer", callback_data="buyer:change")
+
+
+def new_buyer_buttons(flatmates: list[Member]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup.from_column(
+        [
+            InlineKeyboardButton(
+                member.name[:_MAX_LABEL_LENGTH], callback_data=f"buyer:{member.id}"
+            )
+            for member in flatmates
+        ]
+    )
+
+
+def cart_buttons(cart: Cart, has_products: bool) -> list[InlineKeyboardButton]:
+    """The buttons at the end of a cart. An old cart has an old version, so its buttons stop."""
+    which = f"{cart.id}:{cart.version}"
+    place = InlineKeyboardButton("Place order", callback_data=f"cart:place:{which}")
+    cancel = InlineKeyboardButton("Cancel", callback_data=f"cart:cancel:{which}")
+    return [*([place] if has_products else []), change_buyer_button(), cancel]
+
+
+def order_buttons(order_id: int, can_retry: bool, needs_login: bool) -> InlineKeyboardMarkup | None:
+    rows = []
+    if can_retry:
+        again = InlineKeyboardButton("Try again", callback_data=f"order:again:{order_id}")
+        rows.append([again, InlineKeyboardButton("Stop", callback_data=f"order:stop:{order_id}")])
+    if needs_login:
+        rows.append([connect_button()])
+    return InlineKeyboardMarkup(rows) if rows else None
 
 
 def _item_button(label: str, item: CartItem, data: str) -> InlineKeyboardButton:
