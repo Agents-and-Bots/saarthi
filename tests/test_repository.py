@@ -172,8 +172,11 @@ async def _new_request(repo: HouseholdRepository) -> tuple[Cart, Member, Request
     return cart, aman, request
 
 
-async def test_a_flat_has_one_collecting_cart(repo: HouseholdRepository) -> None:
+@pytest.mark.parametrize("stage", ["collecting", "comparing", "open"])
+async def test_a_flat_has_one_unfinished_cart(repo: HouseholdRepository, stage: str) -> None:
     cart, _, _ = await _new_request(repo)
+    cart.items_paise = 0  # an open cart must have prices
+    cart.stage = stage
     repo.session.add(Cart(household_id=cart.household_id, stage="cancelled", opened_at=NOW))
     await repo.session.flush()
     repo.session.add(Cart(household_id=cart.household_id, opened_at=NOW))
@@ -226,3 +229,22 @@ async def test_no_phone_numbers_are_stored(repo: HouseholdRepository) -> None:
     for table in ("members", "cooks", "households"):
         columns = await repo.session.execute(text(f"PRAGMA table_info({table})"))
         assert not [column.name for column in columns if "phone" in column.name]
+
+
+@pytest.mark.parametrize(
+    "prices",
+    [
+        {"stage": "open"},
+        {"items_paise": -1},
+        {"items_paise": 100, "fees_paise": 20, "discount_paise": 0, "total_paise": 100},
+        {"items_paise": 100, "discount_paise": 0, "total_paise": 100},  # the fees are not known
+    ],
+)
+async def test_prices_of_a_cart_must_make_sense(
+    repo: HouseholdRepository, prices: dict[str, Any]
+) -> None:
+    cart, _, _ = await _new_request(repo)
+    for name, value in prices.items():
+        setattr(cart, name, value)
+    with pytest.raises(IntegrityError):
+        await repo.session.flush()

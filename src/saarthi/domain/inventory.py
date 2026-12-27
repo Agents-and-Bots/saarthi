@@ -1,5 +1,6 @@
 """Matches item names and finds items that were bought recently."""
 
+import re
 import unicodedata
 from datetime import UTC, datetime
 
@@ -78,7 +79,23 @@ _SYNONYMS: dict[str, str] = {
     "dish soap": "dishwashing liquid",
     "dishwash liquid": "dishwashing liquid",
     "eggs": "egg",
+    "matar": "pea",
+    "मटर": "pea",
+    "hara matar": "pea",
+    "hare matar": "pea",
+    "green pea": "pea",
 }
+
+# Items that go bad soon, so they are never added only to avoid a fee.
+_SPOILS_SOON = set(
+    "milk curd yogurt buttermilk chaas lassi paneer tofu butter cheese cream icecream egg batter "
+    "bread bun cake juice meat chicken mutton lamb pork keema sausage fish prawn "
+    "vegetable sabzi salad leaf leaves onion potato tomato coriander mint ginger garlic lemon okra "
+    "chilli spinach methi fenugreek lettuce carrot cauliflower broccoli cabbage capsicum "
+    "cucumber brinjal beetroot radish pumpkin gourd corn mushroom pea bean "
+    "fruit banana apple orange mango grape papaya pomegranate guava pineapple watermelon melon "
+    "berry strawberry kiwi pear peach plum lime".split()
+)
 
 
 def normalize_item_name(raw_name: str) -> str:
@@ -107,6 +124,19 @@ def plain_words(text: str) -> str:
         elif kind != "Cf":  # invisible joining characters inside a word are left out
             characters.append(" ")
     return " ".join("".join(characters).split())
+
+
+def item_words(text: str) -> set[str]:
+    """Return the single words of a name, each as normalize_item_name() writes it."""
+    return {normalize_item_name(word) for word in plain_words(text).split()}
+
+
+def spoils_soon(name: str) -> bool:
+    words = item_words(name) | set(plain_words(name).split())
+    words |= set(normalize_item_name(name).split())
+    # normalize_item_name() leaves "mangoe" from "mangoes", and "berrie" from "berries".
+    words |= {re.sub("ie$", "y", word) for word in words} | {word.rstrip("e") for word in words}
+    return bool(words & _SPOILS_SOON)
 
 
 def names_match(first: str, second: str) -> bool:
@@ -183,7 +213,6 @@ def check_recent_inventory(
                 days_since_purchase=elapsed_days,
                 quantity_bought=existing.quantity,
                 unit=existing.unit,
-                estimated_saved_inr=round(existing.last_price_inr, 2),
                 message=(
                     f"{existing.display_name} ({existing.quantity:g} {existing.unit}) "
                     f"was already delivered {day_label}."

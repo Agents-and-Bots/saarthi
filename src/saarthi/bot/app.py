@@ -18,10 +18,13 @@ from telegram.ext import (
 
 from saarthi.bot import answers, buttons, cook, flatmates, group, lists, requests
 from saarthi.bot.access import Refused
+from saarthi.bot.processor import ChatProcessor
+from saarthi.bot.restart import finish_interrupted_work
 from saarthi.bot.telegram_tools import answer_tap
 from saarthi.config import Settings
 from saarthi.db.database import init_db
 from saarthi.sarvam import SarvamClient
+from saarthi.shops import make_shop
 
 logger = logging.getLogger(__name__)
 
@@ -36,16 +39,16 @@ def build_telegram_application(settings: Settings) -> Application:
     if not token or token == "your_telegram_bot_token_here":
         raise RuntimeError("TELEGRAM_BOT_TOKEN must be configured in .env to run the bot.")
 
-    # One update at a time, so two quick taps on a button cannot run together.
     app = (
         Application.builder()
         .token(token)
-        .concurrent_updates(False)
-        .post_init(_prepare_database)
+        .concurrent_updates(ChatProcessor())
+        .post_init(prepare)
         .build()
     )
     add_handlers(app)
     _connect_sarvam(app, settings)
+    app.bot_data["shop"] = make_shop(settings)
     return app
 
 
@@ -60,8 +63,10 @@ def _connect_sarvam(app: Application, settings: Settings) -> None:
         )
 
 
-async def _prepare_database(_: Application) -> None:
+async def prepare(app: Application) -> None:
+    """Run once before the first update: finish what stopped halfway in the last run."""
     await init_db()
+    await finish_interrupted_work(app)
 
 
 def add_handlers(app: Application) -> None:
@@ -95,6 +100,8 @@ def add_handlers(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(answers.owner_tapped, buttons.OWNER_PATTERN))
     app.add_handler(CallbackQueryHandler(answers.owner_name_tapped, buttons.OWNER_NAME_PATTERN))
     app.add_handler(CallbackQueryHandler(answers.not_mine_tapped, buttons.NOT_MINE_PATTERN))
+    app.add_handler(CallbackQueryHandler(answers.remove_extra_tapped, buttons.REMOVE_EXTRA_PATTERN))
+    app.add_handler(CallbackQueryHandler(answers.try_again_tapped, buttons.TRY_AGAIN_PATTERN))
     app.add_handler(CallbackQueryHandler(_unknown_button))
 
     app.add_error_handler(on_error)

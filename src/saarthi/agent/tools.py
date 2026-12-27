@@ -19,6 +19,13 @@ from saarthi.permissions import Refused
 MAX_STEPS = 30  # for one message
 MAX_REPLY_LENGTH = 300
 
+# The model often asks about an amount or an owner although the message names items. These would be
+# lost, so a question alone is sent back once. If there is really no item, the question is used.
+NAME_ITEMS_FIRST = (
+    "Not sent yet. If the message names any item, call add_items for all items now, without an "
+    "amount or owner if they are not said. Only if it names no item, call reply again."
+)
+
 # What each step is about, such as ("add_items", "milk", ...), and the step itself.
 Steps = dict[tuple, Callable[[], Awaitable[None]]]
 
@@ -37,6 +44,8 @@ class Turn:
     on_tool_use: Callable[[], Awaitable[None]]
     needs_correction: bool = False
     understood: set[tuple] = field(default_factory=set)  # what steps were about, in all rounds
+    was_asked_for_items: bool = False  # after it only asked a question, see NAME_ITEMS_FIRST
+    first_question: str | None = None
     # What the group is told, besides the list and the questions about it.
     reply: str | None = None
     refusal: str | None = None
@@ -50,6 +59,13 @@ async def use_tools(turn: Turn, calls: list[dict[str, Any]], is_last_round: bool
     last round, the correct calls are done anyway.
     """
     turn.is_incomplete = turn.needs_correction = False
+    names = {call["name"] for call in calls}
+    if names == {"reply"} and not turn.was_asked_for_items and not is_last_round:
+        turn.was_asked_for_items = turn.needs_correction = True
+        turn.first_question = _read_question(turn, calls[0]["args"])
+        return [NAME_ITEMS_FIRST] * len(calls)
+    if names == {"ignore"}:
+        turn.reply = turn.first_question
     steps: Steps = {}
     results = []
     for call in calls:
@@ -148,14 +164,20 @@ def _pick_item(
 
 
 def _reply(turn: Turn, arguments: dict[str, Any]) -> Steps:
-    text = read_text(arguments.get("text"), MAX_REPLY_LENGTH)
-    if text is None or text.casefold() == " ".join(turn.message.split()).casefold():
+    text = _read_question(turn, arguments)
+    if text is None:
         raise WrongCall("Give a question in text. Do not repeat the message.")
 
     async def ask() -> None:
         turn.reply = text
 
     return {("reply",): ask}  # only one question for each message
+
+
+def _read_question(turn: Turn, arguments: dict[str, Any]) -> str | None:
+    text = read_text(arguments.get("text"), MAX_REPLY_LENGTH)
+    is_repeated = text and text.casefold() == " ".join(turn.message.split()).casefold()
+    return None if is_repeated else text
 
 
 def _ignore(turn: Turn, arguments: dict[str, Any]) -> Steps:

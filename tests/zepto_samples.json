@@ -1,0 +1,494 @@
+{
+ "atta": [
+  {
+   "productVariantId": "56d997f6-b45a-48bf-823d-c9b5acd6ac8f",
+   "storeProductId": "eca5f5fb-43fb-40d6-a973-4a4a23ccf9cc",
+   "name": "Superior MP Wheat Atta, 0% Maida | Aashirvaad",
+   "price": 32500,
+   "packSize": "5 kg",
+   "availableQuantity": 4
+  },
+  {
+   "productVariantId": "6b81904d-64e3-48a8-8218-0811995b817a",
+   "storeProductId": "922b9599-cf15-44a1-8eae-ea902e9bffca",
+   "name": "Aashirvaad Organic Whole Wheat Atta, No Maida",
+   "price": 34800,
+   "packSize": "5 kg",
+   "availableQuantity": 6
+  },
+  {
+   "productVariantId": "dc7e77e0-3cb3-4a6f-a0fb-bf35f131e184",
+   "storeProductId": "c63fc3d8-16cc-57a9-a555-4ace8a88c982",
+   "name": "Superior MP Wheat Atta, 0% Maida | Aashirvaad",
+   "price": 11700,
+   "packSize": "2 kg",
+   "availableQuantity": 16
+  },
+  {
+   "productVariantId": "ef1e569e-003e-43af-ab90-44bc8e2271a6",
+   "storeProductId": "56cef5c7-2322-41ec-b964-e92b3c58a5a4",
+   "name": "High Protein Low GI Multigrain Atta | Right Shift",
+   "price": 6300,
+   "packSize": "1 kg",
+   "availableQuantity": 2
+  },
+  {
+   "productVariantId": "ae6045b0-0526-4401-8a18-cb55592249e6",
+   "storeProductId": "1461fce5-d29d-47fc-9fb6-b04c25a3e866",
+   "name": "Superior MP Wheat Atta, 0% Maida | Aashirvaad",
+   "price": 6900,
+   "packSize": "1 kg",
+   "availableQuantity": 9
+  },
+  {
+   "productVariantId": "28c6faa7-b304-4f9f-b1b3-8ba1a7b13009",
+   "storeProductId": "d3bd2182-6a41-5e87-b7ee-7290c52d6c77",
+   "name": "High Protein Low GI Multigrain Atta | Right Shift",
+   "price": 29900,
+   "packSize": "5 kg",
+   "availableQuantity": 3
+  },
+  {
+   "productVariantId": "d7ab0955-f1a3-44cc-a849-fa43a4bee931",
+   "storeProductId": "c0086b93-278a-4aa0-bbc7-9ebeb6271ce2",
+   "name": "Aashirvaad Organic Whole Wheat Atta, No Maida",
+   "price": 7400,
+   "packSize": "1 kg",
+   "availableQuantity": 2
+  },
+  {
+   "productVariantId": "2e1f7fe5-2d09-4282-81c7-b4eaf6b1d86d",
+   "storeProductId": "469bfbbc-f5d4-4df0-9ecd-bc079179346b",
+   "name": "Aashirvaad Select | MP Sharbati Wheat Atta for Soft Makhmali Rotis",
+   "price": 34500,
+   "packSize": "5 kg",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "9a99b440-cf97-4601-b478-1b6b7ef3f17c",
+   "storeProductId": "88c1f970-e880-48a0-aec9-91e938950a9f",
+   "name": "Pillsbury Atta/Godihittu - Chakki Fresh",
+   "price": 24400,
+   "packSize": "5 kg",
+   "availableQuantity": 10
+  },
+  {
+   "productVariantId": "9a7eed43-18b1-4e8a-b2a5-38897c6cff87",
+   "storeProductId": "d136592d-f769-435f-9c7b-97f5e2bc2063",
+   "name": "24 Mantra Organic Whole Wheat Atta",
+   "price": 39200,
+   "packSize": "5 kg",
+   "availableQuantity": 3
+  }
+ ],
+ "tomato": [
+  {
+   "productVariantId": "32360067-e49b-4a1e-818d-022d639dfef1",
+   "storeProductId": "214ccdbb-55e2-5eba-b6b2-5e93ac105ba8",
+   "name": "Bloom Tomato Hybrid",
+   "price": 3100,
+   "packSize": "450 g - 500 g",
+   "availableQuantity": 4
+  },
+  {
+   "productVariantId": "30f93dd7-a8cb-4eee-b821-fbe7a2ec92e4",
+   "storeProductId": "979ce3d5-5bec-53d9-ad40-c7ccb9ef647b",
+   "name": "Organically Grown Tomato Hybrid",
+   "price": 3800,
+   "packSize": "500 g",
+   "availableQuantity": 3
+  },
+  {
+   "productVariantId": "5e921ddc-aaa4-474f-840c-be8d1c9402b5",
+   "storeProductId": "f1d60c26-4b75-533c-9b13-858d85a9002a",
+   "name": "Hydroponic Cherry Tomato",
+   "price": 4700,
+   "packSize": "250 g",
+   "availableQuantity": 3
+  },
+  {
+   "productVariantId": "7e261768-88d6-4cbb-8b9b-8718625577bd",
+   "storeProductId": "76f3b10a-75a1-403e-bdec-610b7e3b1df9",
+   "name": "Tomato Local",
+   "price": 1200,
+   "packSize": "500 g",
+   "availableQuantity": 30
+  },
+  {
+   "productVariantId": "5973feaa-ff0c-465d-8c77-ad9fd24bc4a2",
+   "storeProductId": "59a854e1-56c6-595c-8302-97745a6e717f",
+   "name": "Tomato Local",
+   "price": 700,
+   "packSize": "250 g",
+   "availableQuantity": 14
+  },
+  {
+   "productVariantId": "02691bfa-b4e0-4515-a9ca-64bacff5a2b0",
+   "storeProductId": "e32f26f6-d871-59b0-b3d3-11bb9f3f621d",
+   "name": "Bloom Tomato Local",
+   "price": 2700,
+   "packSize": "450 g - 500 g",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "bb811a6a-263f-43f1-9250-bbd33091c5c9",
+   "storeProductId": "ba00223d-881a-47e3-8057-aa6d05756ea1",
+   "name": "Tomato Local Combo",
+   "price": 2200,
+   "packSize": "2 x 500 g",
+   "availableQuantity": 20
+  },
+  {
+   "productVariantId": "df5ee788-00ce-4cce-afb7-102cb7b3b40d",
+   "storeProductId": "1360f009-466f-5b2d-9888-7ab6d79a4f4c",
+   "name": "Green Peas (Matar)",
+   "price": 2400,
+   "packSize": "250 g",
+   "availableQuantity": 6
+  },
+  {
+   "productVariantId": "bc17fe07-a466-4205-813a-730c1ea36667",
+   "storeProductId": "6329d844-d422-5406-ab9b-e9c6c0e5a197",
+   "name": "Sweet Corn",
+   "price": 1600,
+   "packSize": "1 pc",
+   "availableQuantity": 6
+  },
+  {
+   "productVariantId": "26574e4c-d976-4428-a3a6-2711e0a17485",
+   "storeProductId": "b9008a61-a1d8-433f-a283-5161ee25d05c",
+   "name": "Cauliflower",
+   "price": 2100,
+   "packSize": "1 pc (400 g - 600 g)",
+   "availableQuantity": 13
+  }
+ ],
+ "milk": [
+  {
+   "productVariantId": "9d447ba5-1d35-46e1-bc64-e932135d026f",
+   "storeProductId": "97275482-e2cc-4743-a2bf-6fd26c59ab03",
+   "name": "Amul Taaza Toned Fresh Milk | Pouch",
+   "price": 3000,
+   "packSize": "500 ml",
+   "availableQuantity": 2
+  },
+  {
+   "productVariantId": "d3db9200-f330-4c52-996c-e231fcceaed0",
+   "storeProductId": "973cdd77-84af-4e44-9aa0-da78f6caef88",
+   "name": "Akshayakalpa Amrutha A2 Pasteurized Organic Fresh Milk | Pouch",
+   "price": 4500,
+   "packSize": "500 ml",
+   "availableQuantity": 4
+  },
+  {
+   "productVariantId": "0dc7f9e5-79a3-4327-b317-7e4a522940fc",
+   "storeProductId": "3280ef2f-a93e-5f27-bcea-c8fae5a71dd8",
+   "name": "Heritage Organic Cow Fresh Milk | Pouch",
+   "price": 3100,
+   "packSize": "500 ml",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "25eb526c-9c26-48cd-95a3-8e4058910f8a",
+   "storeProductId": "fd83df60-ef79-4e83-957f-612516460550",
+   "name": "Nandini Toned Fresh Milk | Pouch",
+   "price": 2700,
+   "packSize": "500 ml",
+   "availableQuantity": 15
+  },
+  {
+   "productVariantId": "01580a20-c62a-43e2-a6f8-ec2e273ebfb0",
+   "storeProductId": "05d9f196-3ed8-5fb1-bdc9-862088dd97be",
+   "name": "Milky Mist Pro + 25g High Protein Milk",
+   "price": 7900,
+   "packSize": "250 ml",
+   "availableQuantity": 4
+  },
+  {
+   "productVariantId": "0cfdcd21-abb4-4151-bd80-f833942fa524",
+   "storeProductId": "aa7d7fc2-473f-4b5a-bddd-606f756095a3",
+   "name": "Nandini Standardized Fresh Milk | Pouch",
+   "price": 3200,
+   "packSize": "500 ml",
+   "availableQuantity": 2
+  },
+  {
+   "productVariantId": "556c3d3e-f376-4dc4-b98a-e452d14f81d8",
+   "storeProductId": "a95ac1b5-040e-429c-b19d-bc282fd466e2",
+   "name": "Milky Mist Lactose Free Milk",
+   "price": 3500,
+   "packSize": "250 ml",
+   "availableQuantity": 2
+  },
+  {
+   "productVariantId": "9d447ba5-1d35-46e1-bc64-e932135d026f",
+   "storeProductId": "97275482-e2cc-4743-a2bf-6fd26c59ab03",
+   "name": "Amul Taaza Toned Fresh Milk | Pouch",
+   "price": 3000,
+   "packSize": "500 ml",
+   "availableQuantity": 2
+  },
+  {
+   "productVariantId": "d317be73-b51d-4520-b916-ffc40eb64762",
+   "storeProductId": "fd11b6d4-a597-53d4-a718-858cdd5f458e",
+   "name": "Milky Mist Toned Milk",
+   "price": 8900,
+   "packSize": "1 ltr",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "fdf82a8b-a576-417f-b6df-a40d37e25634",
+   "storeProductId": "0d594064-6ece-4dbf-9256-410c33d52b32",
+   "name": "Heritage Toned Fresh Milk | Pouch",
+   "price": 3000,
+   "packSize": "500 ml",
+   "availableQuantity": 30
+  }
+ ],
+ "egg": [
+  {
+   "productVariantId": "bff6b7b2-9139-4a4f-ae21-90af16cd489d",
+   "storeProductId": "910a52cf-2b02-4fa3-bcb1-921b4e548c5b",
+   "name": "Fresh White Eggs",
+   "price": 5500,
+   "packSize": "6 pcs",
+   "availableQuantity": 31
+  },
+  {
+   "productVariantId": "922d21a1-45e6-4170-8fd1-48232a59ceee",
+   "storeProductId": "58a65b18-9116-5c7a-81ea-625d3eb54f1c",
+   "name": "Licious Classic White High Protein Eggs",
+   "price": 9400,
+   "packSize": "6 pcs",
+   "availableQuantity": 3
+  },
+  {
+   "productVariantId": "6204c472-1b94-4476-8d35-1c175f32e7e1",
+   "storeProductId": "9633ac1e-0018-4c3d-97b0-bafe5c8fc78d",
+   "name": "Vijay White Eggs",
+   "price": 11600,
+   "packSize": "12 pcs",
+   "availableQuantity": 24
+  },
+  {
+   "productVariantId": "35ea286b-d297-46a9-8c24-7077d3c37733",
+   "storeProductId": "c01f1d4d-6c11-5704-b545-0904feecbd5c",
+   "name": "Licious Classic White High Protein Eggs",
+   "price": 13800,
+   "packSize": "12 pcs",
+   "availableQuantity": 4
+  },
+  {
+   "productVariantId": "6a3a08f7-e8a1-41ec-8e3b-c825e2be04e5",
+   "storeProductId": "9928d1c4-9258-4f2e-989c-ece319f82894",
+   "name": "Vijay White Eggs",
+   "price": 5600,
+   "packSize": "6 pcs",
+   "availableQuantity": 21
+  },
+  {
+   "productVariantId": "3e5b5972-959f-4862-b1f9-b478d4c710a4",
+   "storeProductId": "645933f5-52e3-43f5-9331-9201d9c0d1b4",
+   "name": "Eggoz Protein Rich Farm Fresh White Eggs",
+   "price": 14700,
+   "packSize": "10 pcs",
+   "availableQuantity": 8
+  },
+  {
+   "productVariantId": "15d9c5dc-9b49-498b-8ce4-506ed15d56fe",
+   "storeProductId": "6832b273-83fc-48e2-8f76-66fcb7b8b4e7",
+   "name": "Fresh White Eggs",
+   "price": 27000,
+   "packSize": "30 pcs",
+   "availableQuantity": 34
+  },
+  {
+   "productVariantId": "4d529748-f14c-4133-b440-81c6dc3a51c1",
+   "storeProductId": "40d61c11-9f3c-50d2-93ea-43047e4a3dfb",
+   "name": "Eggoz Premium White Eggs",
+   "price": 31600,
+   "packSize": "25 pcs",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "3181ce1a-8dc3-450b-b970-70a602c99d19",
+   "storeProductId": "6eebb60c-17b0-4531-826f-7082a440b46f",
+   "name": "Fresh White Eggs",
+   "price": 11500,
+   "packSize": "12 pcs",
+   "availableQuantity": 10
+  },
+  {
+   "productVariantId": "676121fb-94a5-4f7e-9eac-66352c6361d5",
+   "storeProductId": "6bf78be2-3130-4db1-87a1-dc37eeebbbaf",
+   "name": "Eggoz Protein Plus Egg",
+   "price": 15400,
+   "packSize": "10 pcs",
+   "availableQuantity": 3
+  }
+ ],
+ "potato": [
+  {
+   "productVariantId": "53a75b7f-4e5f-47e0-91cf-a8b35f43cd0b",
+   "storeProductId": "9a72f340-36d6-56a0-b7d1-f4bb0da6e551",
+   "name": "Bloom Potato",
+   "price": 5600,
+   "packSize": "750 g",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "a8043677-61c7-4af4-b784-b6aa225306a4",
+   "storeProductId": "8998b0c9-94f9-5617-81fd-c75d817a46f7",
+   "name": "Potato",
+   "price": 3200,
+   "packSize": "900 g - 1 kg",
+   "availableQuantity": 12
+  },
+  {
+   "productVariantId": "b15d9e0d-f4dd-4c9a-90d3-ac6000c92b40",
+   "storeProductId": "f78e707b-1b12-5823-a7cb-abb25e8acf4c",
+   "name": "Organically Grown Potato",
+   "price": 3300,
+   "packSize": "500 g",
+   "availableQuantity": 6
+  },
+  {
+   "productVariantId": "dc15fe51-c4a9-4517-bffd-546ed8b88d6a",
+   "storeProductId": "2799ccaf-4288-5665-b492-9d1079ebe1f9",
+   "name": "Organically Grown Baby Potato (Chota Aloo)",
+   "price": 1600,
+   "packSize": "250 g",
+   "availableQuantity": 10
+  },
+  {
+   "productVariantId": "b0961421-676e-40c9-a028-2db9a4e12500",
+   "storeProductId": "a902908f-cd28-5872-9ccf-d2e41e52ca3d",
+   "name": "Potato",
+   "price": 2100,
+   "packSize": "450 g - 500 g",
+   "availableQuantity": 6
+  },
+  {
+   "productVariantId": "0c76370d-1deb-4304-800e-fbf96775b0cc",
+   "storeProductId": "ffc89780-26b9-589d-b0cb-2284dac4c8ea",
+   "name": "Potato New",
+   "price": 3900,
+   "packSize": "1 kg",
+   "availableQuantity": 4
+  },
+  {
+   "productVariantId": "d9d0c7d8-278c-4ff1-b3c5-a7d75ed5bc91",
+   "storeProductId": "17298771-8ab0-52d2-9474-b403e17d7279",
+   "name": "Potato Ooty",
+   "price": 8400,
+   "packSize": "1 kg",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "40256ccc-9386-488d-ba91-8a03a2c90fa7",
+   "storeProductId": "7a04e8bb-fa50-5588-b6e7-57732519a353",
+   "name": "Potato Combo",
+   "price": 6400,
+   "packSize": "2 x 1 kg",
+   "availableQuantity": 6
+  },
+  {
+   "productVariantId": "5c4b5aaf-4eeb-4ecd-9e2d-36bf716e64bf",
+   "storeProductId": "acf09f08-9604-5ed7-88f7-c1c8750b2370",
+   "name": "Organically Grown Sweet Potato",
+   "price": 4800,
+   "packSize": "500 g",
+   "availableQuantity": 3
+  },
+  {
+   "productVariantId": "36f00eef-ae4d-4c66-900b-7bbb98bc5fe6",
+   "storeProductId": "4baeb701-67f7-5e6b-822f-667dbec19b4f",
+   "name": "Colocasia Leaves (Arvi Patta)",
+   "price": 3900,
+   "packSize": "5 pcs",
+   "availableQuantity": 1
+  }
+ ],
+ "dishwash gel": [
+  {
+   "productVariantId": "1b03ee4d-0f04-4dcc-8bee-c17d159aa422",
+   "storeProductId": "edbeec89-0de7-50ca-9455-77c950c5e4b7",
+   "name": "Exo Ginger & Lemon Anti Bacterial Dishwash Liquid | Tough Grease Removal with Power of Bio-Enzymes",
+   "price": 1500,
+   "packSize": "115 ml",
+   "availableQuantity": 6
+  },
+  {
+   "productVariantId": "224ae5a5-9745-4ce5-beae-ec0acaa25d49",
+   "storeProductId": "acab8ad3-2640-5a99-902d-67afe431c79e",
+   "name": "Dettol Germ and Grease Removal Dishwash Liquid",
+   "price": 14400,
+   "packSize": "750 ml",
+   "availableQuantity": 4
+  },
+  {
+   "productVariantId": "192765ab-fc87-48fd-b215-9f998f0fc3f7",
+   "storeProductId": "01c299b6-9880-5b44-ab56-ac4f82ebd3aa",
+   "name": "Exo Neem & Lime Anti Bacterial Dishwash Liquid | Tough Grease Removal with Power of Bio-Enzymes",
+   "price": 1500,
+   "packSize": "115 ml",
+   "availableQuantity": 5
+  },
+  {
+   "productVariantId": "ed6c6efc-76b7-45ec-bf9c-70737b54a3d1",
+   "storeProductId": "2aa96de0-53f8-4bf0-acdf-0620f9091eea",
+   "name": "Vim Lemon Dishwash Liquid Gel Refill Pouch",
+   "price": 9900,
+   "packSize": "480 ml or 500 ml",
+   "availableQuantity": 7
+  },
+  {
+   "productVariantId": "21382f7e-4f99-4931-a3f8-52b3626f564f",
+   "storeProductId": "57fbf3dd-18cb-4233-88c6-c59bdb16f756",
+   "name": "BAY6 Dishwash Gel Liquid Lemon Tough Grease & Foul Smell Removal",
+   "price": 3900,
+   "packSize": "250 ml",
+   "availableQuantity": 5
+  },
+  {
+   "productVariantId": "ff2f7925-64d6-4fd5-8fe8-c093de4c6488",
+   "storeProductId": "e027ac26-1039-4335-ba5b-3ed007e7c986",
+   "name": "Vim Lemon Dishwash Liquid Gel",
+   "price": 14000,
+   "packSize": "490 ml",
+   "availableQuantity": 7
+  },
+  {
+   "productVariantId": "a0424759-2859-4405-8758-5d74f29f73b5",
+   "storeProductId": "6c43980c-5219-4931-bfdb-db35c45d3960",
+   "name": "Dew Fresh Lemon Dishwash Gel Liquid",
+   "price": 13300,
+   "packSize": "2 x 500 ml",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "20488c99-c48c-465e-86f9-a2d0626b7570",
+   "storeProductId": "9eeabf8b-e5c4-40c0-8cae-cd8ac29535fa",
+   "name": "Vim Proclean 100% Plant-Based Actives Tangerine Freshness Dishwash Liquid",
+   "price": 19100,
+   "packSize": "700 ml",
+   "availableQuantity": 1
+  },
+  {
+   "productVariantId": "356308c3-548f-46d5-bded-91d1f76dff7a",
+   "storeProductId": "102b28fa-f3ff-5ae3-958c-7f8fb0404875",
+   "name": "BAY6 Dishwash Gel Liquid Lemon Refill Pouch",
+   "price": 19900,
+   "packSize": "2 ltr",
+   "availableQuantity": 2
+  },
+  {
+   "productVariantId": "cd083303-e824-47da-8dad-0153205f0c8f",
+   "storeProductId": "d6de0254-ae1a-40d9-8ec4-fdb4074bad4e",
+   "name": "Vim Lemon Dishwash Liquid Gel",
+   "price": 18900,
+   "packSize": "750 ml",
+   "availableQuantity": 4
+  }
+ ]
+}

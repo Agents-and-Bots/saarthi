@@ -15,6 +15,7 @@ from telegram.request import HTTPXRequest
 
 from saarthi import main
 from saarthi.bot.app import build_telegram_application
+from saarthi.bot.processor import ChatProcessor
 from saarthi.config import Settings
 from saarthi.db import database
 from tests.fake_telegram import TOKEN, FakeTelegram
@@ -112,6 +113,6 @@ def test_sarvam_key_is_used_and_not_logged(caplog: pytest.LogCaptureFixture) -> 
     assert caplog.text == ""
 
 
-def test_bot_handles_one_update_at_a_time() -> None:
+def test_bot_handles_each_chat_in_order() -> None:
     app = build_telegram_application(Settings(telegram_bot_token=TOKEN))
-    assert app.concurrent_updates == 1
+    assert isinstance(app.update_processor, ChatProcessor)

@@ -26,6 +26,8 @@ RECENT_PATTERN = re.compile(rf"recent:(found|needed):({_ID})\Z")
 OWNER_PATTERN = re.compile(rf"owner:(common|mine|other):({_ID}):({_ID})\Z")
 OWNER_NAME_PATTERN = re.compile(rf"ownername:({_ID}):({_ID}):({_ID})\Z")
 NOT_MINE_PATTERN = re.compile(rf"notmine:({_ID})\Z")
+REMOVE_EXTRA_PATTERN = re.compile(rf"removeextra:({_ID})\Z")
+TRY_AGAIN_PATTERN = re.compile(r"tryagain\Z")
 
 
 def join_button() -> InlineKeyboardMarkup:
@@ -100,13 +102,16 @@ def owner_name_buttons(
     )
 
 
-def not_mine_buttons(items: list[CartItem]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [_item_button(f"Not mine ({item.owner.name[:20]})", item, f"notmine:{item.id}")]
-            for item in items
-        ]
-    )
+def not_mine_button(item: CartItem) -> InlineKeyboardButton:
+    return _item_button(f"Not mine ({item.owner.name[:20]})", item, f"notmine:{item.id}")
+
+
+def remove_extra_button(item: CartItem) -> InlineKeyboardButton:
+    return _item_button("Remove", item, f"removeextra:{item.id}")
+
+
+def try_again_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton("Try again", callback_data="tryagain")
 
 
 def _item_button(label: str, item: CartItem, data: str) -> InlineKeyboardButton:

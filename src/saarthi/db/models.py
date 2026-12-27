@@ -5,6 +5,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     CheckConstraint,
     DateTime,
@@ -143,7 +144,9 @@ class RecurringStaple(Base):
 
 
 class CartStage(StrEnum):
-    COLLECTING = "collecting"
+    COLLECTING = "collecting"  # items or answers are still coming in
+    COMPARING = "comparing"  # waiting for the shop's prices
+    OPEN = "open"  # priced and posted in the group
     CANCELLED = "cancelled"
 
 
@@ -163,16 +166,26 @@ class Ownership(StrEnum):
 
 
 class Cart(Base):
-    """One grocery list of a flat, from the first item until it is closed."""
+    """One grocery list of a flat, from the first item until it is closed. Money is in paise."""
 
     __tablename__ = "carts"
     __table_args__ = (
-        CheckConstraint("stage IN ('collecting', 'cancelled')", name="cart_stage"),
+        CheckConstraint(
+            "stage IN ('collecting', 'comparing', 'open', 'cancelled')", name="cart_stage"
+        ),
+        CheckConstraint("stage != 'open' OR items_paise IS NOT NULL", name="open_cart_is_priced"),
+        CheckConstraint(
+            "items_paise >= 0 AND fees_paise >= 0 AND discount_paise >= 0", name="cart_money"
+        ),
+        CheckConstraint("(fees_paise IS NULL) = (total_paise IS NULL)", name="total_needs_fees"),
+        CheckConstraint(
+            "total_paise = items_paise + fees_paise - discount_paise", name="total_adds_up"
+        ),
         Index(
-            "one_collecting_cart",
+            "one_unfinished_cart",
             "household_id",
             unique=True,
-            sqlite_where=text("stage = 'collecting'"),
+            sqlite_where=text("stage != 'cancelled'"),
         ),
     )
 
@@ -180,6 +193,18 @@ class Cart(Base):
     household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
     stage: Mapped[str] = mapped_column(String(16), default=CartStage.COLLECTING)
     opened_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    version: Mapped[int] = mapped_column(default=0)  # goes up every time the cart is priced
+    items_paise: Mapped[int | None]
+    fees_paise: Mapped[int | None]  # empty in an open cart if the shop does not tell its fees
+    discount_paise: Mapped[int | None]
+    total_paise: Mapped[int | None]
+    # False from every change until the group has seen the questions and the whole list or cart.
+    is_posted: Mapped[bool] = mapped_column(default=False)
+    # The newest messages about this cart that have buttons.
+    message_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+
+    def forget_prices(self) -> None:
+        self.items_paise = self.fees_paise = self.discount_paise = self.total_paise = None
 
 
 class Request(Base):
@@ -217,6 +242,12 @@ class CartItem(Base):
         CheckConstraint(
             "(ownership = 'personal') = (owner_member_id IS NOT NULL)", name="only_personal_owner"
         ),
+        CheckConstraint("NOT is_fee_filler OR ownership = 'common'", name="extra_item_is_common"),
+        CheckConstraint("packs > 0 AND price_paise > 0", name="positive_packs_and_price"),
+        CheckConstraint(
+            "(packs IS NULL) = (price_paise IS NULL) AND (packs IS NULL) = (product_id IS NULL)",
+            name="product_with_packs_and_price",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -231,6 +262,15 @@ class CartItem(Base):
     bought_days_ago: Mapped[int | None]
     ownership: Mapped[str] = mapped_column(String(16))
     owner_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    # Added by Saarthi to avoid a fee, and saved with the request of a common item.
+    is_fee_filler: Mapped[bool] = mapped_column(default=False)
+    # What the shop offers for this item. Empty if it was not found, or has no price yet.
+    product_id: Mapped[str | None] = mapped_column(String(64))
+    store_product_id: Mapped[str | None] = mapped_column(String(64))
+    product_name: Mapped[str | None] = mapped_column(String(120))
+    pack_size: Mapped[str | None] = mapped_column(String(40))
+    packs: Mapped[int | None]
+    price_paise: Mapped[int | None]  # for all packs together
 
     request: Mapped[Request] = relationship(lazy="joined")
     owner: Mapped[Member | None] = relationship(lazy="joined")

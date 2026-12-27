@@ -13,6 +13,8 @@ from telegram.ext import Application
 from telegram.request import BaseRequest, RequestData
 
 from saarthi.bot.app import add_handlers
+from saarthi.bot.processor import ChatProcessor
+from saarthi.shops import PracticeShop, Shop
 from tests.fake_sarvam import FakeSarvam
 
 BOT = {"id": 999, "is_bot": True, "first_name": "Saarthi", "username": "saarthi_test_bot"}
@@ -42,6 +44,7 @@ class FakeTelegram(BaseRequest):
         self.actions: list[dict[str, Any]] = []  # such as "typing"
         self.downloads = 0
         self.sarvam = FakeSarvam()
+        self.shop: Shop = PracticeShop()
         self.people: dict[tuple[int, int], dict[str, Any]] = {}
         self.failing: set[str] = set()  # names of methods that Telegram refuses
         self.refused_words = ""  # messages with these words are refused
@@ -52,11 +55,12 @@ class FakeTelegram(BaseRequest):
     # --- Setting up ---
 
     async def start(self) -> None:
-        self.app = Application.builder().token(TOKEN).request(self).get_updates_request(self)
-        self.app = self.app.build()
+        builder = Application.builder().token(TOKEN).request(self).get_updates_request(self)
+        self.app = builder.concurrent_updates(ChatProcessor()).build()
         add_handlers(self.app)
         self.app.bot_data["sarvam"] = self.sarvam
         self.app.bot_data["chat_model"] = self.sarvam.model
+        self.app.bot_data["shop"] = self.shop
         await self.app.initialize()
 
     def set_status(self, user: dict[str, Any], status: str, group: int = GROUP) -> None:
@@ -119,7 +123,7 @@ class FakeTelegram(BaseRequest):
 
     async def _receive(self, content: dict[str, Any]) -> None:
         update = Update.de_json({"update_id": self._next_id(), **content}, self.app.bot)
-        await self.app.process_update(update)
+        await self.app.update_processor.process_update(update, self.app.process_update(update))
 
     def _message(self, user: dict[str, Any], chat: int, **content: Any) -> dict[str, Any]:
         base = {"message_id": self._next_id(), "date": NOW, "chat": _chat(chat), "from": user}

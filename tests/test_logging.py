@@ -29,6 +29,7 @@ def restore_logging() -> Iterator[None]:
 
 async def test_request_addresses_are_not_logged(capsys: pytest.CaptureFixture[str]) -> None:
     setup_logging(TOKEN)
+    logging.getLogger("mcp.client.streamable_http").info("Received session ID: secret")
     transport = httpx.MockTransport(lambda _: httpx.Response(200))
     async with httpx.AsyncClient(transport=transport) as client:
         await client.get(f"https://api.telegram.org/bot{TOKEN}/getMe")

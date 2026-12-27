@@ -22,6 +22,7 @@ def setup_logging(bot_token: str) -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(_HideToken(bot_token))
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
-    # At INFO, httpx logs every request address, and Telegram's addresses contain the token.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # At INFO, httpx logs every request address, and Telegram's addresses contain the token. The
+    # MCP package logs the ID of its connection to a shop.
+    for name in ("httpx", "httpcore", "httpx2", "mcp"):
+        logging.getLogger(name).setLevel(logging.WARNING)

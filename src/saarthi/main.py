@@ -7,9 +7,8 @@ import uvicorn
 from telegram.error import InvalidToken
 
 from saarthi.api.app import create_app
-from saarthi.bot.app import ALLOWED_UPDATES, build_telegram_application
+from saarthi.bot.app import ALLOWED_UPDATES, build_telegram_application, prepare
 from saarthi.config import Settings, get_settings
-from saarthi.db.database import init_db
 from saarthi.logging_setup import setup_logging
 
 
@@ -22,12 +21,12 @@ def _run_bot(settings: Settings) -> None:
 
 
 async def _run_all(settings: Settings) -> None:
-    await init_db()
     bot = build_telegram_application(settings)
     api_server = uvicorn.Server(
         uvicorn.Config(create_app(), host=settings.api_host, port=settings.api_port)
     )
     async with bot:
+        await prepare(bot)
         await bot.start()
         await bot.updater.start_polling(allowed_updates=ALLOWED_UPDATES)
         try:

@@ -25,6 +25,7 @@ class Action(StrEnum):
     MANAGE_STAPLES = "manage_staples"
     ASK_FOR_ITEMS = "ask_for_items"
     MARK_ITEMS = "mark_items"
+    REMOVE_EXTRA_ITEM = "remove_extra_item"
 
 
 _ALLOWED: dict[Action, set[Role]] = {
@@ -35,6 +36,7 @@ _ALLOWED: dict[Action, set[Role]] = {
     Action.MANAGE_STAPLES: {Role.ADMIN},
     Action.ASK_FOR_ITEMS: {Role.COOK, Role.FLATMATE, Role.ADMIN},
     Action.MARK_ITEMS: {Role.FLATMATE, Role.ADMIN},
+    Action.REMOVE_EXTRA_ITEM: {Role.FLATMATE, Role.ADMIN},
 }
 
 _ADMIN_ONLY = (
@@ -49,6 +51,7 @@ _REFUSALS: dict[Action, str] = {
     Action.MANAGE_STAPLES: _ADMIN_ONLY,
     Action.ASK_FOR_ITEMS: "Sorry, this is only for the cook and flatmates who have tapped Join.",
     Action.MARK_ITEMS: "Sorry, only flatmates can say who an item is for.",
+    Action.REMOVE_EXTRA_ITEM: "Sorry, only flatmates can remove the extra item.",
 }
 
 

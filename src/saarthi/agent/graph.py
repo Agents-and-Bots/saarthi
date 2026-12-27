@@ -30,6 +30,7 @@ MAX_ROUNDS = 3  # how often the brain may choose tools for one message
 
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
+    was_asked_again: bool  # after an answer that was cut off
     update: ListUpdate
 
 
@@ -38,11 +39,19 @@ def build_graph(chat_model: BaseChatModel, tools: list[BaseTool]) -> CompiledSta
     brain = chat_model.bind_tools(tools, tool_choice="required").bind(reasoning_effort="none")
     names = {tool.name for tool in tools}
 
-    async def think(state: AgentState) -> dict[str, Any]:
+    async def ask(state: AgentState) -> AIMessage:
         async with sarvam_call(CALL_SECONDS):
-            answer = await brain.ainvoke(state["messages"])
+            return await brain.ainvoke(state["messages"])
+
+    async def think(state: AgentState) -> dict[str, Any]:
+        was_asked_again = state.get("was_asked_again", False)
+        answer = await ask(state)
+        if is_cut_off(answer) and not was_asked_again:  # only once for each message
+            logger.warning("Sarvam's answer was cut off, so it is asked once more")
+            was_asked_again = True
+            answer = await ask(state)
         _require_complete(answer, names)
-        return {"messages": [answer]}
+        return {"messages": [answer], "was_asked_again": was_asked_again}
 
     graph = StateGraph(AgentState, context_schema=Turn)
     graph.add_node("brain", think)
@@ -55,16 +64,19 @@ def build_graph(chat_model: BaseChatModel, tools: list[BaseTool]) -> CompiledSta
     return graph.compile()
 
 
+def is_cut_off(answer: AIMessage) -> bool:
+    return answer.response_metadata.get("finish_reason") == "length"
+
+
 def _require_complete(answer: AIMessage, names: set[str]) -> None:
     """Treat an answer that is cut off, empty or unreadable as a failure, never as silence."""
-    is_cut_off = answer.response_metadata.get("finish_reason") == "length"
     # Arguments that are not valid JSON arrive as {}. Only "ignore" really has no arguments.
     is_readable = any(
         call["name"] in names and (call["args"] or call["name"] == "ignore")
         for call in answer.tool_calls
     )
-    if is_cut_off or not is_readable:
-        logger.warning("Sarvam's answer was %s", "cut off" if is_cut_off else "not usable")
+    if is_cut_off(answer) or not is_readable:
+        logger.warning("Sarvam's answer was %s", "cut off" if is_cut_off(answer) else "not usable")
         raise UnusableAnswer
 
 

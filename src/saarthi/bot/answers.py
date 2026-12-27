@@ -16,10 +16,12 @@ from saarthi.bot.speaking import Speaker
 from saarthi.bot.telegram_tools import answer_tap, continue_after_refusal, replace_buttons
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
+from saarthi.db.models import CartStage
 from saarthi.db.repository import HouseholdRepository
-from saarthi.grocery_list import GroceryList, ListUpdate
+from saarthi.grocery_list import GroceryList, ListUpdate, is_ready
 from saarthi.permissions import Action
 
+NOTHING_TO_TRY = "This list does not wait for prices any more."
 NOT_A_FLATMATE = "This person is not a flatmate any more. Please choose someone else."
 
 
@@ -88,6 +90,27 @@ async def not_mine_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await grocery_list.say_not_mine(grocery_list.find_item(item_id))
         result = await grocery_list.finish()
     await _show_result(update, context, grocery_list, result, _without_item(update, item_id))
+
+
+async def remove_extra_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Remove the item that Saarthi added to avoid a fee."""
+    item_id = int(context.match.group(1))
+    async with _open_list(update, Action.REMOVE_EXTRA_ITEM) as (grocery_list, _):
+        grocery_list.remove_extra(item_id)
+        result = await grocery_list.finish()
+    await _show_result(update, context, grocery_list, result, _without_item(update, item_id))
+
+
+async def try_again_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Ask the shop for prices again, after there were none."""
+    async with _open_list(update, Action.ASK_FOR_ITEMS) as (grocery_list, _):
+        cart = grocery_list.cart
+        has_ready_items = any(is_ready(item) for item in grocery_list.items)
+        if cart is None or cart.stage == CartStage.OPEN or not has_ready_items:
+            raise Refused(NOTHING_TO_TRY)
+    with continue_after_refusal():
+        await answer_tap(update.callback_query, "Trying again.")
+    await Speaker(update.effective_chat, context).post_cart(cart.id)
 
 
 async def _show_result(

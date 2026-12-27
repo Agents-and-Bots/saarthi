@@ -11,9 +11,9 @@ from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE
 from saarthi.db.database import get_engine, get_session_factory
 from saarthi.db.models import Cart, CartItem, Cook, Request
 from saarthi.grocery_list import ALREADY_ANSWERED, NEWER_QUESTION, NOT_ON_LIST
-from tests.fake_sarvam import add
+from tests.fake_sarvam import add, item
 from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, FakeTelegram, person
-from tests.helpers import ask_for, buy_recently, item_states, rows
+from tests.helpers import ask_for, buy_recently, item_states, listed, rows
 
 FOUND = "मिल गया"  # the cook's language is Hindi
 NEEDED = "अब भी चाहिए"
@@ -49,10 +49,9 @@ async def test_cook_is_asked_about_recent_items_in_text_and_voice(home: FakeTele
     [buttons] = question["reply_markup"]["inline_keyboard"]
     assert [b["text"] for b in buttons] == [f"{FOUND}: mustard oil", f"{NEEDED}: mustard oil"]
     assert home.sarvam.spoken == [("hi-IN", expected)]
-    assert grocery_list["text"] == (
-        "Grocery list\n\nCommon:\n- atta\n- tomato\n\n"
-        "Waiting for an answer:\n- mustard oil (Didi: found it or still needed?)"
-    )
+    assert listed(grocery_list["text"], "Common") == ["atta", "tomato"]
+    waiting = "\nWaiting for an answer:\n- mustard oil (Didi: found it or still needed?)\n"
+    assert waiting in grocery_list["text"]
 
 
 async def test_still_needed_keeps_the_item_and_says_it_was_checked(home: FakeTelegram) -> None:
@@ -60,9 +59,9 @@ async def test_still_needed_keeps_the_item_and_says_it_was_checked(home: FakeTel
     await ask_for(home, DIDI, "mustard oil")
     await home.tap_label(DIDI, NEEDED)
     assert await item_states() == [("mustard oil", "needed", "common")]
-    assert home.last_text == (
-        "Grocery list\n\nCommon:\n- mustard oil (bought 1 day ago, but checked and needed)"
-    )
+    assert listed(home.last_text, "Common") == ["mustard oil"]
+    checked = "mustard oil was bought 1 day ago, but the cook checked and it is needed"
+    assert f"\n\nChecked:\n- {checked}\n\n" in home.last_text
     assert "reply_markup" not in home.edits[-1]  # Telegram then removes all buttons
 
 
@@ -134,12 +133,21 @@ async def test_brain_cannot_answer_a_question_that_was_not_asked_yet(home: FakeT
     assert await item_states() == [("mustard oil", "asked", "common")]
 
 
-async def test_asking_again_repeats_the_open_question(home: FakeTelegram) -> None:
+async def test_asking_again_repeats_the_open_owner_question(home: FakeTelegram) -> None:
+    await ask_for(home, DEV, "bread")
+    await ask_for(home, DEV, "bread")
+    assert home.last_text == home.sent[0]["text"]
+    assert await item_states() == [("bread", "clear", "unknown")]
+
+
+@pytest.mark.parametrize("name", ["mustard oil", "Sarson ka tel"])
+async def test_asking_again_after_a_recent_question_means_still_needed(
+    home: FakeTelegram, name: str
+) -> None:
     await buy_recently("Mustard oil")
     await ask_for(home, DIDI, "mustard oil")
-    await ask_for(home, DIDI, "mustard oil")
-    assert home.last_text == home.sent[0]["text"]
-    assert len(await rows(CartItem)) == 1
+    await ask_for(home, DIDI, name)
+    assert await item_states() == [("mustard oil", "needed", "common")]
     await ask_for(home, DEV, "mustard oil", ownership="common", owner_words="for all")
     assert home.last_text == "Dev, this is already on the list: mustard oil."
 
@@ -211,14 +219,14 @@ async def test_one_question_for_all_unclear_items(home: FakeTelegram) -> None:
     question = home.sent[0]
     assert question["text"].endswith("personal? bread, eggs, coffee")
     await home.tap_label(DEV, "Common")
-    assert home.last_text == "Grocery list\n\nCommon:\n- bread\n- eggs\n- coffee"
+    assert listed(home.last_text, "Common") == ["bread", "eggs", "coffee"]
     assert {state[2] for state in await item_states()} == {"common"}
 
 
 async def test_mine_and_for_someone_else(home: FakeTelegram) -> None:
     await ask_for(home, DEV, "bread")
     await home.tap_label(DEV, "Mine")
-    assert "Personal:\n- Dev: bread" in home.last_text
+    assert listed(home.last_text, "Personal, Dev") == ["bread"]
 
     await ask_for(home, DEV, "shampoo")
     count = len(home.sent)
@@ -227,7 +235,7 @@ async def test_mine_and_for_someone_else(home: FakeTelegram) -> None:
     names = [row[0]["text"] for row in home.edits[-1]["reply_markup"]["inline_keyboard"]]
     assert names == ["Aman", "Bela", "Charu", "Dev"]
     await home.tap_label(DEV, "Charu")
-    assert "- Charu: shampoo" in home.last_text
+    assert listed(home.last_text, "Personal, Charu") == ["shampoo"]
 
 
 async def test_owner_is_asked_only_after_still_needed(home: FakeTelegram) -> None:
@@ -422,7 +430,9 @@ async def test_found_item_is_not_added_again_by_the_same_message(
         ("mustard oil", "skipped", "common"),
         ("salt", "clear", "common"),
     ]
-    assert home.texts_since(count) == ["Grocery list\n\nCommon:\n- atta\n- salt"]
+    [cart] = home.texts_since(count)
+    assert listed(cart, "Common") == ["atta", "salt"]
+    assert "oil" not in cart
 
 
 @pytest.mark.parametrize("answer_first", [True, False])
@@ -622,11 +632,11 @@ async def test_list_is_posted_when_other_messages_fail(home: FakeTelegram, statu
     await ask_for(home, DEV, "bread", "milk")
     home.failing |= {"answerCallbackQuery", "editMessageReplyMarkup"}
     await home.tap_label(DEV, "Common")
-    assert "Common:\n- bread" in home.last_text
+    assert listed(home.last_text, "Common") == ["bread"]
 
     home.refused_words = "still needed?]"  # the question to the cook
     await ask_for(home, DIDI, "milk", "salt")
-    assert "- salt" in home.last_text
+    assert listed(home.last_text, "Common") == ["bread", "salt"]
 
 
 # --- Wording ---
@@ -643,13 +653,14 @@ async def test_long_questions_are_shortened(home: FakeTelegram) -> None:
 
 
 async def test_english_is_used_when_the_translation_fails(home: FakeTelegram) -> None:
-    await buy_recently("Mustard oil")
-    for translation in (RuntimeError("secret"), "", "a" * 5000):
+    failures = {"Mustard oil": RuntimeError("secret"), "Salt": "", "Atta": "a" * 5000}
+    for name, translation in failures.items():
+        await buy_recently(name)
         home.sarvam.model.translation = translation
-        await ask_for(home, DIDI, "mustard oil")
+        await ask_for(home, DIDI, name)
     questions = [m["text"] for m in home.sent if "look again" in m["text"]]
-    assert len(questions) == 3
-    assert all(text.startswith("Didi, Mustard oil (2 x 500 ml) was") for text in questions)
+    for name, question in zip(failures, questions, strict=True):
+        assert question.startswith(f"Didi, {name} (2 x 500 ml) was")
 
 
 async def test_flatmate_is_asked_in_their_language_without_a_voice_note(home: FakeTelegram) -> None:
@@ -704,7 +715,7 @@ async def test_personal_items_of_a_flatmate_who_becomes_the_cook_are_asked_again
     ]
     *questions, grocery_list = home.texts_since(count)
     assert [text.split(",")[0] for text in questions] == ["Dev", "Flatmates", "Flatmates"]
-    assert "Personal:\n- Bela: bread" in grocery_list
+    assert listed(grocery_list, "Personal, Bela") == ["bread"]
 
     count = len(home.sent)
     await home.tap(AMAN, f"cook:yes:{CHARU['id']}")  # a repeated tap
@@ -754,3 +765,247 @@ async def test_list_is_not_posted_again_if_a_new_cook_had_no_open_questions(
     count = len(home.sent)
     await home.tap(AMAN, f"cook:yes:{BELA['id']}")
     assert home.texts_since(count) == []
+
+
+# --- Asking again for an item, instead of answering the question ---
+
+
+async def test_asking_again_can_also_give_the_amount(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    await ask_for(home, DIDI, "mustard oil")
+    oil = item("mustard oil", quantity="2", unit="l", amount_words="2 litre")
+    home.sarvam.will([add(oil)])
+    await home.write(DIDI, "dekh liya, khaali hai, 2 litre mustard oil chahiye")
+    [saved] = await rows(CartItem)
+    assert (saved.recent_check, saved.quantity, saved.unit) == ("needed", 2, "l")
+
+
+@pytest.mark.parametrize("name", ["oil", "fortune mustard oil"])
+async def test_similar_name_does_not_answer_the_question(home: FakeTelegram, name: str) -> None:
+    await buy_recently("Mustard oil")
+    await ask_for(home, DIDI, "mustard oil")
+    await ask_for(home, DIDI, name)
+    assert (await item_states())[0] == ("mustard oil", "asked", "common")
+
+
+async def test_another_person_does_not_answer_by_asking(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    await ask_for(home, DIDI, "mustard oil")
+    await ask_for(home, DEV, "mustard oil")
+    assert await item_states() == [
+        ("mustard oil", "asked", "common"),
+        ("mustard oil", "asked", "unknown"),  # Dev may want their own
+    ]
+
+
+async def test_one_message_does_not_answer_its_own_question(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    for_everyone = add("mustard oil", ownership="common", owner_words="sabke liye")
+    home.sarvam.will([for_everyone, add("mustard oil")])
+    await home.write(DEV, "sabke liye mustard oil, mustard oil")
+    assert ("mustard oil", "asked", "common") in await item_states()
+
+
+async def test_item_for_someone_else_is_not_an_answer(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    await ask_for(home, DIDI, "mustard oil")
+    await ask_for(home, DIDI, "mustard oil", **FOR_CHARU)
+    assert await item_states() == [
+        ("mustard oil", "asked", "common"),
+        ("mustard oil", "clear", "Charu"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("words", "state"),
+    [
+        ({"ownership": "common", "owner_words": "sabke liye"}, "common"),
+        (FOR_CHARU, "Charu"),
+    ],
+)
+async def test_asking_again_can_say_who_the_item_is_for(
+    home: FakeTelegram, words: dict[str, Any], state: str
+) -> None:
+    await ask_for(home, DEV, "coffee")  # "common or personal?"
+    count = len(home.sent)
+    await ask_for(home, DEV, "coffee", **words)
+    assert await item_states() == [("coffee", "clear", state)]
+    [cart] = home.texts_since(count)
+    assert "coffee: 1 x" in cart
+
+
+async def test_asking_again_answers_both_questions(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    await ask_for(home, DEV, "mustard oil")
+    oil = item("mustard oil", ownership="common", owner_words="sabke liye")
+    home.sarvam.will([add(oil)])
+    await home.write(DEV, "khatam hai, sabke liye mustard oil")
+    assert await item_states() == [("mustard oil", "needed", "common")]
+    assert listed(home.last_text, "Common") == ["mustard oil"]
+
+
+async def test_owner_said_later_is_compared_with_their_own_stock(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    await buy_recently("Mustard oil", owner=CHARU)
+    await ask_for(home, DEV, "mustard oil")
+    await ask_for(home, DEV, "mustard oil", **FOR_CHARU)
+    assert await item_states() == [("mustard oil", "asked", "Charu")]
+
+
+@pytest.mark.parametrize("people", [(DEV, DIDI), (DIDI, DEV)])
+async def test_undecided_item_joins_the_same_common_item(home: FakeTelegram, people: Any) -> None:
+    for user in people:
+        await ask_for(home, user, "coffee")
+    await ask_for(home, DEV, "coffee", ownership="common", owner_words="sabke liye")
+    assert sorted(await item_states()) == [
+        ("coffee", "clear", "common"),
+        ("coffee", "skipped", "common"),
+    ]
+
+
+async def test_other_people_do_not_decide_by_asking(home: FakeTelegram) -> None:
+    await ask_for(home, DEV, "coffee")
+    await ask_for(home, BELA, "coffee", ownership="common", owner_words="sabke liye")
+    await ask_for(home, DIDI, "coffee")
+    assert await item_states() == [("coffee", "clear", "unknown"), ("coffee", "clear", "common")]
+
+
+async def test_asking_for_common_does_not_decide_the_cooks_undecided_item(
+    home: FakeTelegram,
+) -> None:
+    """Any flatmate may answer this question, but asking for coffee is not an answer to it."""
+    await ask_for(home, DIDI, "coffee", **FOR_CHARU)
+    await home.tap_label(CHARU, "Not mine")
+    await ask_for(home, BELA, "coffee", ownership="common", owner_words="sabke liye")
+    assert await item_states() == [("coffee", "clear", "unknown"), ("coffee", "clear", "common")]
+
+
+async def test_two_items_in_one_message_stay_two(home: FakeTelegram) -> None:
+    home.sarvam.will([add("coffee"), add("coffee", **FOR_CHARU)])
+    await home.write(DEV, "coffee, and coffee for Charu")
+    assert await item_states() == [("coffee", "clear", "unknown"), ("coffee", "clear", "Charu")]
+
+
+# --- Asking for the same item again ---
+
+
+def _some(name: str, amount: str, **who: Any) -> Any:
+    quantity, unit = amount.split()
+    return item(name, quantity=quantity, unit=unit, amount_words=amount, **who)
+
+
+async def _ask_for_some(home: FakeTelegram, user: Any, name: str, amount: str, **who: Any) -> None:
+    home.sarvam.will([add(_some(name, amount, **who))])
+    await home.write(user, f"{amount} {name} chahiye {who.get('owner_words', '')}")
+
+
+async def _amounts() -> list[str]:
+    """Return what is on the list now, such as "atta 5 kg"."""
+    return [
+        f"{i.name} {i.quantity.normalize():f} {i.unit}" if i.quantity else i.name
+        for i in await rows(CartItem)
+        if i.recent_check != "skipped" and not i.is_fee_filler
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "kept"),
+    [
+        ("1 kg", "5 kg", "5 kg"),
+        ("5 kg", "1 kg", "5 kg"),
+        ("900 g", "1 kg", "1 kg"),
+        ("1 kg", "900 g", "1 kg"),
+        ("1 kg", "2 pack", "1 kg"),
+        ("2 pack", "1 kg", "2 pack"),
+    ],
+)
+async def test_joined_item_keeps_the_larger_amount(
+    home: FakeTelegram, first: str, second: str, kept: str
+) -> None:
+    await _ask_for_some(home, DIDI, "atta", first)
+    await _ask_for_some(home, DEV, "atta", second)
+    assert await _amounts() == [f"atta {first}", f"atta {second}"]
+    count = len(home.sent)
+    await home.tap_label(DEV, "Common")
+    assert await _amounts() == [f"atta {kept}"]
+    said, cart = home.texts_since(count)
+    assert said == f"Dev, this is already on the list: atta, {kept}."
+    assert listed(cart, "Common") == ["atta"]
+
+
+async def test_joined_item_gets_the_only_amount(home: FakeTelegram) -> None:
+    await ask_for(home, DIDI, "atta")
+    await _ask_for_some(home, DEV, "atta", "5 kg")
+    await home.tap_label(DEV, "Common")
+    assert await _amounts() == ["atta 5 kg"]
+
+
+async def test_joining_two_own_requests_keeps_the_newer_amount(home: FakeTelegram) -> None:
+    await _ask_for_some(home, DEV, "atta", "5 kg", ownership="common", owner_words="for all")
+    await _ask_for_some(home, DEV, "atta", "1 kg", **FOR_CHARU)
+    await home.tap_label(CHARU, "Not mine")
+    await home.tap_label(DEV, "Common")
+    assert await _amounts() == ["atta 1 kg"]
+
+
+@pytest.mark.parametrize("new", ["5 kg", "500 g", "2 pack"])
+async def test_own_new_amount_replaces_the_old_one(home: FakeTelegram, new: str) -> None:
+    await _ask_for_some(home, DIDI, "atta", "1 kg")
+    count = len(home.sent)
+    home.sarvam.will([add(_some("atta", new), item("salt"))])
+    await home.write(DIDI, f"{new} atta aur salt")
+    assert await _amounts() == [f"atta {new}", "salt"]
+    said, cart = home.texts_since(count)
+    assert said == f"Didi, [this is already on the list: atta, {new}.]"
+    assert listed(cart, "Common") == ["atta", "salt"]
+
+
+async def test_new_amount_alone_changes_the_cart(home: FakeTelegram) -> None:
+    await _ask_for_some(home, DIDI, "atta", "1 kg")
+    count = len(home.sent)
+    await _ask_for_some(home, DIDI, "atta", "10 kg")
+    said, cart = home.texts_since(count)
+    assert "atta, 10 kg" in said
+    assert "2 x Aashirvaad Chakki Atta, 5 kg" in cart
+
+
+@pytest.mark.parametrize(
+    ("asked", "kept"), [("5 kg", "5 kg"), ("500 g", "1 kg"), ("2 pack", "1 kg")]
+)
+async def test_someone_elses_repeat_only_makes_the_amount_larger(
+    home: FakeTelegram, asked: str, kept: str
+) -> None:
+    await _ask_for_some(home, DIDI, "atta", "1 kg")
+    count = len(home.sent)
+    await _ask_for_some(home, DEV, "atta", asked, ownership="common", owner_words="for all")
+    assert await _amounts() == [f"atta {kept}"]
+    assert home.texts_since(count)[0] == f"Dev, this is already on the list: atta, {kept}."
+    assert len(home.sent) == count + (2 if kept == asked else 1)
+
+
+async def test_repeat_without_an_amount_keeps_the_amount(home: FakeTelegram) -> None:
+    await _ask_for_some(home, DIDI, "atta", "1 kg")
+    await ask_for(home, DIDI, "atta")
+    assert await _amounts() == ["atta 1 kg"]
+
+
+async def test_still_needed_also_counts_for_the_joined_item(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    await _ask_for_some(home, DIDI, "mustard oil", "1 l")
+    await _ask_for_some(home, DEV, "mustard oil", "2 l")
+    await home.tap_label(DEV, "Still needed")
+    await home.tap_label(DEV, "Common")
+    assert await item_states() == [
+        ("mustard oil", "skipped", "common"),
+        ("mustard oil", "needed", "common"),
+    ]
+    assert await _amounts() == ["mustard oil 2 l"]
+    assert "Waiting for an answer" not in home.last_text
+
+
+async def test_joined_item_still_waits_if_nobody_has_looked(home: FakeTelegram) -> None:
+    await buy_recently("Mustard oil")
+    await ask_for(home, DIDI, "mustard oil")
+    await ask_for(home, DEV, "mustard oil")
+    await ask_for(home, DEV, "mustard oil", ownership="common", owner_words="for all")
+    assert sorted(state[1] for state in await item_states()) == ["needed", "skipped"]

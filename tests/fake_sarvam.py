@@ -1,5 +1,6 @@
 """A pretend Sarvam. The model answers from a script, so the real graph runs without a network."""
 
+import json
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -40,12 +41,15 @@ def _with_ids(calls: Any) -> list[dict[str, Any]]:
 
 
 class ScriptedModel(BaseChatModel):
-    """Plays Sarvam-105B. With tools it is the agent's brain, without tools it translates."""
+    """Plays Sarvam-105B. It is the agent's brain, marks search results, or translates."""
 
     # What the brain answers: tool calls, a message, a text, or an error. After that it ignores.
     rounds: list[Any] = Field(default_factory=list)
     seen: list[list[BaseMessage]] = Field(default_factory=list)  # what the brain was given
     options: dict[str, Any] = Field(default_factory=dict)  # of the brain's last call
+    # The numbers it marks for each item name. Other items get no usable answer.
+    matches: dict[str, Any] = Field(default_factory=dict)
+    match_calls: list[tuple[str, dict[str, Any]]] = Field(default_factory=list)  # (text, options)
     translations: int = 0
     translation: Any = None  # a text or an error; by default the English text in brackets
 
@@ -60,7 +64,9 @@ class ScriptedModel(BaseChatModel):
         raise AssertionError("Saarthi must not block other work while it waits")
 
     async def _agenerate(self, messages: list[BaseMessage], *_: Any, **options: Any) -> ChatResult:
-        if "tools" in options:
+        if "tools" in options and options["tools"][0]["function"]["name"] == "mark_matches":
+            answer = self._match(messages[-1].content, options)
+        elif "tools" in options:
             self.options = options
             answer = self._think(messages)
         else:
@@ -75,6 +81,14 @@ class ScriptedModel(BaseChatModel):
         if isinstance(answer, list):
             return AIMessage("Thinking aloud, never shown.", tool_calls=_with_ids(answer))
         return AIMessage(answer) if isinstance(answer, str) else answer
+
+    def _match(self, text: str, options: dict[str, Any]) -> AIMessage | Exception:
+        self.match_calls.append((text, options))
+        name = json.loads(text.splitlines()[0].removeprefix("Wanted item: "))
+        answer = self.matches.get(name, AIMessage(""))
+        if isinstance(answer, list):
+            return AIMessage("", tool_calls=_with_ids([("mark_matches", {"numbers": answer})]))
+        return answer
 
     def _translate(self, messages: list[BaseMessage]) -> AIMessage | Exception:
         self.translations += 1

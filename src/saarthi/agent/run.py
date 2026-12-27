@@ -14,6 +14,7 @@ from langsmith.run_helpers import tracing_context
 from saarthi.agent.graph import MAX_ROUNDS, build_graph
 from saarthi.agent.prompt import choose_tools, first_messages
 from saarthi.agent.tools import Turn
+from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import GroceryList, ListUpdate, Person
@@ -50,9 +51,15 @@ async def read_message(
     its answer is not complete.
     """
     async with get_session_factory().begin() as session:
+        household = await HouseholdRepository(session).find_household(group_id)
+        if household is None:
+            return None
+        # Closes a list that is too old. Saved separately, because a database that waits for a save
+        # stops all other flats, and Sarvam can take long.
+        await CartRepository(session).find_open_cart(household.id)
+    async with get_session_factory().begin() as session:
         people = HouseholdRepository(session)
-        household = await people.find_household(group_id)
-        sender = await people.find_person(household.id, user_id) if household else None
+        sender = await people.find_person(household.id, user_id)
         if sender is None:
             return None
         if chat_model is None:

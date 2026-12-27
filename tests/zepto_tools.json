@@ -1,0 +1,135 @@
+[
+ {
+  "name": "get_location_serviceability",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "latitude": {
+     "type": "number"
+    },
+    "longitude": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "latitude",
+    "longitude"
+   ]
+  }
+ },
+ {
+  "name": "search_multiple_products",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "queries": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "pageNumber": {
+     "type": "number",
+     "default": 0
+    }
+   },
+   "required": [
+    "queries"
+   ]
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "sections": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "query": {
+        "type": "string"
+       },
+       "products": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "productVariantId": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "storeProductId": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "cartProductId": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "name": {
+           "type": "string"
+          },
+          "price": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "mrp": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "imageUrl": {
+           "type": "string"
+          },
+          "packSize": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "availableQuantity": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "isAd": {
+           "type": "boolean"
+          },
+          "variantId": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         }
+        }
+       },
+       "totalCount": {
+        "type": "number"
+       }
+      }
+     }
+    },
+    "totalSections": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "sections",
+    "totalSections"
+   ]
+  }
+ }
+]

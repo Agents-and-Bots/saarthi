@@ -30,10 +30,14 @@ _MAX_OTHER_QUANTITY = 1000
 _DOZEN = re.compile("dozen|darjan|दर्जन|डझन|ডজন|டஜன்|డజను|ડઝન|ಡಜನ್|ഡസൻ|ਦਰਜਨ|ଡଜନ")
 _NUMBER = re.compile(r"(\d+(?:\.\d+)?)(?:\s*[/⁄]\s*(\d+))?")
 
-# The model sometimes writes these instead of an item.
+# The model sometimes writes these instead of an item. "चीज़" is left out, as it also means cheese.
 _NOT_ITEM_WORDS = frozenset(
-    "unknown unclear unspecified item items thing things something stuff grocery groceries "
-    "product products that this the some wala woh".split()
+    plain_words(
+        "unknown unclear unspecified item items thing things stuff grocery groceries product "
+        "products nothing something anything everything all it that this these those the some any "
+        "woh wo vo voh vah ye yeh yah kuch kuchh koi bhi sab cheezein saman samaan wala wali "
+        "वो वह वे ये यह कुछ कोई भी सब चीजें चीज़ें सामान वाला वाली"
+    ).split()
 )
 
 

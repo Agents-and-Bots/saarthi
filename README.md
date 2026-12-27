@@ -6,7 +6,7 @@ Your flatmates, your cook and Saarthi share one Telegram group. The cook sends a
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
-> **Status:** Early development. These documents describe the planned design. The code covers the first two build phases: joining and stock, and requests in chat. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
+> **Status:** Early development. These documents describe the planned design. The code covers the first three build phases: joining and stock, requests in chat, and prices with an open cart. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
 
 ---
 
@@ -139,7 +139,18 @@ uv run saarthi api
 uv run saarthi all
 ```
 
-The tests use a pretend Telegram, a pretend Sarvam and a temporary database. They never contact a real service.
+The tests use a pretend Telegram, a pretend Sarvam, a practice shop and a temporary database. They never contact a real service.
+
+The database is the file `saarthi.db`. There are no database updates yet, so **delete an old `saarthi.db`** after the tables have changed, as they did for the cart prices. Everything saved in it is lost.
+
+### Choose a Shop
+
+| Setting in `.env` | What it does |
+| :--- | :--- |
+| `SHOP=practice` (default) | Uses a practice shop with sample products and simple fees. The cart says that the prices are not real. |
+| `SHOP=zepto` | Searches real Zepto products. It also needs `FLAT_LATITUDE` and `FLAT_LONGITUDE`, because Zepto's prices depend on the place. |
+
+Zepto is **read-only**: Saarthi searches products, and has no code to change a Zepto cart or to order. It uses a Zepto login that is already saved on this Mac, and never opens a sign-in page. There is no command to create this login yet. Without it, Saarthi keeps the list and says that it cannot reach the shop.
 
 ### Try It in a Group
 
@@ -156,7 +167,11 @@ The tests use a pretend Telegram, a pretend Sarvam and a temporary database. The
 | *"Mil gaya"* or *"Still needed"* | Answers Saarthi's question about a recently bought item |
 | Normal chat or a forwarded message | Nothing. Saarthi stays silent. |
 
-Saarthi's questions also have buttons, and each personal item on the list has a **Not mine** button. A list closes after 24 hours.
+Saarthi's questions also have buttons, and each personal item has a **Not mine** button. A list closes after 24 hours.
+
+As soon as an item is ready, Saarthi posts a cart with prices, and it updates the prices after every change. Every item, its number of packs and its price is shown, so a very long cart continues in a second message. If a regular item that keeps for long, such as salt, costs at most twice the fee it saves, Saarthi adds it and explains why. Any flatmate can remove it with its button. If the shop cannot be reached, the list is posted without prices and with a **Try again** button. If Saarthi was stopped in the middle, it asks its open questions and posts the list when it starts again.
+
+If you ask for the same item again with another amount, the new amount counts. If someone else asks for the same item, the larger amount stays on the list.
 
 | Command | What it does | Who can use it |
 | :--- | :--- | :--- |
@@ -174,6 +189,7 @@ src/saarthi/
 ├── main.py           # Starts the bot, the web server, or both
 ├── permissions.py    # Who may do what
 ├── grocery_list.py   # Rules of the open list: who may answer, and what happens next
+├── money.py          # Writes paise as rupees
 ├── languages.py      # Languages a person can choose
 ├── agent/            # The LangGraph agent
 │   ├── graph.py      # Its steps: brain, tools, questions
@@ -187,18 +203,27 @@ src/saarthi/
 ├── api/              # Web server with a health check
 ├── bot/              # Telegram messages, commands and buttons
 ├── db/               # Tables, database connection, and reading and saving data
-├── domain/           # Item names, recent-order check, and price comparison (not used yet)
-├── mcp_clients/      # Zepto and Swiggy Instamart connections (not used by the bot yet)
+├── domain/           # Item names, amounts and the recent-order check
+├── shops/            # The practice shop and Zepto: search products and price a cart
+├── pricing/          # From a list to a priced cart
+│   ├── matching.py   # Sarvam marks which search results are the wanted item
+│   ├── packs.py      # Reads pack sizes such as "2 x 500 g"
+│   ├── choosing.py   # Chooses the product and the number of packs
+│   ├── offer.py      # Prices the cart and finds an extra item that avoids a fee
+│   └── reprice.py    # Reads the list, asks the shop and saves the prices
 └── sarvam/           # Sarvam AI connection: chat model, speech to text, text to speech
 ```
 
 ### What the Current Code Does Not Do Yet
 
-The bot can set up a flat, read requests by text and voice note, ask its questions, and keep one open grocery list. These parts are still missing:
+The bot can set up a flat, read requests by text and voice note, ask its questions, and post one open cart with prices. These parts are still missing:
 
-- The list has no prices, and nothing can be ordered from it.
+- Nothing can be ordered from the cart.
+- With Zepto, the fees are not known, because Zepto only shows them in a real cart. So there is no extra item to avoid a fee either.
+- It uses one shop and does not compare prices.
+- It understands common pack sizes only. If a size is not clear, the item is shown as not found. If an amount would need more than 20 packs, the cart says that it is too large. An amount in pieces is turned into a weight with rough numbers, such as 100 g for an onion.
 - The stock list stays empty, because no orders can be placed yet. So the recent-order check finds nothing in real use.
-- Items cannot be removed, and their amounts cannot be changed, by chat.
+- Items cannot be removed by chat. Their amount only changes if someone asks for the same item again.
 - It has no shop accounts, weekly buyer, orders, cost splits, settlement or savings.
 - It cannot match a name written in two scripts, such as "Charu" and "चारू", so it asks who the item is for.
 - It takes a flatmate's name in a request as the owner, even if the sentence means something else, such as "for Charu's friend". Charu can then tap **Not mine**.
@@ -206,8 +231,7 @@ The bot can set up a flat, read requests by text and voice note, ask its questio
 - A guest with the same first name as a flatmate is taken for the flatmate.
 - If two flatmates have the same name, their buttons look the same.
 - If a Telegram group changes into a supergroup while people use both, a list started in the newer one can be lost.
-- It reads one message at a time, so while Sarvam works on a message, the next one waits.
-- Shop prices in `mcp_clients/` are sample data. The live Zepto and Swiggy connections do not work yet.
+- In one flat, it reads one message at a time, so while Sarvam or the shop works on a message, the next one waits. With Zepto this can take up to a minute or two. Other flats do not wait.
 - A flatmate cannot leave the flat, and the admin role cannot be passed on.
 
 **Do not use it for real orders yet.**

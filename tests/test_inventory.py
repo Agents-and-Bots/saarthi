@@ -4,7 +4,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from saarthi.domain.inventory import check_recent_inventory, names_match, normalize_item_name
+from saarthi.domain.inventory import (
+    check_recent_inventory,
+    names_match,
+    normalize_item_name,
+    spoils_soon,
+)
 from saarthi.domain.schemas import InventorySnapshot, RequestedItem
 
 
@@ -24,7 +29,6 @@ def test_catches_recently_bought_duplicate_and_keeps_needed_items() -> None:
             unit="L",
             last_purchased_at=now - timedelta(days=3),
             estimated_days_supply=14,
-            last_price_inr=300.0,
             ordered_by="Aryan",
         ),
         InventorySnapshot(
@@ -34,7 +38,6 @@ def test_catches_recently_bought_duplicate_and_keeps_needed_items() -> None:
             unit="kg",
             last_purchased_at=now - timedelta(days=6),
             estimated_days_supply=4,
-            last_price_inr=50.0,
             ordered_by="Medhansh",
         ),
     ]
@@ -52,8 +55,6 @@ def test_catches_recently_bought_duplicate_and_keeps_needed_items() -> None:
     hit = result.duplicate_hits[0]
     assert hit.inventory_display_name == "Fortune Mustard Oil"
     assert hit.days_since_purchase == 3
-    assert hit.estimated_saved_inr == 300.0
-    assert result.total_duplicate_savings_inr == 300.0
 
 
 def _bought(name: str, days: int) -> InventorySnapshot:
@@ -68,6 +69,11 @@ def _bought(name: str, days: int) -> InventorySnapshot:
 @pytest.mark.parametrize("name", ["atta", "Aata", "flour", "Wheat flour", "whole wheat flour"])
 def test_wheat_flour_and_atta_are_the_same_item(name: str) -> None:
     assert normalize_item_name(name) == "whole wheat atta"
+
+
+@pytest.mark.parametrize("name", ["matar", "मटर", "hara matar", "Green Peas", "peas"])
+def test_peas_and_matar_are_the_same_item(name: str) -> None:
+    assert normalize_item_name(name) == "pea"
 
 
 def test_names_in_other_scripts_are_kept() -> None:
@@ -148,3 +154,22 @@ def test_newest_matching_purchase_counts() -> None:
     stock = [_bought("Old brand mustard oil", 12), _bought("Fortune mustard oil", 2)]
     [hit] = check_recent_inventory([RequestedItem(name="mustard oil")], stock).duplicate_hits
     assert hit.days_since_purchase == 2
+
+
+@pytest.mark.parametrize(
+    "name",
+    "milk, doodh, Amul Buttermilk, lassi, tofu, mushrooms, dosa batter, green peas, beans, "
+    "curry leaves, palak, methi, mangoes, strawberries, fruits, mutton, fish, ice cream, aloo, "
+    "hari mirch, eggs".split(", "),
+)
+def test_items_that_spoil_soon(name: str) -> None:
+    assert spoils_soon(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    "Salt, Toor dal, Poha, Tea, Detergent, Dishwash gel, rice, atta, sugar, peanuts, सोडा, 🥛, "
+    "toilet cleaner, soap".split(", "),
+)
+def test_items_that_keep(name: str) -> None:
+    assert not spoils_soon(name)

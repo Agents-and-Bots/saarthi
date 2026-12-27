@@ -9,12 +9,13 @@ from httpx import ConnectError
 from sqlalchemy import update
 
 from saarthi.agent.graph import MAX_ROUNDS
+from saarthi.agent.tools import NAME_ITEMS_FIRST
 from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE, NOT_READ, SARVAM_IS_DOWN
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, CartItem, Request
 from tests.fake_sarvam import add, cut_off, item
 from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, OTHER_BOT, FakeTelegram, person
-from tests.helpers import ask_for, buy_recently, item_states, rows
+from tests.helpers import ask_for, buy_recently, item_states, listed, rows
 
 DOZEN = (12, "piece")
 TWO = (2, "pack")
@@ -35,11 +36,8 @@ async def test_flatmate_asks_for_clear_and_unclear_items(home: FakeTelegram) -> 
     question, grocery_list = home.sent
     assert question["text"] == "Dev, is this common (for the whole flat) or personal? coffee"
     assert question["entities"][0]["user"]["id"] == DEV["id"]
-    assert grocery_list["text"] == (
-        "Grocery list\n\n"
-        "Personal:\n- Charu: shampoo\n\n"
-        "Waiting for an answer:\n- coffee, 2 pack (Dev: common or personal?)"
-    )
+    assert listed(grocery_list["text"], "Personal, Charu") == ["shampoo"]
+    assert "\nWaiting for an answer:\n- coffee (Dev: common or personal?)" in grocery_list["text"]
     assert grocery_list["entities"][0]["user"]["id"] == CHARU["id"]
 
     [request] = await rows(Request)
@@ -68,7 +66,7 @@ async def test_cook_items_are_common_unless_a_flatmate_is_named(home: FakeTelegr
         ("soap", "clear", "Bela"),
     ]
     [grocery_list] = home.sent
-    assert "Common:\n- atta\n- tomato" in grocery_list["text"]
+    assert listed(grocery_list["text"], "Common") == ["atta", "tomato"]
     [request] = await rows(Request)
     assert (request.source, request.cook.name, request.member) == ("cook", "Didi", None)
 
@@ -466,7 +464,13 @@ async def test_items_written_as_text_are_read(home: FakeTelegram) -> None:
     assert [state[0] for state in await item_states()] == ["atta", "salt"]
 
 
-@pytest.mark.parametrize("name", ["unknown", "Item", "things", "unknown item", "something"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        *["unknown", "Item", "things", "unknown item", "something", "nothing", "everything"],
+        *["anything", "it", "that", "this", "thing", "that thing", "वो", "woh", "kuch", "वो चीज़ें"],
+    ],
+)
 async def test_names_that_are_not_items_lead_to_a_question(home: FakeTelegram, name: str) -> None:
     home.sarvam.will([add(name)], [("reply", {"text": "क्या खत्म हुआ?"})])
     await home.write(DIDI, "woh wala khatam ho gaya")
@@ -499,7 +503,7 @@ async def test_plain_text_next_to_an_item_is_not_lost_silently(home: FakeTelegra
 )
 async def test_unusable_answers_are_always_announced(home: FakeTelegram, answer: Any) -> None:
     for _ in range(2):
-        home.sarvam.will(answer)
+        home.sarvam.will(answer, answer)  # an answer that is cut off is asked for once more
         await home.write(DIDI, "atta khatam")
     assert [message["text"] for message in home.sent] == [NOT_READ, NOT_READ]
     assert await rows(Cart) == await rows(CartItem) == []
@@ -507,13 +511,13 @@ async def test_unusable_answers_are_always_announced(home: FakeTelegram, answer:
 
 async def test_outage_is_announced_after_an_unusable_answer(home: FakeTelegram) -> None:
     for answer in (cut_off(add("atta")), ConnectError("no network")):
-        home.sarvam.will(answer)
+        home.sarvam.will(answer, answer)
         await home.write(DIDI, "atta khatam")
     assert [message["text"] for message in home.sent] == [NOT_READ, SARVAM_IS_DOWN]
 
 
 async def test_cut_off_correction_saves_nothing(home: FakeTelegram) -> None:
-    home.sarvam.will([add("atta"), add("unknown")], cut_off(add("salt")))
+    home.sarvam.will([add("atta"), add("unknown")], cut_off(add("salt")), cut_off(add("salt")))
     await home.write(DIDI, "atta aur namak khatam")
     assert home.last_text == NOT_READ
     assert await rows(CartItem) == []
@@ -578,7 +582,7 @@ async def test_two_flatmates_can_each_want_the_same_unclear_item(home: FakeTeleg
     await ask_for(home, BELA, "bread")
     await home.tap_label(DEV, "Common", nth=0)
     await home.tap_label(BELA, "Common")
-    assert "Common:\n- bread" in home.last_text
+    assert listed(home.last_text, "Common") == ["bread"]
     assert home.last_text.count("bread") == 1
 
 
@@ -619,13 +623,45 @@ async def test_empty_and_repeating_replies_are_not_sent(home: FakeTelegram, text
     assert home.sent == []
 
 
+FIRST = ("reply", {"text": "Kitna atta?"})
+SECOND = ("reply", {"text": "Kya chahiye?"})
+
+
+async def test_question_instead_of_items_is_sent_back(home: FakeTelegram) -> None:
+    """The real model asked how much atta is needed, and then nothing was saved."""
+    home.sarvam.will([FIRST, SECOND], [add("atta", "salt")])
+    await home.write(DIDI, "atta aur namak khatam ho gaye")
+    assert home.sarvam.model.tool_results == f"{NAME_ITEMS_FIRST}\n{NAME_ITEMS_FIRST}"
+    [cart] = home.sent
+    assert listed(cart["text"], "Common") == ["atta", "salt"]
+
+
+@pytest.mark.parametrize(
+    ("then", "sent"),
+    [([("ignore", {})], "Kitna atta?"), ([SECOND], "Kya chahiye?"), ([SECOND, FIRST], None)],
+)
+async def test_question_is_sent_back_only_once(
+    home: FakeTelegram, then: list[Any], sent: str | None
+) -> None:
+    home.sarvam.will([FIRST], then, [add("atta")])
+    await home.write(DEV, "woh wala khatam ho gaya")
+    assert [m["text"] for m in home.sent] == [f"Dev, {sent or 'Kya chahiye?'}"]
+    assert len(home.sarvam.model.seen) == 2
+    assert await rows(CartItem) == []
+
+
+async def test_question_with_items_is_not_sent_back(home: FakeTelegram) -> None:
+    home.sarvam.will([add("atta"), FIRST])
+    await home.write(DIDI, "atta aur woh wala")
+    assert len(home.sarvam.model.seen) == 1
+
+
 async def test_list_and_reply_are_both_sent(home: FakeTelegram) -> None:
     home.sarvam.will([("reply", {"text": "Kaunsa tel?"}), add("atta")])
     await home.write(DIDI, "atta aur tel")
-    assert [message["text"] for message in home.sent] == [
-        "Grocery list\n\nCommon:\n- atta",
-        "Didi, Kaunsa tel?",
-    ]
+    cart, reply = [message["text"] for message in home.sent]
+    assert listed(cart, "Common") == ["atta"]
+    assert reply == "Didi, Kaunsa tel?"
 
 
 async def test_cook_gets_a_voice_note_with_a_reply(home: FakeTelegram) -> None:
@@ -655,7 +691,12 @@ async def test_very_long_lists_still_fit_in_telegram(home: FakeTelegram) -> None
     names = [f"🥛 {'very ' * 10}{number}" for number in range(35)]
     for user in (DEV, BELA, DIDI):
         await ask_for(home, user, *names)
-    assert "...and" in home.sent[-2]["text"]
+    # Nothing is left out. The pretend Telegram checks the length of each message.
+    parts = [m["text"] for m in home.sent if m["text"].endswith(")") and "\n\n(Part " in m["text"]]
+    last_cart = parts[parts.index(next(p for p in reversed(parts) if "(Part 1 of" in p)) :]
+    text = "".join(last_cart)
+    assert all(f"- {item.name}" in text for item in await rows(CartItem))
+    assert f"(Part {len(last_cart)} of {len(last_cart)})" in last_cart[-1]
     assert len(await rows(CartItem)) == 90  # 30 for each message
     assert LIST_MAY_BE_INCOMPLETE in home.last_text
 
@@ -744,8 +785,8 @@ async def test_old_list_is_closed_and_not_used_again(home: FakeTelegram) -> None
     async with get_session_factory().begin() as session:
         await session.execute(update(Cart).values(opened_at=datetime.now(UTC) - timedelta(days=1)))
     await ask_for(home, DIDI, "atta")
-    assert [cart.stage for cart in await rows(Cart)] == ["cancelled", "collecting"]
-    assert home.last_text == "Grocery list\n\nCommon:\n- atta"
+    assert [cart.stage for cart in await rows(Cart)] == ["cancelled", "open"]
+    assert home.last_text.count("atta") == 1
 
 
 async def test_flats_do_not_share_a_list(home: FakeTelegram) -> None:
@@ -759,3 +800,36 @@ async def test_flats_do_not_share_a_list(home: FakeTelegram) -> None:
     assert "atta" not in home.last_text
     assert '"atta"' not in home.sarvam.model.seen[-1][0].content
     assert len(await rows(Cart)) == 2
+
+
+# --- An answer that was cut off ---
+
+
+async def test_cut_off_answer_is_asked_for_once_more(home: FakeTelegram) -> None:
+    home.sarvam.will(cut_off(add("atta")), [add("atta")])
+    await home.write(DIDI, "atta khatam")
+    assert await item_states() == [("atta", "clear", "common")]
+    first, second = home.sarvam.model.seen[:2]
+    assert first == second
+
+
+async def test_cut_off_answer_is_not_asked_for_a_third_time(home: FakeTelegram) -> None:
+    home.sarvam.will(cut_off(add("atta")), cut_off(add("atta")), [add("atta")])
+    await home.write(DIDI, "atta khatam")
+    assert await item_states() == []
+    assert len(home.sarvam.model.seen) == 2
+
+
+async def test_second_try_is_only_given_once_for_a_message(home: FakeTelegram) -> None:
+    atta, salt = add("atta"), add("salt")
+    home.sarvam.will(cut_off(atta), [atta, add("unknown")], cut_off(salt), [salt])
+    await home.write(DIDI, "atta khatam")
+    assert await item_states() == []
+    assert len(home.sarvam.model.seen) == 3
+
+
+async def test_outage_is_not_tried_again(home: FakeTelegram) -> None:
+    home.sarvam.will(ConnectError("no network"), [add("atta")])
+    await home.write(DIDI, "atta khatam")
+    assert await item_states() == []
+    assert len(home.sarvam.model.seen) == 1

@@ -5,7 +5,6 @@ raises Refused if the person may not do something. Nothing is saved until the ca
 """
 
 from dataclasses import dataclass, field
-from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +21,7 @@ from saarthi.db.models import (
     RecentCheck,
     Request,
 )
+from saarthi.domain.amounts import Amount, combine_amounts
 from saarthi.domain.inventory import check_recent_inventory, names_match, normalize_item_name
 from saarthi.domain.schemas import InventorySnapshot, RequestedItem
 from saarthi.permissions import Action, Refused, Role, refusal
@@ -52,10 +52,11 @@ class Question:
 class ListUpdate:
     """What the group should be told after a message or a button tap."""
 
-    changed: bool
+    must_post: bool  # the list changed, or the group has not seen all of it
     items: list[CartItem]  # everything on the list now
     questions: list[Question]
-    already_listed: list[str]
+    already_listed: list[CartItem]  # asked for again, or joined with the same item
+    cart_id: int | None  # None if the flat has no open list
 
 
 # --- Facts about one item ---
@@ -113,23 +114,26 @@ class GroceryList:
 
     carts: CartRepository
     household: Household
-    person: Person
+    person: Person | None  # None after a restart, when nobody asked for anything
     cart: Cart | None
-    all_items: list[CartItem]
+    all_items: list[CartItem]  # what people asked for
+    extra_items: list[CartItem]  # what Saarthi added to avoid a fee
     new_request: Request | None = None  # the message being read now, once it adds an item
     _changed: bool = False
     _touched: list[CartItem] = field(default_factory=list)  # may need a question now
-    _already_listed: list[str] = field(default_factory=list)
+    _already_listed: list[CartItem] = field(default_factory=list)
     _answered: list[CartItem] = field(default_factory=list)  # found or needed, in this message
 
     @classmethod
     async def load(
-        cls, session: AsyncSession, household: Household, person: Person
+        cls, session: AsyncSession, household: Household, person: Person | None
     ) -> "GroceryList":
         carts = CartRepository(session)
         cart = await carts.find_open_cart(household.id)
         items = await carts.list_items(cart) if cart else []
-        return cls(carts, household, person, cart, items)
+        asked_for = [item for item in items if not item.is_fee_filler]
+        extra = [item for item in items if item.is_fee_filler]
+        return cls(carts, household, person, cart, asked_for, extra)
 
     @property
     def items(self) -> list[CartItem]:
@@ -156,7 +160,7 @@ class GroceryList:
     async def add(
         self,
         name: str,
-        amount: tuple[Decimal, str] | None,
+        amount: Amount | None,
         ownership: Ownership,
         owner: Member | None,
         message_text: str,
@@ -167,9 +171,15 @@ class GroceryList:
             item.canonical_name == key and _has_stock_of(item, owner) for item in self._answered
         ):
             return  # "found the oil" already says what to do with the oil
-        for item in self.items:
-            if item.canonical_name == key and self._is_repeat(item, ownership, owner):
-                self._already_listed.append(item.name)
+        same_name = [item for item in self.items if item.canonical_name == key]
+        for item in same_name:
+            if self._is_answer(item, ownership, owner):
+                await self._take_answer(item, amount, ownership, owner)
+                return
+        for item in same_name:
+            if self._is_repeat(item, ownership, owner):
+                self._change_amount(item, amount)
+                self._already_listed.append(item)
                 if self.is_own_request(item):
                     self._touched.append(item)  # asks an open question again
                 return
@@ -189,6 +199,42 @@ class GroceryList:
         await self.carts.session.flush()
         self.all_items.append(item)
         self._mark_changed(item)
+
+    def _is_answer(self, item: CartItem, ownership: Ownership, owner: Member | None) -> bool:
+        """Check if asking again for this item answers an open question about it.
+
+        After "is it still needed?" it means that it is. After "common or personal?", it can say
+        who the item is for. A question that this same message has just caused does not count,
+        because nobody has seen it yet.
+        """
+        if item.request is self.new_request:
+            return False
+        says_who = ownership != Ownership.UNKNOWN
+        if says_who and item.ownership == Ownership.UNKNOWN:
+            return self.is_own_request(item) and self.can_mark(item)
+        is_same_purpose = not says_who or is_for(item, ownership, owner)
+        return is_same_purpose and self.can_answer_recent(item)
+
+    async def _take_answer(
+        self,
+        item: CartItem,
+        amount: Amount | None,
+        ownership: Ownership,
+        owner: Member | None,
+    ) -> None:
+        self._change_amount(item, amount)
+        if waits_for_recent_answer(item):
+            await self.answer_recent(item, still_needed=True)
+        if item.ownership == Ownership.UNKNOWN and ownership != Ownership.UNKNOWN:
+            await self._set_owner(item, ownership, owner)
+
+    def _change_amount(self, item: CartItem, new: Amount | None) -> None:
+        """Use the amount that somebody says when they ask for an item again."""
+        old = _amount_of(item)
+        amount = combine_amounts(old, new, is_correction=self.is_own_request(item))
+        if amount != old:
+            item.quantity, item.unit = amount
+            self._changed = True
 
     def _is_repeat(self, item: CartItem, ownership: Ownership, owner: Member | None) -> bool:
         # Two people may each want their own, so an undecided item is only a repeat for its sender.
@@ -313,18 +359,39 @@ class GroceryList:
         item.owner_member_id = owner.id if owner else None
         if has_other_stock:  # an earlier answer was about the other stock
             await self._check_recent(item)
-        if ownership != Ownership.UNKNOWN and self._is_listed_twice(item):
-            item.recent_check = RecentCheck.SKIPPED
-            self._already_listed.append(item.name)
         self._mark_changed(item)
+        if ownership != Ownership.UNKNOWN:
+            for other in self.items:
+                is_same_item = other.canonical_name == item.canonical_name
+                if other is not item and is_same_item and is_for(other, ownership, owner):
+                    self._join(item, other)
+                    return
 
-    def _is_listed_twice(self, item: CartItem) -> bool:
-        return any(
-            other is not item
-            and other.canonical_name == item.canonical_name
-            and is_for(other, item.ownership, item.owner)
-            for other in self.items
+    def _join(self, item: CartItem, other: CartItem) -> None:
+        """Keep only one of two items that are the same and for the same person."""
+        kept, left_out = other, item
+        if item.recent_check == RecentCheck.NEEDED and waits_for_recent_answer(other):
+            kept, left_out = item, other  # somebody has already looked for it
+        first, second = sorted((item, other), key=lambda one: one.id)
+        is_correction = is_same_person(
+            who_answers_recent(first.request), who_answers_recent(second.request)
         )
+        amount = combine_amounts(_amount_of(first), _amount_of(second), is_correction)
+        kept.quantity, kept.unit = amount or (None, None)
+        left_out.recent_check = RecentCheck.SKIPPED
+        self._already_listed.append(kept)
+
+    # --- The extra item that avoids a fee ---
+
+    def remove_extra(self, item_id: int) -> None:
+        """Leave out the extra item. It stays saved as skipped, so no other one is suggested."""
+        self._require_flatmate(Action.REMOVE_EXTRA_ITEM)
+        for item in self.extra_items:
+            if item.id == item_id and is_on_list(item):
+                item.recent_check = RecentCheck.SKIPPED
+                self._changed = True
+                return
+        raise Refused(NOT_ON_LIST)
 
     # --- Checks and results ---
 
@@ -332,9 +399,9 @@ class GroceryList:
     def _is_flatmate(self) -> bool:
         return isinstance(self.person, Member)
 
-    def _require_flatmate(self) -> None:
+    def _require_flatmate(self, action: Action = Action.MARK_ITEMS) -> None:
         role = Role(self.person.role) if self._is_flatmate else Role.COOK
-        if reason := refusal(role, Action.MARK_ITEMS):
+        if reason := refusal(role, action):
             raise Refused(reason)
 
     def _may_answer(self, person: Person | None) -> bool:
@@ -352,12 +419,26 @@ class GroceryList:
         self._touched.append(item)
 
     async def finish(self) -> ListUpdate:
-        """Decide which questions to ask now, and close the list if nothing is left on it."""
+        """Decide which questions to ask now, and close the list if nothing is left on it.
+
+        A changed list goes back to collecting, because its old prices do not count any more.
+        """
         questions = self._next_questions()
-        if self._changed and not self.items:
-            self.cart.stage = CartStage.CANCELLED
+        # A question also brings back a list that the group has not seen completely.
+        must_post = self._changed or bool(questions and not self.cart.is_posted)
+        if self._changed or questions:
+            self.cart.is_posted = False
+        if self._changed:
+            self.cart.stage = CartStage.COLLECTING if self.items else CartStage.CANCELLED
+            self.cart.forget_prices()
         await self.carts.session.flush()
-        return ListUpdate(self._changed, self.items, questions, self._already_listed)
+        cart_id = self.cart.id if self.cart else None
+        return ListUpdate(must_post, self.items, questions, self._already_listed, cart_id)
+
+    async def ask_again(self) -> ListUpdate:
+        """Return all open questions, because the group may not have seen them."""
+        self._touched = self.items
+        return await self.finish()
 
     def _next_questions(self) -> list[Question]:
         questions = []
@@ -377,6 +458,10 @@ class GroceryList:
                     Question(QuestionKind.OWNER, request, unclear, person, request.owner_question)
                 )
         return questions
+
+
+def _amount_of(item: CartItem) -> Amount | None:
+    return None if item.quantity is None else (item.quantity, item.unit)
 
 
 def _ownership_for(owner: Member | None) -> Ownership:

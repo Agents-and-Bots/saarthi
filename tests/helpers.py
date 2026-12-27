@@ -1,5 +1,6 @@
 """Saves purchases, makes requests, and reads saved data back from the database in a new session."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -63,3 +64,10 @@ async def item_states() -> list[tuple[str, str, str]]:
         (i.name, i.recent_check, i.owner.name if i.owner else i.ownership)
         for i in await rows(CartItem)
     ]
+
+
+def listed(message: str, heading: str) -> list[str]:
+    """Return the item names under a heading, such as "Common" or "Personal, Charu"."""
+    [part] = [p for p in message.split("\n\n") if p.startswith(f"{heading}:")]
+    lines = [line.removeprefix("- ") for line in part.splitlines() if line.startswith("- ")]
+    return [re.split(r": \d+ x | \(", line)[0] for line in lines]

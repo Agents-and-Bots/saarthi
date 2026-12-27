@@ -1,6 +1,7 @@
 """Application settings loaded from environment variables or .env."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -17,12 +18,10 @@ class Settings(BaseSettings):
     # Telegram
     telegram_bot_token: str = ""
 
-    # Quick-Commerce MCPs
-    swiggy_instamart_mcp_url: str = "https://mcp.swiggy.com/im"
-    swiggy_instamart_mcp_token: str = ""
-    zepto_mcp_url: str = ""
-    zepto_mcp_token: str = ""
-    use_mock_mcp: bool = True
+    # The shop. Zepto also needs the place of the flat, because it only searches nearby.
+    shop: Literal["practice", "zepto"] = "practice"
+    flat_latitude: float | None = None
+    flat_longitude: float | None = None
 
     # Database & HTTP Server
     database_url: str = "sqlite+aiosqlite:///./saarthi.db"

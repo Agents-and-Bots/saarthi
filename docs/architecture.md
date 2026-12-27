@@ -98,7 +98,6 @@ flowchart TD
 | `add_items` | Adds all items from the message, with amounts and who they are for | Compares every item with recent orders |
 | `answer_recent_check` | Saves "found it" or "still needed" | Only the person who was asked can answer |
 | `mark_item` | Changes who an item is for | Only flatmates can do this, not the cook |
-| `search_products` | Finds products and prices in the shop | Search only |
 | `reply` | Asks a short question when a request is unclear | Sends only to this flat's group |
 | `ignore` | Does nothing, because the message is normal chat | – |
 
@@ -110,6 +109,8 @@ flowchart TD
 2. The words really say who the item is for: exactly one flatmate's name, a word such as "me" or "mine", or a phrase such as "for everyone".
 
 If a check fails, the amount stays empty, or Saarthi asks who the item is for. Code cannot compare a name written in two different scripts, such as "Charu" and "चारू", so Saarthi asks in that case too.
+
+**Code searches the shop, not the agent.** When the list is ready, code searches for every item. Sarvam only marks which results really match, and code then chooses the product, the number of packs and the price.
 
 **Code decides when to ask a question**, so the agent cannot forget one. Sarvam only writes the words of the question, in the person's language.
 

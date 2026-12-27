@@ -65,8 +65,10 @@ Saarthi checks both shops at the same time, using **this week's buyer's accounts
 
 - **Right product:** the shop's search also returns things nobody asked for, such as chocolate milk for "milk". The agent marks which results really match. Code then chooses from those.
 - **Right amount for the flat:** if the request gives an amount, code finds the packs that cover it. If not, "atta" becomes a suitable amount for the number of flatmates, from a small table of common items. A personal item is sized for one person.
+- **Fair price:** if an amount is known, code chooses the cheapest way to cover it. Otherwise it skips products that cost more than the middle price of the matching ones, so "shampoo" does not become the most expensive bottle.
 - **Preferred brands:** a preferred brand is chosen first, if it is in stock and matches.
-- **Not available:** if nothing matches or there is not enough stock, the item is shown as "not found" and the rest of the cart continues.
+- **Not available:** if nothing matches or there is not enough stock, the cart says so and the rest continues.
+- **Nothing hidden:** the cart shows every product it charges for, with the number of packs and the price.
 - **Fair price comparison:** prices are compared per kg or litre, so a small pack does not look cheaper than it is.
 - **Coupons:** available coupons are included.
 - **Real total:** Saarthi compares the final amount to pay, including delivery, handling and small-cart fees.

@@ -104,6 +104,25 @@ def telegram_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def that_fit(parts: list[str], max_length: int) -> list[str]:
+    """Return the first parts that fit when they are joined. The very first one is always kept."""
+    shown: list[str] = []
+    length = 0
+    for part in parts:
+        length += telegram_length(part) + 2
+        if shown and length > max_length:
+            break
+        shown.append(part)
+    return shown
+
+
+def join_short(parts: list[str], max_length: int) -> str:
+    """Join parts with commas. If the text would be too long, say how many are left out."""
+    shown = that_fit(parts, max_length)
+    hidden = len(parts) - len(shown)
+    return ", ".join([*shown, f"and {hidden} more"] if hidden else shown)
+
+
 def tag_person(user_id: int, name: str, offset: int = 0) -> MessageEntity:
     """Tag a person whose name is in a message. This also works without a username."""
     user = User(id=user_id, first_name=name, is_bot=False)

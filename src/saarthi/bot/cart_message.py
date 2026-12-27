@@ -1,0 +1,121 @@
+"""Writes the priced cart. Everything that the total contains is shown."""
+
+from saarthi.bot.buttons import not_mine_button, remove_extra_button
+from saarthi.bot.drafts import Draft, Line, Section, write_drafts
+from saarthi.bot.list_message import describe_days, describe_question
+from saarthi.db.models import Cart, CartItem, Member, Ownership, RecentCheck
+from saarthi.domain.amounts import describe_amount
+from saarthi.grocery_list import is_ready
+from saarthi.money import format_rupees
+from saarthi.permissions import Role
+from saarthi.pricing.choosing import MAX_PACKS, Problem
+from saarthi.pricing.reprice import CartView
+from saarthi.shops import Shop
+
+QUESTION = "Does anyone want to add something?"
+# If the cart needs more than one message, product names are first made shorter.
+PRODUCT_NAME_LENGTHS = (50, 25, 12)
+
+
+def write_cart(view: CartView, shop: Shop) -> list[Draft]:
+    """Return one message, or more if everything does not fit in one."""
+    tries = [write_drafts(_sections(view, shop, length)) for length in PRODUCT_NAME_LENGTHS]
+    return next((drafts for drafts in tries if len(drafts) == 1), tries[0])
+
+
+def _sections(view: CartView, shop: Shop, name_length: int) -> list[Section]:
+    ready = [item for item in view.items if is_ready(item)]
+    found = [item for item in ready if item.packs]
+    sections = [_title(view.cart, shop, bool(found))]
+
+    common = [item for item in found if item.ownership == Ownership.COMMON]
+    if common:
+        lines = [Line(_describe(item, name_length)) for item in common]
+        sections.append(Section(Line(f"Common: {_price_of(common)}"), lines))
+    owners: dict[int, Member] = {item.owner.id: item.owner for item in found if item.owner}
+    for owner in owners.values():
+        items = [item for item in found if item.owner_member_id == owner.id]
+        heading = Line("Personal, ", owner, f": {_price_of(items)}")
+        lines = [Line(_describe(i, name_length), button=not_mine_button(i)) for i in items]
+        sections.append(Section(heading, lines))
+    if view.extra:
+        line = Line(_describe(view.extra, name_length), button=remove_extra_button(view.extra))
+        sections.append(Section(Line("Extra item:"), [line, Line(_reason(view))]))
+    if found:
+        sections.append(_fees(view.cart))
+    return [*sections, *_other_items(view, ready, found), Section(Line(QUESTION))]
+
+
+def _title(cart: Cart, shop: Shop, has_products: bool) -> Section:
+    total = "nothing found"
+    if has_products and cart.total_paise is None:
+        total = f"{format_rupees(cart.items_paise)} + fees"
+    elif has_products:
+        total = format_rupees(cart.total_paise)
+    lines = [Line(f"({shop.warning})")] if shop.warning else []
+    return Section(Line(f"{shop.name} cart: {total}"), lines)
+
+
+def _price_of(items: list[CartItem]) -> str:
+    return format_rupees(sum(item.price_paise for item in items))
+
+
+def _describe(item: CartItem, name_length: int) -> str:
+    """Return what the shop would send, such as "- eggs: 2 x White Eggs, 6 pcs – ₹110"."""
+    product = item.product_name
+    if len(product) > name_length:
+        product = f"{product[:name_length].strip()}…"
+    size = f", {item.pack_size}" if item.pack_size else ""
+    return f"- {item.name}: {item.packs} x {product}{size} – {format_rupees(item.price_paise)}"
+
+
+def _reason(view: CartView) -> str:
+    """Explain why the extra item is there: "Adding ₹55 dishwash gel removes the ₹35 fee, ..."."""
+    price, saved = view.extra.price_paise, view.saved_fees_paise
+    name = view.extra.name[:1].lower() + view.extra.name[1:]
+    effect = f"lowers the fees by {format_rupees(saved)}"
+    if view.cart.fees_paise == 0:
+        effect = f"removes the {format_rupees(saved)} fee"
+    if price > saved:
+        result = f"it really costs {format_rupees(price - saved)}"
+    elif price == saved:
+        result = "it really costs nothing"
+    else:
+        result = f"you pay {format_rupees(saved - price)} less"
+    return f"Adding {format_rupees(price)} {name} {effect}, so {result}."
+
+
+def _fees(cart: Cart) -> Section:
+    fees = "not known yet"
+    if cart.fees_paise is not None:
+        fees = format_rupees(cart.fees_paise) if cart.fees_paise else "none"
+    discount = [Line(f"Discount: {format_rupees(cart.discount_paise)}")]
+    return Section(Line(f"Fees: {fees}"), discount if cart.discount_paise else [])
+
+
+def _other_items(view: CartView, ready: list[CartItem], found: list[CartItem]) -> list[Section]:
+    missing = [item for item in ready if not item.packs]
+    by_problem = {p: [i for i in missing if view.problems[i.id] == p] for p in Problem}
+    parts = {
+        "Not found:": [i.name for i in by_problem[Problem.NOT_FOUND]],
+        "Not enough in stock:": [i.name for i in by_problem[Problem.NOT_ENOUGH_STOCK]],
+        f"Amount is too large (more than {MAX_PACKS} packs):": [
+            i.name + describe_amount(i.quantity, i.unit) for i in by_problem[Problem.TOO_LARGE]
+        ],
+        "Waiting for an answer:": [
+            f"{item.name} ({describe_question(item)})" for item in view.items if not is_ready(item)
+        ],
+        "Checked:": [_checked(i) for i in found if i.recent_check == RecentCheck.NEEDED],
+    }
+    return [
+        Section(Line(heading), [Line(f"- {text}") for text in texts])
+        for heading, texts in parts.items()
+        if texts
+    ]
+
+
+def _checked(item: CartItem) -> str:
+    request = item.request
+    who = "the cook" if request.source == Role.COOK else request.member.name
+    days = describe_days(item.bought_days_ago)
+    return f"{item.name} was bought {days}, but {who} checked and it is needed"
