@@ -190,10 +190,11 @@ Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` 
 
 - **In the cook's private chat, no tag is needed.** Every message there is meant for Saarthi, so it always answers. The facts for the cook contain no money and no address.
 - **It can only answer.** In this step the agent has no tools, so it cannot order, pay, approve, or change anything. If someone asks for that, it says which button or command to use. It never says that it did something.
-- **Money comes from code.** Every rupee amount in the answer must be in the facts or in the question. Otherwise Saarthi sends the facts themselves, as plain text.
+- **Money comes from code.** Every amount written with ₹ or a word for rupees must be in the facts or in the question. Otherwise Saarthi sends the facts themselves, as plain text. Code cannot check a number without a currency, or a right amount next to the wrong name.
 - **No guessing about the flat.** If the facts do not contain the answer, Saarthi says that it does not know.
 - **The address** is only the short name that was chosen, such as "Home". The full address is never shown in the group or sent to Sarvam.
-- People who have not joined get a fixed text that asks them to tap **Join**. Their question is not sent to Sarvam.
+- People who have not joined get a fixed text that asks them to tap **Join**. Their question is not sent to Sarvam. Someone who writes as an anonymous group admin gets a fixed text too, because Telegram hides who they are.
+- A tag in the text under a voice note counts as well.
 
 ### How the agent remembers
 
