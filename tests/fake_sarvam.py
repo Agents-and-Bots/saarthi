@@ -9,6 +9,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
+from saarthi.agent.answering import INSTRUCTIONS
 from saarthi.sarvam import SarvamUnavailable
 
 Calls = list[tuple[str, dict[str, Any]]]
@@ -50,6 +51,9 @@ class ScriptedModel(BaseChatModel):
     # The numbers it marks for each item name. Other items get no usable answer.
     matches: dict[str, Any] = Field(default_factory=dict)
     match_calls: list[tuple[str, dict[str, Any]]] = Field(default_factory=list)  # (text, options)
+    # What it answers when somebody tags Saarthi: a text, a message or an error.
+    answer: Any = "I do not know."
+    questions: list[list[BaseMessage]] = Field(default_factory=list)  # what it was given then
     translations: int = 0
     translation: Any = None  # a text or an error; by default the English text in brackets
 
@@ -69,6 +73,9 @@ class ScriptedModel(BaseChatModel):
         elif "tools" in options:
             self.options = options
             answer = self._think(messages)
+        elif messages[0].content.startswith(INSTRUCTIONS[:40]):
+            assert options["reasoning_effort"] == "none"
+            answer = self._answer(messages)
         else:
             answer = self._translate(messages)
         if isinstance(answer, Exception):
@@ -89,6 +96,10 @@ class ScriptedModel(BaseChatModel):
         if isinstance(answer, list):
             return AIMessage("", tool_calls=_with_ids([("mark_matches", {"numbers": answer})]))
         return answer
+
+    def _answer(self, messages: list[BaseMessage]) -> AIMessage | Exception:
+        self.questions.append(messages)
+        return AIMessage(self.answer) if isinstance(self.answer, str) else self.answer
 
     def _translate(self, messages: list[BaseMessage]) -> AIMessage | Exception:
         self.translations += 1

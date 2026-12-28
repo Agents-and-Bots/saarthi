@@ -144,19 +144,27 @@ class ExampleShop(PracticeShop):
         return list(self.orders)[-1]
 
 
-async def order_example_1(home: FakeTelegram) -> None:
-    """Dev asks for common items and shampoo for Charu, and Aman pays 540."""
+async def approve(home: FakeTelegram, user: dict[str, Any] = DEV) -> None:
+    """Approve the split that was posted last."""
+    await home.tap_label(user, "Approve")
+
+
+async def order_example_1(home: FakeTelegram, *, is_approved: bool = True) -> None:
+    """Dev asks for common items and shampoo for Charu, Aman pays 540, and Dev approves."""
     await ask_for(home, DEV, "paneer", ownership="common", owner_words="for everyone")
     await ask_for(home, DEV, "shampoo", ownership="personal", owner="Charu", owner_words="Charu")
     await home.tap_label(AMAN, "Place order")
     await home.tick()
+    if is_approved:
+        await approve(home)
 
 
 async def order_example_2(home: FakeTelegram, shop: ExampleShop) -> None:
-    """Bela becomes the buyer, and pays 200 for something common."""
+    """Bela becomes the buyer, and pays 200 for something common. Dev approves the split."""
     shop.fees = 0
     await connect_account(BELA)
     await home.tap(DEV, "buyer:2")
     await ask_for(home, DIDI, "curd")
     await home.tap_label(BELA, "Place order")
     await home.tick()
+    await approve(home)

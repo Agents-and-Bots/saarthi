@@ -9,6 +9,7 @@ from saarthi.bot.accounts import STILL_PAYING
 from saarthi.bot.buttons import cook_language_buttons, is_cook_buttons, join_button
 from saarthi.bot.buyer import announce_buyer
 from saarthi.bot.speaking import Speaker
+from saarthi.bot.split_message import MAX_NAME_LENGTH
 from saarthi.bot.telegram_tools import (
     NOT_FOUND_IN_GROUP,
     answer_tap,
@@ -25,10 +26,15 @@ from saarthi.db.repository import HouseholdRepository
 from saarthi.languages import LANGUAGES
 from saarthi.leaving import end_membership, is_in_unpaid_order, list_open_money
 from saarthi.permissions import Action
+from saarthi.splits import is_in_waiting_split
 
 COOK_USAGE = "To add the cook, reply to one of the cook's messages with /cook."
 ADMIN_IS_NOT_COOK = "The Saarthi admin cannot be the cook."
 MUST_SETTLE = "{name} cannot become the cook yet: {name} {reasons}. Please settle first."
+MUST_APPROVE = (
+    "{name} cannot become the cook yet: {name} is part of a split that waits for approval. "
+    "Send /balance to see it."
+)
 BOT_IS_NOT_COOK = "A bot or an anonymous sender cannot be the cook."
 
 
@@ -136,6 +142,8 @@ async def is_cook_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def _refuse_with_open_money(session: AsyncSession, member: Member) -> None:
     if await is_in_unpaid_order(session, member):
         raise Refused(STILL_PAYING.format(name=member.name))
+    if await is_in_waiting_split(session, member):
+        raise Refused(MUST_APPROVE.format(name=member.name[:MAX_NAME_LENGTH]))
     if reasons := await list_open_money(session, member):
         raise Refused(MUST_SETTLE.format(name=member.name, reasons=" and ".join(reasons)))
 

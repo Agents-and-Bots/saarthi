@@ -22,7 +22,12 @@ from saarthi.db.models import (
     Request,
 )
 from saarthi.domain.amounts import Amount, combine_amounts
-from saarthi.domain.inventory import check_recent_inventory, names_match, normalize_item_name
+from saarthi.domain.inventory import (
+    check_recent_inventory,
+    is_part_of,
+    names_match,
+    normalize_item_name,
+)
 from saarthi.domain.schemas import InventorySnapshot, RequestedItem
 from saarthi.permissions import Action, Refused, Role, refusal
 from saarthi.savings import add_repeat_purchase
@@ -33,6 +38,14 @@ NOT_ON_LIST = "This item is not on the open list any more."
 ALREADY_ANSWERED = "This question has already been answered."
 ONLY_REQUESTER = "Sorry, only the person who asked for this item can answer."
 NEWER_QUESTION = "There is a newer question about these items. Please answer that one."
+NOTHING_TO_REMOVE = "There is no {name} on the list."
+IN_AN_ORDER = "It is too late to remove {name}, because it is in an order that waits for payment."
+WHICH_ONE = "Which one should I remove: {items}? Please write the item and who it is for."
+NOT_ADDED = (
+    "There is no new {name} on the list, because the message also removed {item}. "
+    "If you need it, please ask again."
+)
+MAX_CHOICES = 5  # in WHICH_ONE
 
 
 class QuestionKind(StrEnum):
@@ -58,6 +71,7 @@ class ListUpdate:
     questions: list[Question]
     already_listed: list[CartItem]  # asked for again, or joined with the same item
     cart_id: int | None  # None if the flat has no open list
+    removed: list[CartItem] = field(default_factory=list)  # by this message
 
 
 # --- Facts about one item ---
@@ -102,6 +116,17 @@ def _has_stock_of(item: CartItem, owner: Member | None) -> bool:
     return item.owner_member_id == (owner.id if owner else None)
 
 
+def describe_whose(item: CartItem) -> str:
+    """Return an item with who it is for, such as "milk (common)" or "milk (for Charu)"."""
+    if item.owner:
+        whose = f"for {item.owner.name}"
+    elif item.ownership == Ownership.COMMON:
+        whose = "common"
+    else:
+        whose = f"asked for by {(item.request.cook or item.request.member).name}"
+    return f"{item.name} ({whose})"
+
+
 def is_same_person(first: Person | None, second: Person | None) -> bool:
     return type(first) is type(second) and first is not None and first.id == second.id
 
@@ -124,6 +149,8 @@ class GroceryList:
     _touched: list[CartItem] = field(default_factory=list)  # may need a question now
     _already_listed: list[CartItem] = field(default_factory=list)
     _answered: list[CartItem] = field(default_factory=list)  # found or needed, in this message
+    _removed: list[CartItem] = field(default_factory=list)  # in this message
+    _not_wanted: set[str] = field(default_factory=set)  # names this message wants to remove
 
     @classmethod
     async def load(
@@ -139,6 +166,16 @@ class GroceryList:
     @property
     def items(self) -> list[CartItem]:
         return [item for item in self.all_items if is_on_list(item)]
+
+    @property
+    def shown_extra_items(self) -> list[CartItem]:
+        """Return the extra item if the cart with prices shows one."""
+        has_prices = self.cart is not None and self.cart.stage == CartStage.OPEN
+        return [item for item in self.extra_items if has_prices and is_on_list(item)]
+
+    @property
+    def shows_something(self) -> bool:
+        return bool(self.items or self.shown_extra_items)
 
     def find_item(self, item_id: int) -> CartItem:
         """Find an item by the ID in a button. Only this flat's open list is searched."""
@@ -172,6 +209,9 @@ class GroceryList:
             item.canonical_name == key and _has_stock_of(item, owner) for item in self._answered
         ):
             return  # "found the oil" already says what to do with the oil
+        if key in self._not_wanted:
+            self._refuse_removed(name, ownership, owner)
+            return
         same_name = [item for item in self.items if item.canonical_name == key]
         for item in same_name:
             if self._is_answer(item, ownership, owner):
@@ -300,6 +340,80 @@ class GroceryList:
                 if waits_for_recent_answer(item):
                     self._mark_changed(item)
 
+    # --- Removing ---
+
+    async def remove(
+        self, name: str, ownership: Ownership, owner: Member | None, is_clear: bool
+    ) -> None:
+        """Take an item off the list, or raise Refused with the question which one is meant.
+
+        Ownership and owner are what the message says about the item, or unknown. If it says
+        something that code could not confirm, it is not clear. This must run before the message
+        adds anything, because a message cannot add what it removes.
+        """
+        key = normalize_item_name(name)
+        self._not_wanted.add(key)
+        similar = [item for item in self._shown_items() if is_part_of(name, item.name)]
+        if not similar:
+            raise Refused(await self._why_not_there(name))
+        exact = [item for item in similar if item.canonical_name == key]
+        chosen = _choose_meant(exact or similar, ownership, owner)
+        if len(chosen) > 1:
+            chosen = [item for item in chosen if self._may_remove(item)] or chosen
+        if not any(map(self._may_remove, chosen or similar)):
+            self._require_flatmate(Action.REMOVE_ITEMS_OF_OTHERS)
+        # Without an owner in the message, "milk" can also mean "milk chocolate".
+        is_guess = ownership == Ownership.UNKNOWN and (len(similar) > 1 or not exact)
+        if not is_clear or len(chosen) != 1 or (is_guess and self._is_for_someone_else(chosen[0])):
+            items = " or ".join(describe_whose(item) for item in (chosen or similar)[:MAX_CHOICES])
+            raise Refused(WHICH_ONE.format(items=items))
+        [item] = chosen
+        if is_on_list(item):  # or this same message has already taken it off
+            await self._take_off(item)
+
+    def _shown_items(self) -> list[CartItem]:
+        """Return what the group sees on the list, and what this same message took off it.
+
+        So after "remove the common milk", a second call does not take Charu's milk instead.
+        """
+        gone = [item for item in (*self._answered, *self._removed) if not is_on_list(item)]
+        return [*self.items, *self.shown_extra_items, *dict.fromkeys(gone)]
+
+    def has_shown(self, name: str) -> bool:
+        """Check if remove() would find something with this name."""
+        return any(is_part_of(name, item.name) for item in self._shown_items())
+
+    async def _why_not_there(self, name: str) -> str:
+        for cart in await self.carts.list_unfinished(self.household.id):
+            if cart.stage == CartStage.ORDERING:
+                for item in await self.carts.list_items(cart):
+                    if is_on_list(item) and is_part_of(name, item.name):
+                        return IN_AN_ORDER.format(name=item.name)
+        return NOTHING_TO_REMOVE.format(name=name)
+
+    def _may_remove(self, item: CartItem) -> bool:
+        return self._is_flatmate or (not item.is_fee_filler and self.is_own_request(item))
+
+    def _is_for_someone_else(self, item: CartItem) -> bool:
+        return item.owner is not None and not is_same_person(item.owner, self.person)
+
+    async def _take_off(self, item: CartItem) -> None:
+        if waits_for_recent_answer(item):  # the question stopped a repeat purchase
+            await add_repeat_purchase(self.carts.session, self.household.id, item)
+        item.recent_check = RecentCheck.SKIPPED
+        self._not_wanted.add(item.canonical_name)
+        self._removed.append(item)
+        self._changed = True
+
+    def _refuse_removed(self, name: str, ownership: Ownership, owner: Member | None) -> None:
+        """Say that nothing was added, if the message can want it for someone else instead."""
+        removed = [item for item in self._removed if names_match(item.name, name)]
+        is_other_purpose = not any(is_for(item, ownership, owner) for item in removed)
+        # After "no milk", the model sometimes also adds milk. Nobody needs to hear about that.
+        is_wanted = ownership != Ownership.UNKNOWN or any(item.owner for item in removed)
+        if removed and is_wanted and is_other_purpose:
+            raise Refused(NOT_ADDED.format(item=describe_whose(removed[0]), name=name))
+
     # --- Found it, or still needed? ---
 
     def can_answer_recent(self, item: CartItem) -> bool:
@@ -349,6 +463,8 @@ class GroceryList:
     async def correct_owner(self, item: CartItem, owner: Member | None) -> None:
         """Change who an item is for. No owner means common."""
         self._require_flatmate()
+        if not is_on_list(item):
+            return  # this same message has just taken it off the list
         if not self.can_mark(item):
             raise Refused(ONLY_REQUESTER)
         if is_for(item, _ownership_for(owner), owner):
@@ -467,7 +583,9 @@ class GroceryList:
             self.cart.forget_prices()
         await self.carts.session.flush()
         cart_id = self.cart.id if self.cart else None
-        return ListUpdate(must_post, self.items, questions, self._already_listed, cart_id)
+        return ListUpdate(
+            must_post, self.items, questions, self._already_listed, cart_id, self._removed
+        )
 
     async def ask_again(self) -> ListUpdate:
         """Return the list with all open questions, because the group may not have seen them."""
@@ -498,6 +616,28 @@ class GroceryList:
 
 def _amount_of(item: CartItem) -> Amount | None:
     return None if item.quantity is None else (item.quantity, item.unit)
+
+
+def _choose_meant(
+    items: list[CartItem], ownership: Ownership, owner: Member | None
+) -> list[CartItem]:
+    """Return the items that fit to what a message says, or nothing if it disagrees with all."""
+    if ownership == Ownership.UNKNOWN:
+        return items
+
+    def is_exactly(item: CartItem) -> bool:
+        return is_for(item, ownership, owner)
+
+    def is_requested_by_owner(item: CartItem) -> bool:
+        return item.owner is None and is_same_person(item.request.member, owner)
+
+    def is_undecided(item: CartItem) -> bool:
+        return item.ownership == Ownership.UNKNOWN
+
+    for fits in (is_exactly, is_requested_by_owner, is_undecided):
+        if meant := [item for item in items if fits(item)]:
+            return meant
+    return []
 
 
 def _ownership_for(owner: Member | None) -> Ownership:

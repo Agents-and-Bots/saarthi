@@ -16,6 +16,7 @@ from saarthi.bot.buttons import order_buttons, try_again_button
 from saarthi.bot.drafts import Line
 from saarthi.bot.list_message import NOTHING_NEEDED
 from saarthi.bot.speaking import MAX_ITEMS_LENGTH, Speaker
+from saarthi.bot.split_message import describe_refund, describe_shares, write_split
 from saarthi.bot.telegram_tools import (
     answer_tap,
     continue_after_refusal,
@@ -27,7 +28,6 @@ from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, CartItem, CartStage, Household, Member, Order, OrderStage
-from saarthi.db.money_repository import MoneyRepository
 from saarthi.db.order_repository import AT_THE_SHOP, IN_PAYMENT, OrderRepository
 from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import GroceryList, is_on_list, is_ready
@@ -35,7 +35,7 @@ from saarthi.money import format_rupees
 from saarthi.orders import ListNews
 from saarthi.permissions import Action
 from saarthi.shops import ShopUnavailable
-from saarthi.splits import list_current_shares
+from saarthi.splits import show_again
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,10 @@ CHANGED = "the price or the stock has changed, so nothing was ordered. Please lo
 NOT_ORDERED = "I could not check the price again, so nothing was ordered."
 LEFT_OVER = "These items were not in the order. I kept them on a new list."
 ADDED = "Not everything was in the order. I added the rest to this list."
-MAX_NAME_LENGTH = 40
+APPROVE_FIRST = (
+    "Please check the split of the last order first. When a flatmate has approved it, you can "
+    "order again. I post it again now."
+)
 CANNOT_CHECK = "I cannot ask the shop about the earlier payment right now. Please try again later."
 TOO_OLD = "The grocery list is older than 24 hours, so I closed it."
 RESTARTED = "I was restarted, so there are no prices yet. The list is saved. Please tap Try again."
@@ -77,11 +80,20 @@ async def cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         buyer = _check_tap(cart, household, version, update.effective_user.id)
         if choice == "place":
             await _check_order_is_possible(session, cart, speaker)
+        must_approve = choice == "place" and await show_again(session, household.id) > 0
+        if must_approve:
+            is_first = False
+        elif choice == "place":
             is_first = await orders.claim_cart(session, cart_id, version, buyer.id)
         else:
             is_first = await orders.cancel_cart(session, cart_id, version, by=buyer)
-        if not is_first:
+        if not is_first and not must_approve:
             raise Refused(orders.CART_CHANGED)
+    if must_approve:
+        with continue_after_refusal():
+            await answer_tap(update.callback_query, APPROVE_FIRST, popup=True)
+        await tell_news(speaker, household.id, [])
+        return
     with continue_after_refusal():
         await answer_tap(update.callback_query)
     if choice == "place":
@@ -133,6 +145,13 @@ async def _place(
         if lines is not None:
             async with get_session_factory().begin() as session:
                 order, news = await orders.create_order(session, cart_id, version, speaker.shop)
+    except orders.SplitNotApproved:
+        await speaker.tell(buyer, APPROVE_FIRST[0].lower() + APPROVE_FIRST[1:])
+        await speaker.post_cart(cart_id)
+        async with get_session_factory().begin() as session:
+            await show_again(session, household.id)
+        await tell_news(speaker, household.id, [])
+        return
     except Exception as error:
         logger.warning("Nothing was ordered: %s", type(error).__name__)
         await speaker.announce(NOT_ORDERED)
@@ -230,16 +249,23 @@ def _explain(news: ListNews) -> Line:
 
 async def _post_order(speaker: Speaker, order: Order) -> None:
     """Post all news about an order. If Telegram refuses a message, the timer tries it again."""
-    if order.stage in AT_THE_SHOP and not order.is_split_posted:
-        if not await _post_split(speaker, order):
-            return
+    must_post_split = (
+        order.stage in AT_THE_SHOP and order.posted_split_version != order.split_version
+    )
+    if must_post_split and not await _post_split(speaker, order):
+        return
     if not order.is_posted:
-        # The message with everyone's share already says that the order is placed.
+        # The message with the split already says that the order is placed.
         if order.stage != OrderStage.PLACED and not await _post_stage(speaker, order):
             return
         async with get_session_factory().begin() as session:
             await OrderRepository(session).set_posted(order)
-    if order.refunded_paise != order.posted_refund_paise:
+    if order.split_approved_by and not order.is_approval_posted:
+        if not await speaker.announce(f"{order.split_approved_by.name} approved the split."):
+            return
+        async with get_session_factory().begin() as session:
+            await OrderRepository(session).set_approval_posted(order)
+    if order.refunded_paise != order.posted_refund_paise and not must_post_split:
         # If the order was cancelled later, everyone knows already that they pay nothing.
         if order.stage in AT_THE_SHOP and not await _post_refund(speaker, order):
             return
@@ -248,14 +274,14 @@ async def _post_order(speaker: Speaker, order: Order) -> None:
 
 
 async def _post_split(speaker: Speaker, order: Order) -> bool:
-    """Say that the order is placed, with everyone's share, and warn about double payments."""
-    await speaker.close_cart_messages(order.cart_id)  # a late payment can close an open cart
+    """Post the newest split. The first time, also warn about double payments."""
+    if not order.is_split_posted:
+        await speaker.close_cart_messages(order.cart_id)  # a late payment can close an open cart
     async with get_session_factory()() as session:
-        shares = await describe_shares(session, order, with_refunds=False)
+        drafts = await write_split(session, order)
         tries = await OrderRepository(session).list_for_cart(order.cart_id)
         paid_twice = await OrderRepository(session).list_bought_twice(order)
-    paid = f"{order.buyer.name} paid {format_rupees(order.total_paise)}"
-    if not await speaker.announce(f"Order placed. {paid}.\n{shares}"):
+    if not await speaker.post(drafts):
         return False
     warnings = []
     if any(one.stage in IN_PAYMENT for one in tries):
@@ -265,34 +291,21 @@ async def _post_split(speaker: Speaker, order: Order) -> bool:
         warnings.append(
             f"these items were paid twice: {names}. You can cancel one of the orders at the shop."
         )
-    if warnings and not await speaker.tell(order.buyer, "\n".join(warnings)):
-        return False
+    if warnings and not order.is_split_posted:
+        if not await speaker.tell(order.buyer, "\n".join(warnings)):
+            return False
     async with get_session_factory().begin() as session:
         await OrderRepository(session).set_split_posted(order)
     return True
-
-
-async def describe_shares(session: AsyncSession, order: Order, *, with_refunds: bool = True) -> str:
-    """Return what everyone pays: "Aman ₹105 · Bela ₹105 · Charu ₹225"."""
-    saved = await MoneyRepository(session).list_shares(order.id)
-    paise = {share.member_id: share.total_paise for share in saved}
-    if with_refunds:
-        paise = await list_current_shares(session, order)
-    return " · ".join(
-        f"{share.member.name[:MAX_NAME_LENGTH]} {format_rupees(paise[share.member_id])}"
-        for share in saved
-    )
 
 
 async def _post_refund(speaker: Speaker, order: Order) -> bool:
     async with get_session_factory()() as session:
         items = await OrderRepository(session).list_items(order.id)
         shares = await describe_shares(session, order)
-    names = join_short([item.name for item in items if item.refunded_paise], MAX_ITEMS_LENGTH)
-    refund, total = format_rupees(order.refunded_paise), format_rupees(order.total_paise)
     return await speaker.announce(
-        f"{speaker.shop.name} has paid back {refund} to {order.buyer.name} so far, from the order "
-        f"for {total}: {names}.\nThe shares are now: {shares}"
+        f"{speaker.shop.name} has paid back {describe_refund(order, items)}.\n"
+        f"The shares are now: {shares}"
     )
 
 
@@ -339,9 +352,11 @@ def _describe(order: Order, shop: str) -> str:
         case OrderStage.DELIVERED:
             return f"The order for {total} was delivered."
         case _:
+            no_split = "" if order.split_approved_at else " There is no split to approve any more."
             return (
                 f"{shop} cancelled the order for {total}. Its items are not in the stock any more. "
-                f"Nobody owes anything for it. Please check your refund in the {shop} app."
+                f"Nobody owes anything for it.{no_split} "
+                f"Please check your refund in the {shop} app."
             )
 
 

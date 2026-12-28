@@ -250,11 +250,13 @@ async def address_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     async with get_session_factory().begin() as session:
         household, account = await _find_own_account(session, update, account_id, shop.key)
         account.flat_address_id = address.address_id
+        account.flat_address_label = address.safe_label
         list_update = await _price_again(session, household, account.member)
     with continue_after_refusal():
         await answer_tap(update.callback_query, "Saved.")
     await replace_buttons(update.callback_query, None)
-    text = f"{account.member.name}'s {shop.name} account is ready. Address: {address.label}."
+    label = address.safe_label or "the one you chose"
+    text = f"{account.member.name}'s {shop.name} account is ready. Address: {label}."
     await speaker.announce(text)
     await announce_buyer(speaker, household.id)
     await speaker.post_update(list_update, account.member)

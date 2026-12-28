@@ -8,7 +8,7 @@ from saarthi.db.order_repository import AT_THE_SHOP
 
 
 async def add_repeat_purchase(session: AsyncSession, household_id: int, item: CartItem) -> None:
-    """Somebody found the item at home. Buying it again would cost about the same as last time.
+    """A question stopped a repeat purchase, which would cost about the same as last time.
 
     Without an order that was really bought, the price is not known, and nothing is counted.
     """

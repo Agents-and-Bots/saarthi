@@ -4,7 +4,14 @@ import asyncio
 import logging
 
 from langchain_core.language_models import BaseChatModel
-from telegram import Chat, InlineKeyboardMarkup, LinkPreviewOptions, Message, MessageEntity
+from telegram import (
+    Chat,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Message,
+    MessageEntity,
+    ReplyParameters,
+)
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackContext, ContextTypes
 
@@ -23,7 +30,7 @@ from saarthi.buyers import NoBuyer
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import Cart, CartStage, Cook, Household
+from saarthi.db.models import Cart, CartItem, CartStage, Cook, Household
 from saarthi.domain.amounts import describe_amount
 from saarthi.grocery_list import ListUpdate, Person, Question, QuestionKind, is_ready
 from saarthi.languages import DEFAULT_MEMBER_LANGUAGE
@@ -82,7 +89,10 @@ class Speaker:
         return cls(chat, CallbackContext(app))
 
     async def post_update(self, update: ListUpdate, person: Person) -> None:
-        """Say what was already listed, ask the open questions, and post the list if needed."""
+        """Say what was removed or already listed, ask the questions, and post the list."""
+        if update.removed:
+            names = join_short([_with_owner(item) for item in update.removed], MAX_ITEMS_LENGTH)
+            await self.announce(f"{person.name} removed from the list: {names}.")
         if update.already_listed:
             items = dict.fromkeys(
                 f"{item.name}{describe_amount(item.quantity, item.unit)}"
@@ -242,6 +252,15 @@ class Speaker:
             await self._send_voice(text, person.language)
         return is_sent
 
+    async def answer(self, person: Person, text: str, message_id: int) -> bool:
+        """Reply to a question with exactly these words. The cook can also listen to them."""
+        is_sent = await self._send(text, reply_to=message_id) or await self._send(
+            text, reply_to=message_id
+        )
+        if isinstance(person, Cook):
+            await self._send_voice(text, person.language)
+        return is_sent is not None
+
     async def announce(self, text: str, buttons: InlineKeyboardMarkup | None = None) -> bool:
         """Tell the whole group something. Return False if Telegram refused it."""
         return await self._send(text, buttons=buttons) is not None
@@ -251,10 +270,17 @@ class Speaker:
         text: str,
         tags: list[MessageEntity] | None = None,
         buttons: InlineKeyboardMarkup | None = None,
+        reply_to: int | None = None,
     ) -> Message | None:
+        # The message that it replies to can be deleted in the meantime.
+        reply = ReplyParameters(reply_to, allow_sending_without_reply=True) if reply_to else None
         with continue_after_refusal():
             return await self.chat.send_message(
-                text, entities=tags, reply_markup=buttons, link_preview_options=NO_PREVIEW
+                text,
+                entities=tags,
+                reply_markup=buttons,
+                link_preview_options=NO_PREVIEW,
+                reply_parameters=reply,
             )
         self.was_refused = True
         return None
@@ -265,3 +291,7 @@ class Speaker:
             await self.chat.send_voice(voice, filename="saarthi.ogg")
         except (SarvamUnavailable, TelegramError) as error:
             logger.warning("No voice note was sent: %s", type(error).__name__)
+
+
+def _with_owner(item: CartItem) -> str:
+    return f"{item.name} (for {item.owner.name})" if item.owner else item.name

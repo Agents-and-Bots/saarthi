@@ -10,7 +10,7 @@ from sqlalchemy import update
 
 from saarthi import clock
 from saarthi.agent.graph import MAX_ROUNDS
-from saarthi.agent.tools import NAME_ITEMS_FIRST
+from saarthi.agent.tools import NAME_ITEMS_FIRST, USE_WISH
 from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE, NOT_READ, SARVAM_IS_DOWN
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, CartItem, Request
@@ -80,39 +80,56 @@ async def test_cook_items_are_common_unless_a_flatmate_is_named(home: FakeTelegr
     [
         ("shampoo for me", {"owner": "Dev", "owner_words": "for me"}, "Dev"),
         ("shampoo for me", {"owner": "me", "owner_words": "FOR  ME"}, "Dev"),
-        ("shampoo for me", {"owner_words": "shampoo for me"}, "Dev"),
+        ("shampoo for me", {"owner": "Dev", "owner_words": "shampoo for me"}, "Dev"),
+        ("shampoo for me", {"owner": "sender", "owner_words": "for me"}, "Dev"),
+        ("shampoo for me", {"owner": "self", "owner_words": "for me"}, "Dev"),
+        ("अपने वास्ते shampoo", {"owner": "Dev", "owner_words": "अपने वास्ते"}, "Dev"),
+        ("ನನಗೋಸ್ಕರ shampoo", {"owner": "Dev", "owner_words": "ನನಗೋಸ್ಕರ"}, "Dev"),
+        ("shampoo for Dev", {"owner": "Dev", "owner_words": "for Dev"}, "Dev"),
+        ("shampoo for Dev", {"owner": "me", "owner_words": "for Dev"}, "Dev"),
         ("mere liye shampoo", {"owner": "Dev", "owner_words": "mere liye"}, "Dev"),
         ("apne liye shampoo", {"owner": "Dev", "owner_words": "apne liye"}, "Dev"),
         ("मेरे लिए shampoo", {"owner": "Dev", "owner_words": "मेरे लिए"}, "Dev"),
         ("எனக்கு shampoo", {"owner": "Dev", "owner_words": "எனக்கு"}, "Dev"),
         ("ನನಗೆ shampoo", {"owner": "Dev", "owner_words": "ನನಗೆ"}, "Dev"),
         ("shampoo for Charu", {"owner": "Charu", "owner_words": "for Charu"}, "Charu"),
-        ("shampoo for Charu", {"owner_words": "for Charu"}, "Charu"),
         ("Charu's shampoo", {"owner": "Charu", "owner_words": "Charu's"}, "Charu"),
-        # The words are not in the message, or do not say who.
+        # The model must give the owner itself. Code does not look for one in the words.
+        ("shampoo for Charu", {"owner_words": "for Charu"}, "unknown"),
+        ("shampoo for Charu", {"owner": "", "owner_words": "for Charu"}, "unknown"),
+        ("shampoo for Charu", {"owner": "null", "owner_words": "for Charu"}, "unknown"),
+        ("shampoo for me", {"owner_words": "shampoo for me"}, "unknown"),
+        ("shampoo for me", {"owner": "null", "owner_words": "for me"}, "unknown"),
+        ("for Charu or Bela", {"owner_words": "for Charu or Bela"}, "unknown"),
+        # There are no words, or they are not in the message.
         ("shampoo", {"owner": "Dev", "owner_words": "Dev"}, "unknown"),
         ("shampoo", {"owner": "Dev", "owner_words": "Sender: Dev"}, "unknown"),
         ("shampoo", {"owner": "Dev", "owner_words": "shampoo"}, "unknown"),
         ("shampoo", {"owner": "Dev"}, "unknown"),
-        ("please add shampoo", {"owner": "Dev", "owner_words": "please add"}, "unknown"),
-        ("please add shampoo", {"owner": "me", "owner_words": "please"}, "unknown"),
+        ("shampoo", {"owner": "me", "owner_words": ""}, "unknown"),
+        ("shampoo", {"owner": "me", "owner_words": "for me"}, "unknown"),
+        ("shampoo!", {"owner": "me", "owner_words": "!"}, "unknown"),
         ("add a shampoo", {"owner": "Aman", "owner_words": "a"}, "unknown"),
-        # In Hindi, "me" is also "in".
-        ("fridge me shampoo", {"owner": "Dev", "owner_words": "fridge me"}, "unknown"),
-        ("fridge me shampoo", {"owner": "Dev", "owner_words": "me"}, "unknown"),
         ("for Charumati shampoo", {"owner": "Charu", "owner_words": "for Charu mati"}, "unknown"),
-        # Asking politely does not say who it is for.
-        ("shampoo chahiye mujhe", {"owner": "Dev", "owner_words": "mujhe"}, "unknown"),
-        ("get me shampoo for the house", {"owner": "Dev", "owner_words": "get me"}, "unknown"),
-        ("mere dost ke liye shampoo", {"owner": "Dev", "owner_words": "mere dost"}, "unknown"),
+        # The words do not disagree with the model, so it is trusted. People check it in the cart.
+        ("please add shampoo", {"owner": "Dev", "owner_words": "please add"}, "Dev"),
+        ("please add shampoo", {"owner": "me", "owner_words": "please"}, "Dev"),
+        ("fridge me shampoo", {"owner": "Dev", "owner_words": "fridge me"}, "Dev"),
+        ("fridge me shampoo", {"owner": "Dev", "owner_words": "me"}, "Dev"),
+        ("shampoo chahiye mujhe", {"owner": "Dev", "owner_words": "mujhe"}, "Dev"),
+        ("get me shampoo for the house", {"owner": "Dev", "owner_words": "get me"}, "Dev"),
+        ("mere dost ke liye shampoo", {"owner": "Dev", "owner_words": "mere dost"}, "Dev"),
+        ("shampoo for Ravi", {"owner": "Dev", "owner_words": "for Ravi"}, "Dev"),
+        ("for all, mine too", {"owner": "Dev", "owner_words": "for all, mine"}, "Dev"),
         # Nobody in the flat is named, or the name is in another script.
         ("shampoo for Ravi", {"owner": "Ravi", "owner_words": "for Ravi"}, "unknown"),
-        ("shampoo for Ravi", {"owner": "Dev", "owner_words": "for Ravi"}, "unknown"),
+        ("shampoo for Ravi", {"owner_words": "for Ravi"}, "unknown"),
+        ("shampoo for Ravi", {"owner": "Charu", "owner_words": "for Ravi"}, "unknown"),
         ("चारू के लिए shampoo", {"owner": "Charu", "owner_words": "चारू के लिए"}, "unknown"),
         # More than one person is named.
         ("for Charu or Bela", {"owner": "Bela", "owner_words": "for Charu or Bela"}, "unknown"),
         ("for me or Charu", {"owner": "Dev", "owner_words": "for me or Charu"}, "unknown"),
-        ("for all, mine too", {"owner": "Dev", "owner_words": "for all, mine"}, "unknown"),
+        ("for Dev or Charu", {"owner": "Dev", "owner_words": "for Dev or Charu"}, "unknown"),
         # The model's own answer names someone else.
         ("shampoo for Charu", {"owner": "Dev", "owner_words": "for Charu"}, "unknown"),
         ("shampoo for Charu", {"owner": "me", "owner_words": "for Charu"}, "unknown"),
@@ -120,7 +137,7 @@ async def test_cook_items_are_common_unless_a_flatmate_is_named(home: FakeTelegr
         ("मेरे लिए shampoo", {"owner": "Charu", "owner_words": "मेरे लिए"}, "unknown"),
     ],
 )
-async def test_personal_needs_words_that_name_one_flatmate(
+async def test_personal_is_accepted_unless_the_words_disagree(
     home: FakeTelegram, message: str, arguments: dict[str, str], owner: str
 ) -> None:
     await _add_with_words(home, DEV, message, item("shampoo", ownership="personal", **arguments))
@@ -139,7 +156,14 @@ async def _add_with_words(
     [
         ("for everyone", True),
         ("for all of us", True),
-        ("for all of us", True),
+        ("we all need", True),
+        ("everyone will use them", True),
+        ("it's a flat expense", True),
+        ("split it between all of us", True),
+        ("sab piyenge", True),
+        ("sab mein baant denge", True),
+        ("हम सब के वास्ते", True),
+        ("bhai log ke liye", True),
         ("for the whole flat", True),
         ("for home", True),
         ("common", True),
@@ -157,20 +181,26 @@ async def _add_with_words(
         ("എല്ലാവർക്കും", True),
         ("ਸਾਰਿਆਂ ਲਈ", True),
         ("ସମସ୍ତଙ୍କ ପାଇଁ", True),
-        ("sab khatam", False),
-        ("ghar me", False),
-        ("at home", False),
-        ("home delivery", False),
-        ("flat 20 off", False),
-        ("our cook needs", False),
-        ("please add", False),
+        # The words do not disagree with the model, so it is trusted. People check it in the cart.
+        ("sab khatam", True),
+        ("ghar me", True),
+        ("at home", True),
+        ("home delivery", True),
+        ("flat 20 off", True),
+        ("our cook needs", True),
+        ("please add", True),
+        ("for me", True),
+        ("flattened", True),
+        # The words name a flatmate, also the sender, or only the item, or say "not".
         ("for Charu", False),
-        ("for me", False),
+        ("Charu ke liye sab", False),
+        ("for Dev", False),
         ("milk", False),
-        ("flattened", False),
+        ("not for everyone", False),
+        ("sabke liye nahi", False),
     ],
 )
-async def test_common_needs_words_for_everyone(
+async def test_common_is_accepted_unless_the_words_disagree(
     home: FakeTelegram, words: str, is_common: bool
 ) -> None:
     milk = item("milk", ownership="common", owner_words=words)
@@ -189,12 +219,33 @@ async def test_quote_that_is_not_in_the_message_does_not_make_an_item_common(
 @pytest.mark.parametrize(
     ("message", "arguments", "owner"),
     [
-        ("Charu ke liye soap", {"ownership": "personal", "owner_words": "Charu ke liye"}, "Charu"),
+        (
+            "Charu ke liye soap",
+            {"ownership": "personal", "owner": "Charu", "owner_words": "Charu ke liye"},
+            "Charu",
+        ),
+        (
+            "Charu ke liye soap",
+            {"ownership": "personal", "owner_words": "Charu ke liye"},
+            "unknown",
+        ),
         ("ghar ke liye soap", {"ownership": "common", "owner_words": "ghar ke liye"}, "common"),
         ("soap khatam", {"ownership": "common", "owner_words": "khatam"}, "common"),
         ("soap khatam", {"ownership": "not_said", "owner_words": "khatam"}, "common"),
         ("soap khatam", {"ownership": "personal", "owner_words": "soap"}, "common"),
+        ("soap khatam", {"ownership": "not_said"}, "common"),
         # The words name someone, but not one flatmate. The cook cannot own an item.
+        ("Charu ka soap", {"ownership": "not_said", "owner_words": "Charu ka"}, "unknown"),
+        (
+            "mere liye soap",
+            {"ownership": "personal", "owner": "Didi", "owner_words": "mere liye"},
+            "unknown",
+        ),
+        (
+            "mere liye soap",
+            {"ownership": "personal", "owner": "me", "owner_words": "mere liye"},
+            "unknown",
+        ),
         ("चारू के लिए soap", {"ownership": "personal", "owner_words": "चारू के लिए"}, "unknown"),
         ("soap for Ravi", {"ownership": "personal", "owner_words": "for Ravi"}, "unknown"),
         ("mere liye soap", {"ownership": "personal", "owner_words": "mere liye"}, "unknown"),
@@ -238,6 +289,77 @@ async def _join(home: FakeTelegram, user: dict[str, Any]) -> None:
     await home.tap(user, "join")
 
 
+@pytest.mark.parametrize(
+    ("claim", "owner"),
+    [
+        ({"ownership": "common"}, "unknown"),
+        ({"ownership": "personal", "owner": "Dev"}, "Dev"),  # they said more than the item
+        ({"ownership": "personal", "owner": "Charu"}, "unknown"),
+        ({"ownership": "personal"}, "unknown"),
+    ],
+)
+async def test_flatmate_named_in_the_item_itself_is_not_overlooked(
+    home: FakeTelegram, claim: dict[str, str], owner: str
+) -> None:
+    shampoo = item("Charu's shampoo", owner_words="get Charu's shampoo", **claim)
+    await _add_with_words(home, DEV, "get Charu's shampoo", shampoo)
+    assert [state[2] for state in await item_states()] == [owner]
+
+
+PERSONAL = {"ownership": "personal"}
+ROSE, HONEY, WILL = person(10, "Rose"), person(11, "Honey"), person(12, "Will")
+
+
+@pytest.mark.parametrize(
+    ("user", "message", "name", "arguments", "owner"),
+    [
+        (DEV, "get rose water for me", "rose water", PERSONAL, "unknown"),
+        (DEV, "get rose water for me", "rose water", PERSONAL | {"owner": "Rose"}, "unknown"),
+        (DEV, "get rose water for me", "rose water", PERSONAL | {"owner": "me"}, "Dev"),
+        (ROSE, "get rose water for me", "rose water", PERSONAL | {"owner": "Rose"}, "Rose"),
+        (DEV, "rose water for Charu", "rose water", PERSONAL | {"owner": "Charu"}, "Charu"),
+        (DEV, "rose water for all", "rose water", {"ownership": "common"}, "unknown"),
+        (DIDI, "honey oats khatam", "honey oats", PERSONAL | {"owner": "Honey"}, "unknown"),
+        (DIDI, "honey oats khatam", "honey oats", {"ownership": "common"}, "unknown"),
+        (DIDI, "honey oats khatam", "honey oats", {"ownership": "not_said"}, "unknown"),
+        (DEV, "I will need shampoo", "shampoo", PERSONAL, "unknown"),
+        (DEV, "I will need shampoo", "shampoo", {"ownership": "common"}, "unknown"),
+    ],
+)
+async def test_flatmate_with_the_name_of_an_item_or_a_word_does_not_pay(
+    home: FakeTelegram,
+    user: dict[str, Any],
+    message: str,
+    name: str,
+    arguments: dict[str, str],
+    owner: str,
+) -> None:
+    for flatmate in (ROSE, HONEY, WILL):
+        await _join(home, flatmate)
+    await _add_with_words(home, user, message, item(name, owner_words=message, **arguments))
+    assert [state[2] for state in await item_states()] == [owner]
+
+
+async def test_only_the_item_says_nothing_about_the_sender(home: FakeTelegram) -> None:
+    await _join(home, ROSE)
+    mine = item("rose water", ownership="personal", owner="me", owner_words="rose water")
+    await _add_with_words(home, DEV, "get rose water", mine)
+    assert await item_states() == [("rose water", "clear", "unknown")]
+
+
+async def test_sender_whose_name_is_an_ordinary_word_can_still_say_for_me(
+    home: FakeTelegram,
+) -> None:
+    sender = person(9, "Bhaiya")  # this word alone never names anyone in a message
+    await _join(home, sender)
+    mine = {"ownership": "personal", "owner": "Bhaiya", "owner_words": "for me"}
+    await _add_with_words(home, sender, "comb for me", item("comb", **mine))
+    assert await item_states() == [("comb", "clear", "Bhaiya")]
+    named = {"ownership": "personal", "owner": "Bhaiya", "owner_words": "bhaiya"}
+    await _add_with_words(home, DEV, "bhaiya, add soap", item("soap", **named))
+    assert (await item_states())[1] == ("soap", "clear", "unknown")
+
+
 async def test_name_in_another_script_never_charges_anyone_by_guess(home: FakeTelegram) -> None:
     await _join(home, person(9, "चारू"))
     guess = {"ownership": "personal", "owner": "चारू", "owner_words": "please add"}
@@ -269,7 +391,8 @@ async def test_flatmates_who_share_a_part_of_their_name(
     await telegram.write(AMAN, "/start")
     for user in (person(1, "Aman Singh"), BELA, person(4, "Dev Singh")):
         await telegram.tap(user, "join")
-    comb = item("comb", ownership="personal", owner_words=words)
+    owner_name = words.removeprefix("for ")
+    comb = item("comb", ownership="personal", owner=owner_name, owner_words=words)
     await _add_with_words(telegram, BELA, f"comb {words}", comb)
     assert await item_states() == [("comb", "clear", owner)]
 
@@ -293,7 +416,8 @@ async def test_full_names_and_names_that_are_ordinary_words(
 ) -> None:
     for number, name in enumerate(("Ravi Kumar", "Ravi Singh", "The Rock", "Vikram Rao")):
         await _join(home, person(10 + number, name))
-    comb = item("comb", ownership="personal", owner_words=words)
+    owner_name = words.removeprefix("for ")
+    comb = item("comb", ownership="personal", owner=owner_name, owner_words=words)
     await _add_with_words(home, BELA, f"comb {words}", comb)
     assert await item_states() == [("comb", "clear", owner)]
 
@@ -329,7 +453,9 @@ async def test_not_makes_the_owner_unclear(
     everyone = words in ("for everyone", "common")
     message = f"{before} {words} {after}".strip()
     quote = message if quotes_not else words
-    comb = item("comb", ownership="common" if everyone else "personal", owner_words=quote)
+    owner = "null" if everyone else "Charu" if "Charu" in words else "Dev"
+    ownership = "common" if everyone else "personal"
+    comb = item("comb", ownership=ownership, owner=owner, owner_words=quote)
     await _add_with_words(home, DEV, f"comb {message}", comb)
     assert await item_states() == [("comb", "clear", "unknown")]
 
@@ -342,6 +468,45 @@ async def test_not_counts_at_every_place_of_the_quote(home: FakeTelegram, messag
     comb = item("comb", ownership="personal", owner="me", owner_words="for me")
     await _add_with_words(home, DEV, message, comb)
     assert await item_states() == [("comb", "clear", "unknown")]
+
+
+NOT_FOR_CHARU = [
+    ("not for Charu", "Charu"),
+    ("Charu ke liye nahi", "Charu"),
+    ("dont give it to Charu", "to Charu"),
+    ("don't give it to Charu", "to Charu"),
+    ("not Bela's or Charu's", "Charu's"),
+    ("Charu ko bilkul mat", "Charu"),
+]
+
+
+@pytest.mark.parametrize(("words", "quote"), NOT_FOR_CHARU)
+async def test_not_counts_a_little_further_from_someone_elses_name(
+    home: FakeTelegram, words: str, quote: str
+) -> None:
+    charus = {"ownership": "personal", "owner": "Charu", "owner_words": quote}
+    await _add_with_words(home, DEV, f"add comb, {words}", item("comb", **charus))
+    assert await item_states() == [("comb", "clear", "unknown")]
+
+
+@pytest.mark.parametrize(("words", "quote"), NOT_FOR_CHARU)
+async def test_not_counts_when_an_item_gets_another_owner(
+    home: FakeTelegram, words: str, quote: str
+) -> None:
+    await ask_for(home, DEV, "comb", ownership="common", owner_words="for everyone")
+    charus = {"ownership": "personal", "owner": "Charu", "owner_words": quote}
+    home.sarvam.will([("mark_item", {"name": "comb", **charus})])
+    await home.write(BELA, f"the comb: {words}")
+    assert await item_states() == [("comb", "clear", "common")]
+
+
+async def test_not_far_away_does_not_count(home: FakeTelegram) -> None:
+    charus = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
+    message = "no milk today but a comb for Charu"
+    await _add_with_words(home, DEV, message, item("comb", **charus))
+    mine = {"ownership": "personal", "owner": "me", "owner_words": "for me"}
+    await _add_with_words(home, DEV, "no milk, soap for me", item("soap", **mine))
+    assert [state[2] for state in await item_states()] == ["Charu", "Dev"]
 
 
 async def test_two_flatmates_with_the_same_name_are_not_guessed(home: FakeTelegram) -> None:
@@ -427,23 +592,28 @@ async def test_only_tools_that_make_sense_are_offered(home: FakeTelegram) -> Non
         await home.write(user, "hello")
         instructions = home.sarvam.model.seen[-1][0].content
         tools = home.sarvam.model.tools
-        for name in ("add_items", "answer_recent_check", "mark_item", "reply", "ignore"):
+        for name in (*always, "answer_recent_check", "mark_item"):
             assert (f"- {name}: " in instructions) == (name in tools)
         return tools
 
-    always = ["add_items", "reply", "ignore"]
-    assert await offered(DEV) == await offered(DIDI) == always
+    nothing_listed = ["add_items", "reply", "ignore"]
+    always = ["add_items", "remove_item", "reply", "ignore"]
+    recent, mark = (
+        ["add_items", "remove_item", tool, "reply", "ignore"]
+        for tool in ("answer_recent_check", "mark_item")
+    )
+    assert await offered(DEV) == await offered(DIDI) == nothing_listed
 
     await buy_recently("Mustard oil")
     await ask_for(home, DIDI, "mustard oil")
-    assert await offered(DIDI) == ["add_items", "answer_recent_check", "reply", "ignore"]
+    assert await offered(DIDI) == recent
     assert await offered(DEV) == always  # only the cook can answer, and nothing can be marked
 
     await ask_for(home, DEV, "bread")
-    assert await offered(DEV) == ["add_items", "mark_item", "reply", "ignore"]
+    assert await offered(DEV) == mark
     assert await offered(BELA) == always  # Dev was asked about the bread
     await home.tap_label(DEV, "Common")
-    assert await offered(BELA) == ["add_items", "mark_item", "reply", "ignore"]
+    assert await offered(BELA) == mark
 
 
 async def test_wrong_tool_calls_change_nothing_and_the_brain_can_correct_them(
@@ -632,7 +802,8 @@ async def test_question_instead_of_items_is_sent_back(home: FakeTelegram) -> Non
     """The real model asked how much atta is needed, and then nothing was saved."""
     home.sarvam.will([FIRST, SECOND], [add("atta", "salt")])
     await home.write(DIDI, "atta aur namak khatam ho gaye")
-    assert home.sarvam.model.tool_results == f"{NAME_ITEMS_FIRST}\n{NAME_ITEMS_FIRST}"
+    hint = NAME_ITEMS_FIRST.format(remove=USE_WISH)  # the list is empty
+    assert home.sarvam.model.tool_results == f"{hint}\n{hint}"
     [cart] = home.sent
     assert listed(cart["text"], "Common") == ["atta", "salt"]
 

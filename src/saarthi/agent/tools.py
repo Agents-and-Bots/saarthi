@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any
 
 from saarthi.agent.ownership import read_ownership
-from saarthi.agent.quotes import read_amount, read_item_name, read_text
+from saarthi.agent.quotes import find_quote, read_amount, read_item_name, read_text
 from saarthi.db.models import CartItem, Member, Ownership
 from saarthi.domain.inventory import normalize_item_name
 from saarthi.grocery_list import GroceryList, waits_for_owner
@@ -22,8 +22,26 @@ MAX_REPLY_LENGTH = 300
 # The model often asks about an amount or an owner although the message names items. These would be
 # lost, so a question alone is sent back once. If there is really no item, the question is used.
 NAME_ITEMS_FIRST = (
-    "Not sent yet. If the message names any item, call add_items for all items now, without an "
-    "amount or owner if they are not said. Only if it names no item, call reply again."
+    "Not sent yet. If the message asks for any item, call add_items for all items now, without an "
+    "amount or owner if they are not said. If it names an item that is not wanted, {remove}. "
+    "Only if it names no item, call reply again."
+)
+CALL_REMOVE_ITEM = "call remove_item"
+USE_WISH = "call add_items with wish do_not_buy for it"  # remove_item is not offered
+
+# The model sometimes picks remove_item for "get shampoo for me". So if the item is not on the list,
+# the call is sent back once. If the model repeats it, the sender hears that there is no such item.
+NOT_THERE = (
+    "This item is not on the list. If it is finished, missing or needed, call add_items with wish "
+    "buy. Only if the sender says not to buy it, call remove_item again."
+)
+
+# To "found it", the model sometimes answers with add_items, and code takes that as "still needed".
+# So the call is sent back once. If the model repeats it, the item is needed.
+OPEN_QUESTION = (
+    "{name} is under Open questions. If the message says it was found or is at home, call "
+    "answer_recent_check with found_it. If the message says it is finished or still needed, call "
+    "answer_recent_check with still_needed."
 )
 
 # What each step is about, such as ("add_items", "milk", ...), and the step itself.
@@ -46,9 +64,13 @@ class Turn:
     understood: set[tuple] = field(default_factory=set)  # what steps were about, in all rounds
     was_asked_for_items: bool = False  # after it only asked a question, see NAME_ITEMS_FIRST
     first_question: str | None = None
+    was_told_not_there: bool = False  # see NOT_THERE
+    was_told_open_question: bool = False  # see OPEN_QUESTION
+    # The other steps of the calls that were sent back then. If the model forgets them, they count.
+    kept: Steps = field(default_factory=dict)
     # What the group is told, besides the list and the questions about it.
     reply: str | None = None
-    refusal: str | None = None
+    refusals: list[str] = field(default_factory=list)
     is_incomplete: bool = False
 
 
@@ -59,40 +81,72 @@ async def use_tools(turn: Turn, calls: list[dict[str, Any]], is_last_round: bool
     last round, the correct calls are done anyway.
     """
     turn.is_incomplete = turn.needs_correction = False
+    if is_last_round:  # the model cannot answer a hint any more
+        turn.was_told_not_there = turn.was_told_open_question = True
     names = {call["name"] for call in calls}
     if names == {"reply"} and not turn.was_asked_for_items and not is_last_round:
         turn.was_asked_for_items = turn.needs_correction = True
         turn.first_question = _read_question(turn, calls[0]["args"])
-        return [NAME_ITEMS_FIRST] * len(calls)
+        remove = CALL_REMOVE_ITEM if turn.grocery_list.shows_something else USE_WISH
+        return [NAME_ITEMS_FIRST.format(remove=remove)] * len(calls)
     if names == {"ignore"}:
         turn.reply = turn.first_question
     steps: Steps = {}
+    steps_of_calls: list[Steps] = []
     results = []
     for call in calls:
+        steps_of_calls.append({})
         try:
             if call["name"] not in _TOOLS:
                 raise WrongCall("There is no such tool.")
-            for about, step in _TOOLS[call["name"]](turn, call["args"]).items():
+            steps_of_calls[-1] = _TOOLS[call["name"]](turn, call["args"])
+            for about, step in steps_of_calls[-1].items():
                 steps.setdefault(about, step)
             results.append("Not done yet, because another call is wrong. Send this one again too.")
         except WrongCall as wrong:
             results.append(f"Not done. {wrong}")
             turn.is_incomplete = True
             turn.needs_correction = not is_last_round
+    if not turn.was_told_open_question:
+        _send_back_open_questions(turn, steps, steps_of_calls, results)
     turn.understood |= {about[:2] for about in steps}
     if not turn.needs_correction:
-        await _do(turn, steps)
+        named = {about[1:2] for about in steps}
+        kept = {about: step for about, step in turn.kept.items() if about[1:2] not in named}
+        await _do(turn, steps | kept)
     return results
 
 
+def _send_back_open_questions(
+    turn: Turn, steps: Steps, steps_of_calls: list[Steps], results: list[str]
+) -> None:
+    """Take out each item that the sender was asked about and that is only added again."""
+    answered = {about[1] for about in steps if about[0] == "answer_recent_check"}
+    for number, steps_of_call in enumerate(steps_of_calls):
+        names = {}
+        for about in steps_of_call:
+            if about[0] != "add_items":
+                continue
+            for item in turn.grocery_list.find_named(about[1]):
+                if turn.grocery_list.can_answer_recent(item) and item.id not in answered:
+                    names[item.name] = True
+                    steps.pop(about, None)
+        if names:
+            results[number] = f"Not done. {OPEN_QUESTION.format(name=', '.join(names))}"
+            turn.was_told_open_question = turn.needs_correction = turn.is_incomplete = True
+            turn.kept = steps
+
+
 async def _do(turn: Turn, steps: Steps) -> None:
-    # Answers go first, so "found the oil" counts before the oil is added again.
-    in_order = sorted(steps, key=lambda about: about[0] != "answer_recent_check")[:MAX_STEPS]
+    # So "found the oil" and "remove the milk" count before the oil or the milk is added again.
+    first = ("answer_recent_check", "remove_item")
+    in_order = sorted(steps, key=lambda about: (*first, about[0]).index(about[0]))[:MAX_STEPS]
     for about in in_order:
         try:
             await steps[about]()
         except Refused as refused:
-            turn.refusal = str(refused)
+            if str(refused) not in turn.refusals:
+                turn.refusals.append(str(refused))
     if not turn.understood <= {about[:2] for about in in_order}:
         turn.is_incomplete = True  # there were too many, or a correction left something out
 
@@ -103,6 +157,9 @@ def _add_items(turn: Turn, arguments: dict[str, Any]) -> Steps:
         name = read_item_name(entry.get("name")) if isinstance(entry, dict) else None
         if name is None:
             turn.is_incomplete = True
+            continue
+        if read_text(entry.get("wish")) == "do_not_buy":  # anything else is a normal request
+            steps |= _remove_item(turn, entry)
             continue
         amount = read_amount(entry, turn.message)
         ownership, owner = _read_ownership(turn, entry)
@@ -126,8 +183,11 @@ def _read_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
-def _read_ownership(turn: Turn, arguments: dict[str, Any]) -> tuple[Ownership, Member | None]:
-    return read_ownership(arguments, turn.message, turn.grocery_list.person, turn.flatmates)
+def _read_ownership(
+    turn: Turn, arguments: dict[str, Any], *, is_removal: bool = False
+) -> tuple[Ownership, Member | None]:
+    sender = turn.grocery_list.person
+    return read_ownership(arguments, turn.message, sender, turn.flatmates, is_removal=is_removal)
 
 
 def _answer_recent_check(turn: Turn, arguments: dict[str, Any]) -> Steps:
@@ -142,9 +202,37 @@ def _answer_recent_check(turn: Turn, arguments: dict[str, Any]) -> Steps:
 def _mark_item(turn: Turn, arguments: dict[str, Any]) -> Steps:
     ownership, owner = _read_ownership(turn, arguments)
     if ownership == Ownership.UNKNOWN:
-        raise WrongCall("Copy the words that say who it is for. If nobody says it, call ignore.")
+        raise WrongCall(
+            "The message does not say who it is for. If the sender does not want the item, call "
+            "remove_item. If it is finished or needed, call add_items. Otherwise call ignore."
+        )
     item = _pick_item(turn, arguments, turn.grocery_list.can_mark)
     return {("mark_item", item.id): partial(turn.grocery_list.correct_owner, item, owner)}
+
+
+def _remove_item(turn: Turn, arguments: dict[str, Any]) -> Steps:
+    name = read_item_name(arguments.get("name"))
+    if name is None:
+        raise WrongCall("Name one item. If the message names no item, call reply and ask.")
+    claim = read_text(arguments.get("ownership"))
+    has_quote = find_quote(arguments.get("owner_words"), turn.message) is not None
+    ownership, owner, is_clear = Ownership.UNKNOWN, None, True
+    if claim == Ownership.PERSONAL or (claim == Ownership.COMMON and has_quote):
+        ownership, owner = _read_ownership(turn, arguments, is_removal=True)
+        # "Common" is often only a guess of the model, and then the message did not say it.
+        is_clear = ownership == claim or claim == Ownership.COMMON
+    owner_id = owner.id if owner else None
+    about = ("remove_item", normalize_item_name(name), ownership, owner_id, is_clear)
+    return {about: partial(turn.grocery_list.remove, name, ownership, owner, is_clear)}
+
+
+def _remove_listed_item(turn: Turn, arguments: dict[str, Any]) -> Steps:
+    """Remove an item, but first ask the model again if the list does not have it."""
+    name = read_item_name(arguments.get("name"))
+    if name and not turn.was_told_not_there and not turn.grocery_list.has_shown(name):
+        turn.was_told_not_there = True
+        raise WrongCall(NOT_THERE)
+    return _remove_item(turn, arguments)
 
 
 def _pick_item(
@@ -188,6 +276,7 @@ _TOOLS: dict[str, Callable[[Turn, dict[str, Any]], Steps]] = {
     "add_items": _add_items,
     "answer_recent_check": _answer_recent_check,
     "mark_item": _mark_item,
+    "remove_item": _remove_listed_item,
     "reply": _reply,
     "ignore": _ignore,
 }

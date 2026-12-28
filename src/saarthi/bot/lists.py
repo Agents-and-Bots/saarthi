@@ -7,7 +7,7 @@ from telegram.ext import ContextTypes
 
 from saarthi.bot.access import Refused, require
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import InventoryItem, RecurringStaple
+from saarthi.db.models import Household, InventoryItem, RecurringStaple
 from saarthi.db.repository import HouseholdRepository
 from saarthi.permissions import Action
 
@@ -26,16 +26,19 @@ async def stock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         household = await require(
             repo, update.effective_chat.id, update.effective_user.id, Action.SEE_LISTS
         )
-        stock = await repo.list_stock(household.id)
+        stock = await describe_stock(repo, household)
+    sections = [_section(title, lines) for title, lines in stock.items()]
+    await update.message.reply_text("\n\n".join(sections) or EMPTY_STOCK)
+
+
+async def describe_stock(repo: HouseholdRepository, household: Household) -> dict[str, list[str]]:
+    """Return a line for each item under "Common items:" and "Personal items:", if there are any."""
+    stock = await repo.list_stock(household.id)
     timezone = ZoneInfo(household.timezone)
     common = [_stock_line(item, None, timezone) for item, owner in stock if owner is None]
     personal = [_stock_line(item, owner, timezone) for item, owner in stock if owner is not None]
-    sections = [
-        _section(title, lines)
-        for title, lines in (("Common items:", common), ("Personal items:", personal))
-        if lines
-    ]
-    await update.message.reply_text("\n\n".join(sections) or EMPTY_STOCK)
+    parts = {"Common items:": common, "Personal items:": personal}
+    return {title: lines for title, lines in parts.items() if lines}
 
 
 def _stock_line(item: InventoryItem, owner: str | None, timezone: ZoneInfo) -> str:
@@ -81,11 +84,11 @@ async def _show_staples(update: Update) -> str:
         staples = await repo.list_staples(household.id)
     if not staples:
         return "The list of regular items is empty. The admin can use /staples add <name>."
-    lines = [_staple_line(staple) for staple in staples]
+    lines = [describe_staple(staple) for staple in staples]
     return _section("Regular items that do not spoil:", lines)
 
 
-def _staple_line(staple: RecurringStaple) -> str:
+def describe_staple(staple: RecurringStaple) -> str:
     brand = f" ({staple.preferred_brand})" if staple.preferred_brand else ""
     return f"- {staple.name}{brand}"
 

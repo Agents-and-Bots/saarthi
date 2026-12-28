@@ -6,8 +6,9 @@
             payment_pending -> payment_failed   then the buyer can open the cart again, or stop
             payment_failed  -> placed           if the payment only arrived late
 
-"Placed" is saved in one step with the stock and with everyone's share. So an order never exists
-without its split. A cancelled order loses both in one step too.
+"Placed" is saved in one step with the stock and with the people who share the costs. Then the
+split waits for a flatmate's approval, and until then no other cart can be ordered. A cancelled
+order loses its stock and its split in one step too.
 
 Each step is saved before the next one starts, and only one tap can win a step. The order is saved
 before the shop hears about it, with our own reference. So after a stop at any point, Saarthi looks
@@ -25,7 +26,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import ColumnElement, exists, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi import clock, splits, stock
@@ -43,9 +44,16 @@ from saarthi.db.models import (
     Order,
     OrderItem,
     OrderStage,
+    Ownership,
     Request,
 )
-from saarthi.db.order_repository import AT_THE_SHOP, IN_PAYMENT, LATE_PAYMENT_TIME, OrderRepository
+from saarthi.db.order_repository import (
+    AT_THE_SHOP,
+    IN_PAYMENT,
+    LATE_PAYMENT_TIME,
+    WAITS_FOR_APPROVAL,
+    OrderRepository,
+)
 from saarthi.db.repository import HouseholdRepository
 from saarthi.domain.splitting import divide_discount
 from saarthi.grocery_list import GroceryList, is_on_list, is_ready
@@ -95,8 +103,15 @@ class ListNews:
 # --- 1. Only one tap can win ---
 
 
+def _every_split_is_approved() -> ColumnElement[bool]:
+    return ~exists().where(Order.household_id == Cart.household_id, WAITS_FOR_APPROVAL)
+
+
 async def claim_cart(session: AsyncSession, cart_id: int, version: int, buyer_id: int) -> bool:
-    """Take an open cart for ordering. The database lets only one tap do this."""
+    """Take an open cart for ordering. The database lets only one tap do this.
+
+    It also refuses while the split of an earlier order waits for a flatmate's approval.
+    """
     result = await session.execute(
         update(Cart)
         .where(
@@ -105,6 +120,7 @@ async def claim_cart(session: AsyncSession, cart_id: int, version: int, buyer_id
             Cart.version == version,
             Cart.buyer_id == buyer_id,
             Cart.is_posted,  # nobody can say yes to a cart that the group has not seen
+            _every_split_is_approved(),
         )
         .values(stage=CartStage.RECHECKING, is_posted=False)
     )
@@ -159,18 +175,29 @@ def _to_order(items: list[CartItem]) -> list[CartItem]:
 # --- 3. The order is saved before the shop hears about it ---
 
 
+class SplitNotApproved(Refused):
+    """Another order was placed while the prices were checked, and its split comes first."""
+
+
 async def create_order(
     session: AsyncSession, cart_id: int, version: int, shop: Shop
 ) -> tuple[Order, ListNews | None]:
     """Save the order, and return it with the list of everything that is not in it."""
     result = await session.execute(
         update(Cart)
-        .where(Cart.id == cart_id, Cart.stage == CartStage.RECHECKING, Cart.version == version)
+        .where(
+            Cart.id == cart_id,
+            Cart.stage == CartStage.RECHECKING,
+            Cart.version == version,
+            _every_split_is_approved(),
+        )
         .values(stage=CartStage.ORDERING, is_posted=True)
     )
-    if result.rowcount != 1:
-        raise Refused(CART_CHANGED)
     cart = await session.get(Cart, cart_id)
+    if result.rowcount != 1:
+        if await OrderRepository(session).list_waiting(cart.household_id):
+            raise SplitNotApproved(CART_CHANGED)
+        raise Refused(CART_CHANGED)
     items = _to_order(await CartRepository(session).list_items(cart))
     prices = [item.price_paise for item in items]
     if not items or sum(prices) != cart.items_paise or cart.total_paise is None:
@@ -220,6 +247,7 @@ def _copy(item: CartItem, order_id: int, discount: int, people: int) -> OrderIte
         ownership=item.ownership,
         owner=item.owner,
         owner_name=item.owner.name if item.owner else None,
+        listed_owner_id=item.owner_member_id,
         requested_by=(item.request.cook or item.request.member).name,
         is_fee_filler=item.is_fee_filler,
         product_id=item.product_id,
@@ -242,14 +270,17 @@ async def _move_rest(
     """
     await session.flush()
     carts = CartRepository(session)
-    keys = {(copy.canonical_name, copy.ownership, copy.owner_member_id) for copy in ordered}
+    keys = {(copy.canonical_name, copy.listed_owner_id) for copy in ordered}
     items = await carts.list_items(cart)
     rest = [
         item
         for item in items
         if is_on_list(item)
         and not item.is_fee_filler
-        and (item.canonical_name, item.ownership, item.owner_member_id) not in keys
+        and not (
+            item.ownership != Ownership.UNKNOWN
+            and (item.canonical_name, item.owner_member_id) in keys
+        )
     ]
     if not rest:
         return None
@@ -482,8 +513,9 @@ def _safe_link(link: Any) -> str | None:
 
 async def _follow_up(session: AsyncSession, order: Order, old_stage: str) -> ListNews | None:
     """Change the split, the savings, the stock and the lists together with the order's stage."""
+    if order.stage == OrderStage.PLACED:
+        await splits.start_split(session, order)
     if old_stage not in AT_THE_SHOP and order.stage in (OrderStage.PLACED, OrderStage.CANCELLED):
-        await splits.record_split(session, order)
         add_savings_of_order(session, order, is_cancelled=False)
     if order.stage == OrderStage.CANCELLED:
         await splits.reverse_split(session, order)
@@ -500,8 +532,8 @@ async def _follow_up(session: AsyncSession, order: Order, old_stage: str) -> Lis
             await stock.take_back(session, item)
     news = await _finish_ordered_cart(session, order)
     if order.stage == OrderStage.PLACED:
-        if cart_id := await _ask_if_still_needed(session, order.household_id):
-            news = replace(news or ListNews(cart_id, got_rest=False), has_question=True)
+        if question := await ask_if_still_needed(session, order.household_id):
+            news = replace(news or question, has_question=True)
     return news
 
 
@@ -527,10 +559,10 @@ async def _finish_ordered_cart(session: AsyncSession, order: Order) -> ListNews 
     return await _move_rest(session, cart, items)
 
 
-async def _ask_if_still_needed(session: AsyncSession, household_id: int) -> int | None:
-    """A late payment can buy something that is on the open list again.
+async def ask_if_still_needed(session: AsyncSession, household_id: int) -> ListNews | None:
+    """Something on the open list may be bought now: by a late payment, or for someone else.
 
-    If there is something, it waits for an answer now. Then this returns the ID of the list.
+    If there is something, it waits for an answer now, and this returns the news about the list.
     """
     household = await session.get(Household, household_id)
     grocery_list = await GroceryList.load(session, household, person=None)
@@ -538,7 +570,9 @@ async def _ask_if_still_needed(session: AsyncSession, household_id: int) -> int 
     if grocery_list.cart is None:
         return None
     list_update = await grocery_list.finish()
-    return list_update.cart_id if list_update.questions else None
+    if not list_update.questions:
+        return None
+    return ListNews(list_update.cart_id, got_rest=False, has_question=True)
 
 
 # --- After a failed payment ---
@@ -568,7 +602,7 @@ async def reopen_cart(session: AsyncSession, household: Household, order_id: int
     await _finish_cart(session, cart.id, CartStage.COLLECTING)
     cart.opened_at = clock.now()
     await _change_list(session, cart)
-    await _ask_if_still_needed(session, household.id)
+    await ask_if_still_needed(session, household.id)
 
 
 async def stop_order(session: AsyncSession, order_id: int, by: Member) -> None:

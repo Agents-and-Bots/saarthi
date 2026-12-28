@@ -30,6 +30,7 @@ from saarthi.bot import (
     ordering,
     requests,
     settling,
+    splits,
 )
 from saarthi.bot.access import Refused
 from saarthi.bot.processor import ChatProcessor
@@ -152,6 +153,10 @@ def add_handlers(app: Application) -> None:
     app.add_handler(
         CallbackQueryHandler(ordering.failed_order_tapped, buttons.FAILED_ORDER_PATTERN)
     )
+    app.add_handler(CallbackQueryHandler(splits.approve_tapped, buttons.APPROVE_PATTERN))
+    app.add_handler(CallbackQueryHandler(splits.change_tapped, buttons.CHANGE_SPLIT_PATTERN))
+    app.add_handler(CallbackQueryHandler(splits.item_tapped, buttons.SPLIT_ITEM_PATTERN))
+    app.add_handler(CallbackQueryHandler(splits.owner_tapped, buttons.SPLIT_OWNER_PATTERN))
     app.add_handler(CallbackQueryHandler(settling.payment_tapped, buttons.PAYMENT_PATTERN))
     app.add_handler(CallbackQueryHandler(settling.settle_now_tapped, buttons.SETTLE_NOW_PATTERN))
     app.add_handler(CallbackQueryHandler(_unknown_button))

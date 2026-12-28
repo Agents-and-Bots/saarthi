@@ -21,9 +21,12 @@ class Line:
     button: InlineKeyboardButton | None = None
 
     @property
+    def plain(self) -> str:
+        return self.text + (self.person.name + self.text_after if self.person else "")
+
+    @property
     def length(self) -> int:
-        name = self.person.name if self.person else ""
-        return telegram_length(f"\n\n{self.text}{name}{self.text_after}")
+        return telegram_length(f"\n\n{self.plain}")
 
 
 @dataclass
@@ -32,6 +35,10 @@ class Section:
 
     heading: Line
     lines: list[Line] = field(default_factory=list)
+
+    @property
+    def plain(self) -> str:
+        return "\n".join(line.plain for line in [self.heading, *self.lines])
 
 
 @dataclass

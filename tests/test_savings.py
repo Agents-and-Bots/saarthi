@@ -8,7 +8,7 @@ from saarthi.shops import OrderState
 from saarthi.shops.practice import Ending
 from tests.conftest import Clock
 from tests.fake_telegram import AMAN, DEV, DIDI, FakeTelegram
-from tests.helpers import ExampleShop, ask_for, buy_recently, rows
+from tests.helpers import ExampleShop, approve, ask_for, buy_recently, rows
 
 SUNDAY = "2027-01-03 10:00"
 NEXT_SUNDAY = "2027-01-10 10:00"
@@ -98,6 +98,7 @@ async def test_fees_that_the_extra_item_removed(home: FakeTelegram, time: Clock)
     assert await _savings() == []  # not before the order is placed
     await home.tick()
     assert ("fees", 35_00) in await _savings()
+    await approve(home)
     total = sum(s.common_paise + s.personal_paise + s.fees_paise for s in await rows(OrderShare))
     assert f"paid ₹{total // 100}" in "\n".join(home.texts_since(0))
 

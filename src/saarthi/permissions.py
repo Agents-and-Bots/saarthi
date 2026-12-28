@@ -24,10 +24,13 @@ class Action(StrEnum):
     MANAGE_COOK = "manage_cook"
     MANAGE_STAPLES = "manage_staples"
     ASK_FOR_ITEMS = "ask_for_items"
+    ASK_QUESTIONS = "ask_questions"  # by tagging Saarthi
     MARK_ITEMS = "mark_items"
+    REMOVE_ITEMS_OF_OTHERS = "remove_items_of_others"  # everyone can remove their own requests
     REMOVE_EXTRA_ITEM = "remove_extra_item"
     CONNECT_SHOP = "connect_shop"
     CHANGE_BUYER = "change_buyer"
+    CHECK_SPLIT = "check_split"  # approve it, or correct who an item is for
     SETTLE_NOW = "settle_now"
     ANSWER_PAYMENT = "answer_payment"  # answer_payment() checks that it is their own payment
     LEAVE = "leave"
@@ -41,10 +44,13 @@ _ALLOWED: dict[Action, set[Role]] = {
     Action.MANAGE_COOK: {Role.ADMIN},
     Action.MANAGE_STAPLES: {Role.ADMIN},
     Action.ASK_FOR_ITEMS: {Role.COOK, Role.FLATMATE, Role.ADMIN},
+    Action.ASK_QUESTIONS: {Role.COOK, Role.FLATMATE, Role.ADMIN},
     Action.MARK_ITEMS: {Role.FLATMATE, Role.ADMIN},
+    Action.REMOVE_ITEMS_OF_OTHERS: {Role.FLATMATE, Role.ADMIN},
     Action.REMOVE_EXTRA_ITEM: {Role.FLATMATE, Role.ADMIN},
     Action.CONNECT_SHOP: {Role.FLATMATE, Role.ADMIN},
     Action.CHANGE_BUYER: {Role.FLATMATE, Role.ADMIN},
+    Action.CHECK_SPLIT: {Role.FLATMATE, Role.ADMIN},
     Action.SETTLE_NOW: {Role.FLATMATE, Role.ADMIN},
     # A late refund can also be for someone who has left or is the cook now.
     Action.ANSWER_PAYMENT: set(Role),
@@ -63,10 +69,16 @@ _REFUSALS: dict[Action, str] = {
     Action.MANAGE_COOK: _ADMIN_ONLY,
     Action.MANAGE_STAPLES: _ADMIN_ONLY,
     Action.ASK_FOR_ITEMS: "Sorry, this is only for the cook and flatmates who have tapped Join.",
+    Action.ASK_QUESTIONS: (
+        "I can only answer flatmates and the cook. Please tap Join first. "
+        "Send /start to see the button."
+    ),
     Action.MARK_ITEMS: "Sorry, only flatmates can say who an item is for.",
+    Action.REMOVE_ITEMS_OF_OTHERS: "Sorry, you can only remove what you asked for.",
     Action.REMOVE_EXTRA_ITEM: "Sorry, only flatmates can remove the extra item.",
     Action.CONNECT_SHOP: "Sorry, only flatmates who have tapped Join can connect an account.",
     Action.CHANGE_BUYER: "Sorry, only flatmates can change the buyer.",
+    Action.CHECK_SPLIT: "Sorry, only flatmates can approve or change a split.",
     Action.SETTLE_NOW: "Sorry, only flatmates who have tapped Join can do this.",
     Action.LEAVE: "You are not a flatmate here, so you do not need to leave.",
     Action.ORDER: "Sorry, only the buyer can do this.",

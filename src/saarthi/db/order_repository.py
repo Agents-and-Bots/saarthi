@@ -2,14 +2,26 @@
 
 from datetime import timedelta
 
-from sqlalchemy import ColumnElement, or_, select, update
+from sqlalchemy import ColumnElement, and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi import clock
-from saarthi.db.models import Order, OrderItem, OrderStage
+from saarthi.db.models import Order, OrderItem, OrderStage, SplitPerson
 
 IN_PAYMENT = (OrderStage.PAYMENT_PENDING, OrderStage.NEEDS_CHECKING)
 AT_THE_SHOP = (OrderStage.PLACED, OrderStage.DELIVERED)
+
+# The same as Order.waits_for_approval, for a query.
+WAITS_FOR_APPROVAL = and_(Order.stage.in_(AT_THE_SHOP), Order.split_approved_at.is_(None))
+_HAS_SPLIT_NEWS = or_(
+    and_(Order.stage.in_(AT_THE_SHOP), Order.posted_split_version != Order.split_version),
+    and_(Order.split_approved_by_id.is_not(None), Order.is_approval_posted.is_(False)),
+)
+_HAS_NEWS = or_(
+    Order.is_posted.is_(False),
+    Order.posted_refund_paise != Order.refunded_paise,
+    _HAS_SPLIT_NEWS,
+)
 
 # How long an order that was not confirmed in time may still be paid.
 LATE_PAYMENT_TIME = timedelta(hours=24)
@@ -24,6 +36,22 @@ class OrderRepository:
             select(OrderItem).where(OrderItem.order_id == order_id).order_by(OrderItem.id)
         )
         return list(items)
+
+    async def list_split_people(self, order_id: int) -> list[SplitPerson]:
+        """Return who can have a share of an order, in the order in which they pay extra paise."""
+        people = await self.session.scalars(
+            select(SplitPerson).where(SplitPerson.order_id == order_id).order_by(SplitPerson.id)
+        )
+        return list(people)
+
+    async def list_waiting(self, household_id: int) -> list[Order]:
+        """Return the orders whose split no flatmate has approved yet."""
+        orders = await self.session.scalars(
+            select(Order)
+            .where(Order.household_id == household_id, WAITS_FOR_APPROVAL)
+            .order_by(Order.id)
+        )
+        return list(orders)
 
     async def list_for_cart(self, cart_id: int) -> list[Order]:
         """Return every try to buy this cart, the oldest one first."""
@@ -72,13 +100,15 @@ class OrderRepository:
         return list(ids)
 
     async def list_unposted(self, household_id: int, shop: str) -> list[Order]:
-        """Return the orders with news that the group has not seen."""
+        """Return the orders with news that the group has not seen.
+
+        A split can wait longer than the shop is used, and stops every new order until then.
+        """
         orders = await self.session.scalars(
             select(Order)
             .where(
                 Order.household_id == household_id,
-                Order.shop == shop,
-                or_(Order.is_posted.is_(False), Order.posted_refund_paise != Order.refunded_paise),
+                or_(and_(Order.shop == shop, _HAS_NEWS), _HAS_SPLIT_NEWS),
             )
             .order_by(Order.id)
         )
@@ -87,9 +117,7 @@ class OrderRepository:
     async def list_households_with_open_order(self) -> list[int]:
         """Return the flats with an order that is not finished, or with news about one."""
         ids = await self.session.scalars(
-            select(Order.household_id)
-            .where(or_(Order.is_watched, Order.is_posted.is_(False)))
-            .distinct()
+            select(Order.household_id).where(or_(Order.is_watched, _HAS_NEWS)).distinct()
         )
         return list(ids)
 
@@ -102,8 +130,21 @@ class OrderRepository:
         )
 
     async def set_split_posted(self, order: Order) -> None:
+        """The group has seen this split, with its refund and with what flatmates changed."""
         await self.session.execute(
-            update(Order).where(Order.id == order.id).values(is_split_posted=True)
+            update(Order)
+            .where(Order.id == order.id)
+            .values(is_split_posted=True, posted_refund_paise=order.refunded_paise)
+        )
+        await self.session.execute(
+            update(Order)
+            .where(Order.id == order.id, Order.split_version == order.split_version)
+            .values(posted_split_version=order.split_version, split_changes="")
+        )
+
+    async def set_approval_posted(self, order: Order) -> None:
+        await self.session.execute(
+            update(Order).where(Order.id == order.id).values(is_approval_posted=True)
         )
 
     async def set_refund_posted(self, order: Order) -> None:
@@ -146,4 +187,5 @@ class OrderRepository:
 
 
 def _key(item: OrderItem) -> tuple[str, int | None]:
-    return item.canonical_name, item.owner_member_id
+    """Return what was on the list. A corrected owner does not change that it was bought twice."""
+    return item.canonical_name, item.listed_owner_id

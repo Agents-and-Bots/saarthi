@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from saarthi import orders, splits
 from saarthi.bot.app import prepare
 from saarthi.db.database import get_engine, get_session_factory
-from saarthi.db.models import LedgerEntry, Member, Order, OrderItem, OrderShare
+from saarthi.db.models import LedgerEntry, Member, Order, OrderItem, OrderShare, SplitPerson
 from saarthi.db.repository import HouseholdRepository
 from saarthi.shops import OrderState, ShopOrder
 from saarthi.shops.practice import Ending
@@ -20,6 +20,7 @@ from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, GROUP, FakeTelegra
 from tests.helpers import (
     ExampleShop,
     add,
+    approve,
     ask_for,
     balances,
     connect_account,
@@ -43,10 +44,16 @@ async def _shares() -> list[tuple[str, int, int, int]]:
 
 
 async def test_worked_example_order(home: FakeTelegram, example_shop: ExampleShop) -> None:
-    await order_example_1(home)
+    await order_example_1(home, is_approved=False)
     assert home.last_text == (
-        "Order placed. Aman paid ₹540.\nAman ₹105 · Bela ₹105 · Charu ₹225 · Dev ₹105"
+        "Order placed. Aman paid ₹540.\n- Common: paneer\n- Personal, Charu: shampoo\n\n"
+        "Aman ₹105 · Bela ₹105 · Charu ₹225 · Dev ₹105\n\n"
+        "Is this split right? Nobody owes anything until a flatmate approves it."
     )
+    assert home.last_labels == ["Approve", "Change"]
+    assert (await rows(OrderShare), await rows(LedgerEntry)) == ([], [])
+    await approve(home)
+    assert home.last_text == "Dev approved the split."
     assert await _shares() == [
         ("Aman", 100_00, 0, 5_00),
         ("Bela", 100_00, 0, 5_00),
@@ -73,7 +80,8 @@ async def test_two_people_with_the_same_item_pay_the_same(
         await ask_for(home, user, "shampoo", **mine)
     await home.tap_label(BELA, "Place order")
     await home.tick()
-    assert "Order placed. Bela paid ₹240.\nBela ₹120 · Aman ₹120" in home.last_text
+    assert "Order placed. Bela paid ₹240." in home.last_text
+    assert "\nBela ₹120 · Aman ₹120 · " in home.last_text
 
 
 async def test_nothing_is_split_before_the_shop_confirms(
@@ -87,22 +95,25 @@ async def test_nothing_is_split_before_the_shop_confirms(
     assert (await rows(OrderShare), await rows(LedgerEntry)) == ([], [])
 
 
-async def test_two_answers_at_the_same_time_split_once(
+async def test_two_answers_at_the_same_time_ask_once(
     home: FakeTelegram, example_shop: ExampleShop
 ) -> None:
-    """Even without the chat's lock, one order is only split once."""
+    """Even without the chat's lock, one order only gets its people once."""
     await ask_for(home, DIDI, "paneer")
     await home.tap_label(AMAN, "Place order")
     [order] = await rows(Order)
     answer = ShopOrder(OrderState.PLACED, order.shop_order_id)
     await asyncio.gather(*(orders._save_answer(order.id, answer) for _ in range(5)))
+    assert len(await rows(SplitPerson)) == 4
+    await home.tick()
+    await approve(home)
     assert (len(await rows(OrderShare)), len(await rows(LedgerEntry))) == (4, 3)
 
 
 async def test_stop_while_the_split_is_saved(
     home: FakeTelegram, example_shop: ExampleShop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The order is only placed together with its whole split."""
+    """The order is only placed together with the people who share it."""
     await ask_for(home, DIDI, "paneer")
     await home.tap_label(AMAN, "Place order")
 
@@ -113,8 +124,9 @@ async def test_stop_while_the_split_is_saved(
         patch.setattr(orders, "add_savings_of_order", stop)  # right after the split
         await home.tick()
     assert (await rows(Order))[0].stage == "payment_pending"
-    assert (await rows(OrderShare), await rows(LedgerEntry)) == ([], [])
+    assert await rows(SplitPerson) == []
     await prepare(home.app)
+    await approve(home)
     assert await balances() == {"Aman": 315_00, "Bela": -105_00, "Charu": -105_00, "Dev": -105_00}
 
 
@@ -157,7 +169,9 @@ async def test_late_payment_after_the_buyer_left(
     await home.message(AMAN, left_chat_member=AMAN)
     example_shop.set_state(example_shop.last_order, OrderState.PLACED)
     await home.tick()
-    assert "Aman paid ₹420.\nBela ₹140 · Charu ₹140 · Dev ₹140" in "\n".join(home.texts_since(0))
+    texts = "\n".join(home.texts_since(0))
+    assert "Aman paid ₹420.\n- Common: paneer\n\nBela ₹140 · Charu ₹140 · Dev ₹140" in texts
+    await approve(home)
     assert await balances() == {"Aman": 420_00, "Bela": -140_00, "Charu": -140_00, "Dev": -140_00}
 
 
@@ -188,6 +202,8 @@ async def test_two_payments_for_the_same_list_are_both_split(
     example_shop.set_state(list(example_shop.orders)[0], OrderState.PLACED)
     time.forward(minutes=1)
     await home.tick()
+    await home.tap(BELA, "split:approve:1:1")
+    await home.tap(BELA, "split:approve:2:1")
     assert await balances() == {"Aman": 630_00, "Bela": -210_00, "Charu": -210_00, "Dev": -210_00}
 
 
@@ -222,8 +238,9 @@ async def test_refund_is_never_more_than_what_was_paid(
     home: FakeTelegram, example_shop: ExampleShop
 ) -> None:
     example_shop.discount = 52_00  # 40 for the paneer and 12 for the shampoo
-    await order_example_1(home)
+    await order_example_1(home, is_approved=False)
     assert "Aman ₹95 · Bela ₹95 · Charu ₹203 · Dev ₹95" in home.last_text
+    await approve(home)
     example_shop.refund(example_shop.last_order, SHAMPOO, 500_00)
     await home.tick()
     [order] = await rows(Order)
@@ -252,18 +269,18 @@ async def test_smaller_refund_in_a_later_answer_takes_nothing_back(
 async def test_refund_in_the_same_look_as_the_order(
     home: FakeTelegram, example_shop: ExampleShop
 ) -> None:
-    """The first message has the shares of what was paid. The refund comes after it."""
+    """The first message already has the lower amounts, and says why."""
     await ask_for(home, DIDI, "paneer")
     await home.tap_label(AMAN, "Place order")
     example_shop.refund(example_shop.last_order, PANEER, 100_00)
     count = len(home.sent)
     await home.tick()
-    placed, refund = home.texts_since(count)
-    assert placed == (
-        "Order placed. Aman paid ₹420.\nAman ₹105 · Bela ₹105 · Charu ₹105 · Dev ₹105"
-    )
-    assert "₹100 to Aman so far, from the order for ₹420" in refund
-    assert "The shares are now: Aman ₹80 · Bela ₹80 · Charu ₹80 · Dev ₹80" in refund
+    [placed] = home.texts_since(count)
+    assert placed.startswith("Order placed. Aman paid ₹420.\n")
+    assert "₹100 to Aman so far, from the order for ₹420" in placed
+    assert "Aman ₹80 · Bela ₹80 · Charu ₹80 · Dev ₹80" in placed
+    await approve(home)
+    assert await balances() == {"Aman": 240_00, "Bela": -80_00, "Charu": -80_00, "Dev": -80_00}
 
 
 async def test_refund_for_a_product_that_is_common_and_personal(
@@ -382,6 +399,21 @@ async def test_cancelled_order_reverses_the_whole_split(
     assert "Aman paid ₹540. The shop cancelled it, so nobody pays for it." in home.last_text
 
 
+async def test_balance_after_an_order_that_never_had_a_split(
+    home: FakeTelegram, example_shop: ExampleShop
+) -> None:
+    """The shop can cancel a paid order before Saarthi looks at it for the first time."""
+    example_shop.next_order = Ending.NEVER_PAID
+    await ask_for(home, DIDI, "curd")
+    await home.tap_label(AMAN, "Place order")
+    example_shop.set_state(example_shop.last_order, OrderState.CANCELLED)
+    await home.tick()
+    assert await rows(SplitPerson) == []
+    await home.write(DEV, "/balance")
+    assert home.last_text.startswith("Nobody owes anything.")
+    assert "Aman paid ₹220. The shop cancelled it, so nobody pays for it." in home.last_text
+
+
 async def test_refund_together_with_the_cancellation_counts_once(
     home: FakeTelegram, example_shop: ExampleShop
 ) -> None:
@@ -405,7 +437,8 @@ async def test_order_that_was_cancelled_before_saarthi_saw_it(
     example_shop.set_state(example_shop.last_order, OrderState.CANCELLED)
     await home.tick()
     assert await balances() == {}
-    assert len(await rows(OrderShare)) == 4
+    assert await rows(OrderShare) == []  # there was never a split to approve
+    assert "There is no split to approve any more." in home.last_text
     assert not any(text.startswith("Order placed") for text in home.texts_since(0))
 
 
@@ -416,7 +449,7 @@ async def test_split_is_posted_although_the_order_was_delivered_meanwhile(
     home: FakeTelegram, example_shop: ExampleShop, time: Clock
 ) -> None:
     home.refused_words = "Order placed"
-    await order_example_1(home)
+    await order_example_1(home, is_approved=False)
     time.forward(minutes=11)
     await home.tick()
     home.refused_words = ""
@@ -449,8 +482,8 @@ def _change_database(statement: str) -> None:
         "UPDATE order_shares SET common_paise = common_paise + 1",
         "UPDATE order_shares SET member_id = 9 WHERE id = 1",
         "DELETE FROM order_shares",
-        "INSERT INTO order_shares (order_id, member_id, was_active, common_paise, personal_paise, "
-        "fees_paise) VALUES (1, 5, 1, 1, 0, 0)",
+        "INSERT INTO order_shares (order_id, member_id, common_paise, personal_paise, "
+        "fees_paise) VALUES (1, 5, 1, 0, 0)",
         "INSERT INTO ledger_entries (from_member_id, to_member_id, amount_paise, kind, order_id, "
         "created_at) VALUES (2, 1, 5, 'order', 1, '2026-12-28')",
         "INSERT INTO ledger_entries (from_member_id, to_member_id, amount_paise, kind, "
@@ -465,9 +498,9 @@ def _change_database(statement: str) -> None:
         "order_id, settlement_payment_id, created_at FROM ledger_entries WHERE id = 1",
         "INSERT OR REPLACE INTO ledger_entries SELECT 99, from_member_id, to_member_id, 1, kind, "
         "order_id, settlement_payment_id, created_at FROM ledger_entries WHERE id = 1",
-        "INSERT OR REPLACE INTO order_shares SELECT id, order_id, member_id, was_active, 0, 0, 0 "
+        "INSERT OR REPLACE INTO order_shares SELECT id, order_id, member_id, 0, 0, 0 "
         "FROM order_shares WHERE id = 1",
-        "INSERT OR REPLACE INTO order_shares SELECT 99, order_id, member_id, was_active, 0, 0, 0 "
+        "INSERT OR REPLACE INTO order_shares SELECT 99, order_id, member_id, 0, 0, 0 "
         "FROM order_shares WHERE id = 1",
         "REPLACE INTO ledger_entries SELECT id, 4, to_member_id, amount_paise, 'correction', "
         "NULL, NULL, created_at FROM ledger_entries WHERE id = 1",
@@ -476,6 +509,24 @@ def _change_database(statement: str) -> None:
         "UPDATE orders SET items_paise = items_paise + 100, total_paise = total_paise + 100",
         "UPDATE orders SET fees_paise = fees_paise + 5, items_paise = items_paise - 5",
         "INSERT OR REPLACE INTO orders SELECT * FROM orders",
+        # The approval and what it was about are final too.
+        "UPDATE orders SET split_approved_at = NULL, split_approved_by_id = NULL",
+        "UPDATE orders SET split_approved_at = '2020-01-01 00:00:00'",
+        "UPDATE orders SET split_approved_by_id = 2",
+        "UPDATE orders SET split_approved_by_id = NULL",
+        "UPDATE orders SET split_version = split_version + 1",
+        "UPDATE order_items SET owner_member_id = 2 WHERE owner_member_id = 3",
+        "UPDATE order_items SET owner_member_id = 2, ownership = 'personal' "
+        "WHERE owner_member_id IS NULL",
+        "UPDATE split_people SET was_active = 0",
+        "UPDATE split_people SET member_id = 9 WHERE id = 1",
+        "DELETE FROM split_people",
+        "INSERT OR REPLACE INTO split_people SELECT 99, order_id, member_id, 0 "
+        "FROM split_people WHERE id = 1",
+        "INSERT INTO split_people (order_id, member_id, was_active) VALUES (1, 9, 1)",
+        "UPDATE order_items SET price_paise = price_paise + 500",
+        "UPDATE order_items SET discount_paise = 500",
+        "INSERT OR REPLACE INTO order_items SELECT * FROM order_items",
     ],
 )
 async def test_database_protects_shares_and_entries(
@@ -494,11 +545,12 @@ async def test_database_refuses_debts_from_shares_that_do_not_add_up(
 ) -> None:
     await ask_for(home, DIDI, "paneer")
     await home.tap_label(AMAN, "Place order")
+    _change_database("UPDATE orders SET split_approved_at = '2026-12-28 00:00:00'")
     _change_database(
-        "INSERT INTO order_shares (order_id, member_id, was_active, common_paise, personal_paise, "
-        "fees_paise) VALUES (1, 1, 1, 41999, 0, 0)"
+        "INSERT INTO order_shares (order_id, member_id, common_paise, personal_paise, "
+        "fees_paise) VALUES (1, 1, 41999, 0, 0)"
     )
-    with pytest.raises(IntegrityError):
+    with pytest.raises(IntegrityError, match="add_up_to_the_total"):
         async with get_session_factory().begin() as session:
             order = await session.get(Order, 1)
             entry = {"from_member_id": 2, "to_member_id": 1, "created_at": order.created_at}
@@ -558,6 +610,7 @@ async def test_debts_follow_a_new_group_id_and_are_joined(
     data = [b for b in _buttons_of(home, new) if b.startswith("cart:place")][-1]
     await home.tap(BELA, data, new)
     await home.tick()
+    await home.tap(eve, "split:approve:2:1", new)
     before = len(await rows(LedgerEntry))
     assert before == 5
     await home.tap(BELA, "settle:now", new)

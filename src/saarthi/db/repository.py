@@ -31,6 +31,7 @@ from saarthi.db.models import (
     Settlement,
     SettlementPayment,
     ShopAccount,
+    SplitPerson,
 )
 from saarthi.domain.inventory import normalize_item_name
 from saarthi.permissions import Role
@@ -123,7 +124,10 @@ class HouseholdRepository:
             CartItem.owner_member_id,
             Request.member_id,
             Order.buyer_id,
+            Order.split_approved_by_id,
             OrderItem.owner_member_id,
+            OrderItem.listed_owner_id,
+            SplitPerson.member_id,
             OrderShare.member_id,
             LedgerEntry.from_member_id,
             LedgerEntry.to_member_id,
@@ -209,6 +213,13 @@ class HouseholdRepository:
             .order_by(Member.buyer_order)
         )
         return list(members)
+
+    async def list_everyone(self, household_id: int) -> list[Member | Cook]:
+        """Return everyone who is or was in the flat, also the cooks."""
+        members = await self.session.scalars(
+            select(Member).where(Member.household_id == household_id).order_by(Member.buyer_order)
+        )
+        return [*members, *await self.list_cooks(household_id)]
 
     async def list_leaving_news(self, household_id: int) -> list[Member]:
         """Return the people who left without the group having heard about it."""

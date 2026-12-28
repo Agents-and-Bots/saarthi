@@ -10,6 +10,8 @@ from typing import Any, Protocol
 
 from mcp.client.oauth import OAuthStore
 
+MAX_SAFE_LABEL_LENGTH = 20
+
 
 class ShopUnavailable(Exception):
     """The shop cannot be reached, or gave no usable answer."""
@@ -40,6 +42,20 @@ class Address:
 
     address_id: str
     label: str
+
+    @property
+    def safe_label(self) -> str | None:
+        """Return the label if it is a name such as "Home", and not a part of the address.
+
+        People write labels themselves, so one can say "12 Secret Street". One or two words
+        without a number are kept, and also the names that Saarthi gives, such as "Address 2".
+        """
+        if re.fullmatch(r"Address \d{1,2}", self.label):
+            return self.label
+        is_short = 0 < len(self.label) <= MAX_SAFE_LABEL_LENGTH and len(self.label.split()) <= 2
+        # Only letters, vowel signs, spaces, and the marks in "Mom's" and "Co-op".
+        kinds = {unicodedata.category(c)[0] for c in self.label if c not in " '’-"}
+        return self.label if is_short and kinds <= {"L", "M"} else None
 
 
 @dataclass(frozen=True)

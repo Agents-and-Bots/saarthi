@@ -2,6 +2,7 @@
 
 import logging
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
@@ -16,7 +17,7 @@ from saarthi.db.models import BuyerChange, BuyerWeek, Household, Member, ShopAcc
 from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import GroceryList
 from saarthi.permissions import Action
-from saarthi.shops import AddressMissing, LoginExpired, ShopUnavailable
+from saarthi.shops import AddressMissing, LoginExpired, Shop, ShopUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -118,9 +119,16 @@ async def buyer_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         household = await require(
             people, update.effective_chat.id, update.effective_user.id, Action.SEE_LISTS
         )
-        flatmates = await people.list_flatmates(household.id)
-        connected = await BuyerRepository(session).list_connected_ids(household.id, shop.key)
-        week = await get_week(session, household, shop.key)
+        lines = await describe_buyer(session, household, shop)
+    buttons = InlineKeyboardMarkup([[change_buyer_button(), connect_button()]])
+    await speaker.announce("\n".join(lines), buttons)
+
+
+async def describe_buyer(session: AsyncSession, household: Household, shop: Shop) -> list[str]:
+    """Return who buys this week, who is next, and who has no account."""
+    flatmates = await HouseholdRepository(session).list_flatmates(household.id)
+    connected = await BuyerRepository(session).list_connected_ids(household.id, shop.key)
+    week = await get_week(session, household, shop.key)
     lines = [NOBODY.format(shop=shop.name)]
     if week.current_buyer:
         lines = [f"This week's buyer is {week.current_buyer.name}."]
@@ -129,8 +137,7 @@ async def buyer_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         lines.append(f"Next turns: {', '.join(turns)}.")
     if missing := [member.name for member in flatmates if member.id not in connected]:
         lines.append(f"No connected account: {', '.join(missing)}.")
-    buttons = InlineKeyboardMarkup([[change_buyer_button(), connect_button()]])
-    await speaker.announce("\n".join(lines), buttons)
+    return lines
 
 
 async def change_buyer_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

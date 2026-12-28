@@ -79,9 +79,10 @@ async def test_the_whole_agent_works_with_the_real_chat_package(home: FakeTelegr
     assert (first["model"], first["temperature"], first["max_tokens"]) == ("sarvam-105b", 0, 2000)
     assert [tool["function"]["name"] for tool in first["tools"]] == [
         "add_items",
-        "reply",
+        "reply",  # and no remove_item, because the list is empty
         "ignore",
     ]
+    assert '"do_not_buy"' in json.dumps(first["tools"][0])
     assert (first["tool_choice"], first["reasoning_effort"]) == ("required", "none")
     assert "request_options" not in first
     assert requests[0].extensions["timeout"]["read"] == 20

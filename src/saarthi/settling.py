@@ -27,6 +27,7 @@ from saarthi.db.repository import HouseholdRepository
 from saarthi.domain.splitting import combine_debts
 from saarthi.permissions import Refused
 from saarthi.savings import count_week
+from saarthi.splits import show_again
 
 NOT_IN_THIS_FLAT = "This payment does not exist here."
 ONLY_ONE_PERSON = "Sorry, only {name} can tap this."
@@ -34,22 +35,27 @@ PAYMENT_CHANGED = (
     "This button does not count any more, because the payment has changed. Send /balance to see it."
 )
 NOTHING_NEW = "The newest list already has every open amount. Send /balance to see it."
+NOTHING_APPROVED = (
+    "There is nothing new to settle, because a split still waits for a flatmate's approval. "
+    "Send /balance to see it."
+)
 
 
 # --- The list ---
 
 
-async def settle_if_due(session: AsyncSession, household: Household) -> None:
+async def settle_if_due(session: AsyncSession, household: Household) -> bool:
     """Settle once for the newest Sunday, also if Saarthi was off at 10:00."""
     due = clock.last_settling_time(household.timezone)
     if due <= household.created_at:
-        return
+        return False
     if await MoneyRepository(session).find_weekly(household.id, due.date()):
-        return
+        return False
     settlement = await _settle(session, household.id, due.date(), is_weekly=True)
     await count_week(session, settlement)
     if not await HouseholdRepository(session).list_flatmates(household.id):
         settlement.is_posted = True  # there is nobody to tell
+    return True
 
 
 async def settle_now(session: AsyncSession, household: Household) -> None:
@@ -73,8 +79,10 @@ async def _settle(
     old = await money.list_payments(household_id, [PaymentStatus.OPEN])
     waiting = await money.list_payments(household_id, [PaymentStatus.MARKED_PAID])
     balances = _after_payments(await money.list_balances(household_id), waiting)
+    # Only approved splits are in the ledger. The group sees the others again, to approve them.
+    waiting_splits = await show_again(session, household_id)
     if not is_weekly and not any(_after_payments(balances, old).values()):
-        raise Refused(NOTHING_NEW)
+        raise Refused(NOTHING_APPROVED if waiting_splits else NOTHING_NEW)
     await money.hide_older_settlements(settlement)
     for payment in old:
         payment.status = PaymentStatus.REPLACED

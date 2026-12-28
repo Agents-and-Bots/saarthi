@@ -12,9 +12,10 @@ from telegram.ext import ContextTypes
 
 from saarthi.bot.access import require
 from saarthi.bot.buttons import paid_button, received_buttons
-from saarthi.bot.drafts import Draft, Line, Section, write_drafts
-from saarthi.bot.ordering import describe_shares
+from saarthi.bot.drafts import Line, Section, write_drafts
+from saarthi.bot.ordering import tell_news
 from saarthi.bot.speaking import Speaker
+from saarthi.bot.split_message import describe_shares, describe_waiting
 from saarthi.bot.telegram_tools import (
     answer_tap,
     buttons_without,
@@ -32,11 +33,13 @@ from saarthi.db.models import (
     SettlementPayment,
 )
 from saarthi.db.money_repository import NOT_FINISHED, MoneyRepository
+from saarthi.db.order_repository import OrderRepository
 from saarthi.db.repository import HouseholdRepository
 from saarthi.leaving import describe_balance
 from saarthi.money import format_rupees
 from saarthi.permissions import Action
 from saarthi.settling import Answer, answer_payment, settle_if_due, settle_now
+from saarthi.splits import show_again
 
 RECENT_ORDERS = 5
 NOTHING_TO_SETTLE = "Time to settle: there is nothing new to pay."
@@ -54,8 +57,10 @@ SAVING_NAMES = {
 async def settle_on_sunday(speaker: Speaker, household_id: int) -> None:
     """Settle if it is time, and post everything about money that the group has not heard."""
     async with get_session_factory().begin() as session:
-        await settle_if_due(session, await session.get(Household, household_id))
+        is_new = await settle_if_due(session, await session.get(Household, household_id))
     await post_money_news(speaker, household_id)
+    if is_new:
+        await tell_news(speaker, household_id, [])  # the splits that still wait
 
 
 async def post_money_news(speaker: Speaker, household_id: int) -> None:
@@ -79,11 +84,14 @@ async def post_money_news(speaker: Speaker, household_id: int) -> None:
 async def _post_settlement(speaker: Speaker, settlement: Settlement) -> None:
     async with get_session_factory()() as session:
         payments = await MoneyRepository(session).list_payments_of(settlement.id)
-    drafts = [Draft(NOTHING_TO_SETTLE)]
+        waiting = await OrderRepository(session).list_waiting(settlement.household_id)
+    sections = [Section(Line(NOTHING_TO_SETTLE))]
     if payments:
         lines = [_describe_payment(payment) for payment in payments]
-        drafts = write_drafts([Section(Line("Time to settle"), lines)])
-    if await speaker.post(drafts):
+        sections = [Section(Line("Time to settle"), lines)]
+    if waiting:
+        sections.append(Section(Line(describe_waiting(len(waiting)))))
+    if await speaker.post(write_drafts(sections)):
         async with get_session_factory().begin() as session:
             (await session.get(Settlement, settlement.id)).is_posted = True
 
@@ -149,7 +157,9 @@ async def settle_now_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     with continue_after_refusal():
         await answer_tap(update.callback_query)
     await replace_buttons(update.callback_query, None)
-    await post_money_news(Speaker(update.effective_chat, context), household.id)
+    speaker = Speaker(update.effective_chat, context)
+    await post_money_news(speaker, household.id)
+    await tell_news(speaker, household.id, [])  # the splits that still wait
 
 
 async def _require(session: AsyncSession, update: Update, action: Action) -> Household:
@@ -161,17 +171,29 @@ async def _require(session: AsyncSession, update: Update, action: Action) -> Hou
 
 
 async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Show who owes money, the payments that are not finished, and the newest orders."""
-    async with get_session_factory()() as session:
-        repo, money = HouseholdRepository(session), MoneyRepository(session)
+    """Show who owes money, unfinished payments, the newest orders and the splits that wait."""
+    async with get_session_factory().begin() as session:
         household = await _require(session, update, Action.SEE_LISTS)
-        balances = await money.list_balances(household.id)
-        members = await repo.list_members(household.id, balances.keys())
-        payments = await money.list_payments(household.id, NOT_FINISHED)
-        orders = [
-            _describe_order(order, await describe_shares(session, order), household.timezone)
-            for order in await money.list_recent_orders(household.id, RECENT_ORDERS)
-        ]
+        sections = await describe_money(session, household)
+        waiting = await show_again(session, household.id)
+    if waiting:
+        sections.append(Section(Line(describe_waiting(waiting))))
+    speaker = Speaker(update.effective_chat, context)
+    await speaker.post(write_drafts(sections))
+    if waiting:
+        await tell_news(speaker, household.id, [])
+
+
+async def describe_money(session: AsyncSession, household: Household) -> list[Section]:
+    """Return who owes money, the payments that are not finished, and the newest orders."""
+    money = MoneyRepository(session)
+    balances = await money.list_balances(household.id)
+    members = await HouseholdRepository(session).list_members(household.id, balances.keys())
+    payments = await money.list_payments(household.id, NOT_FINISHED)
+    orders = [
+        await _describe_order(session, order, household.timezone)
+        for order in await money.list_recent_orders(household.id, RECENT_ORDERS)
+    ]
     lines = [
         Line(f"- {member.name} {describe_balance(balances[member.id])}")
         for member in members
@@ -182,14 +204,15 @@ async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         sections.append(Section(Line("Payments"), [_describe_payment(p) for p in payments]))
     if orders:
         sections.append(Section(Line("Newest orders"), orders))
-    await Speaker(update.effective_chat, context).post(write_drafts(sections))
+    return sections
 
 
-def _describe_order(order: Order, shares: str, timezone: str) -> Line:
+async def _describe_order(session: AsyncSession, order: Order, timezone: str) -> Line:
     day = f"{order.placed_at.astimezone(ZoneInfo(timezone)):%d %b}"
     text = f"- {day}: {order.buyer.name} paid {format_rupees(order.total_paise)}"
-    if order.stage == OrderStage.CANCELLED:
+    if order.stage == OrderStage.CANCELLED:  # it has no shares if this happened very soon
         return Line(f"{text}. The shop cancelled it, so nobody pays for it.")
     if order.refunded_paise:
         text += f", and got {format_rupees(order.refunded_paise)} back"
-    return Line(f"{text}. {shares}")
+    shares = await describe_shares(session, order)
+    return Line(f"{text}. {'Not approved yet: ' if order.waits_for_approval else ''}{shares}")

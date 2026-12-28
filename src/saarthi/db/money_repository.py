@@ -13,7 +13,6 @@ from saarthi.db.models import (
     LedgerEntry,
     Member,
     Order,
-    OrderShare,
     PaymentStatus,
     SavingsEntry,
     Settlement,
@@ -73,12 +72,6 @@ class MoneyRepository:
             .group_by(column)
         )
         return {key: total for key, total in rows}
-
-    async def list_shares(self, order_id: int) -> list[OrderShare]:
-        shares = await self.session.scalars(
-            select(OrderShare).where(OrderShare.order_id == order_id).order_by(OrderShare.id)
-        )
-        return list(shares)
 
     async def list_recent_orders(self, household_id: int, count: int) -> list[Order]:
         """Return the newest orders that were placed, also if the shop cancelled them later."""

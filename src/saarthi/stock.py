@@ -2,6 +2,7 @@
 
 The stock has one row for each item, with its newest purchase. Each ordered item remembers the row
 it replaced. So a cancelled purchase can be taken back exactly, even if a newer one came after it.
+If a flatmate corrects who an item is for, it is taken back and added again for the right person.
 """
 
 from datetime import datetime
@@ -11,7 +12,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from saarthi.db.models import InventoryItem, Order, OrderItem
+from saarthi.db.models import InventoryItem, Order, OrderItem, OrderStage
 from saarthi.db.repository import HouseholdRepository
 
 ON_THE_WAY, IN_STOCK = "on_the_way", "in_stock"
@@ -19,7 +20,11 @@ ON_THE_WAY, IN_STOCK = "on_the_way", "in_stock"
 
 async def add_purchase(session: AsyncSession, order: Order, item: OrderItem) -> None:
     repo = HouseholdRepository(session)
+    status = IN_STOCK if order.stage == OrderStage.DELIVERED else ON_THE_WAY
     before = await repo.find_stock(order.household_id, item.canonical_name, item.owner_member_id)
+    if before and before.last_bought_at > order.placed_at:
+        await _add_below(session, before, order, item, status)
+        return
     item.stock_before = _to_json(before) if before else None
     await repo.record_purchase(
         order.household_id,
@@ -29,10 +34,38 @@ async def add_purchase(session: AsyncSession, order: Order, item: OrderItem) -> 
         ordered_by=item.requested_by,
         bought_at=order.placed_at,
         expected_days=item.expected_days,
-        status=ON_THE_WAY,
+        status=status,
         owner=item.owner,
         order_item_id=item.id,
     )
+
+
+async def _add_below(
+    session: AsyncSession, row: InventoryItem, order: Order, item: OrderItem, status: str
+) -> None:
+    """The stock already has a newer purchase, so this one goes to its place below it."""
+    newer = await _get_purchase(session, row.order_item_id)
+    while newer and newer.stock_before:
+        if datetime.fromisoformat(newer.stock_before["last_bought_at"]) <= order.placed_at:
+            break
+        newer = await _get_purchase(session, newer.stock_before["order_item_id"])
+    if newer is None:
+        return
+    item.stock_before = newer.stock_before
+    newer.stock_before = {
+        "name": item.name,
+        "quantity": str(item.packs),
+        "pack_size": item.pack_size,
+        "ordered_by": item.requested_by,
+        "status": status,
+        "last_bought_at": order.placed_at.isoformat(),
+        "expected_days": item.expected_days,
+        "order_item_id": item.id,
+    }
+
+
+async def _get_purchase(session: AsyncSession, order_item_id: int | None) -> OrderItem | None:
+    return await session.get(OrderItem, order_item_id) if order_item_id else None
 
 
 async def set_delivered(session: AsyncSession, item: OrderItem) -> None:

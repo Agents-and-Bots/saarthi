@@ -12,6 +12,7 @@ from saarthi.bot.access import Refused, require
 from saarthi.bot.accounts import STILL_PAYING, stop_sign_in
 from saarthi.bot.buttons import join_button, settle_now_button
 from saarthi.bot.buyer import announce_buyer
+from saarthi.bot.ordering import tell_news
 from saarthi.bot.speaking import Speaker
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Household, LeavingNews, Member
@@ -19,9 +20,14 @@ from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import ListUpdate
 from saarthi.leaving import end_membership, is_in_unpaid_order, list_open_money
 from saarthi.permissions import Action
+from saarthi.splits import is_in_waiting_split, show_again
 
 SETTLE_FIRST = (
     "{name} cannot leave yet: {name} {reasons}. Please settle first. Then send /leave again."
+)
+APPROVE_FIRST = (
+    "{name} cannot leave yet: {name} is part of a split that no flatmate has approved. "
+    "Please approve it first. Then send /leave again."
 )
 LEFT = {
     LeavingNews.LEFT_FLAT: (
@@ -31,6 +37,7 @@ LEFT = {
     LeavingNews.LOST_LOGIN: "{name} left the group, so I deleted their login.",
 }
 STAYS_OPEN = "{name} {reasons}. This stays in the settlement until it is paid."
+STAYS_IN_SPLIT = "{name} is part of a split that is not approved yet. Their share stays in it."
 NO_ADMIN = "There is no Saarthi admin now. A Telegram group admin can tap Join to be the admin."
 
 
@@ -43,10 +50,17 @@ async def leave_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         member = await repo.find_member(household.id, user_id)
         if await is_in_unpaid_order(session, member):
             raise Refused(STILL_PAYING.format(name=member.name))
+        must_approve = await is_in_waiting_split(session, member)
+        if must_approve:
+            await show_again(session, household.id)
         reasons = await list_open_money(session, member)
-        if not reasons:
+        if not reasons and not must_approve:
             _, list_update = await end_membership(session, household, speaker.shop.key, member)
             member.leaving_news = LeavingNews.LEFT_FLAT
+    if must_approve:
+        await speaker.announce(APPROVE_FIRST.format(name=member.name))
+        await tell_news(speaker, household.id, [])
+        return
     if reasons:
         text = SETTLE_FIRST.format(name=member.name, reasons=" and ".join(reasons))
         await speaker.announce(text, InlineKeyboardMarkup([[settle_now_button()]]))
@@ -100,4 +114,6 @@ async def _describe_leaving(session: AsyncSession, member: Member) -> str:
     text = LEFT[LeavingNews(member.leaving_news)].format(name=member.name)
     if reasons := await list_open_money(session, member):
         text += "\n" + STAYS_OPEN.format(name=member.name, reasons=" and ".join(reasons))
+    if await is_in_waiting_split(session, member):
+        text += "\n" + STAYS_IN_SPLIT.format(name=member.name)
     return text

@@ -9,7 +9,7 @@ import re
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from saarthi.db.models import Cart, CartItem, Member, SettlementPayment
+from saarthi.db.models import Cart, CartItem, Member, Order, OrderItem, SettlementPayment
 from saarthi.grocery_list import Question
 from saarthi.languages import LANGUAGES, RECENT_ANSWERS
 from saarthi.shops import Address
@@ -39,6 +39,11 @@ NEW_BUYER_PATTERN = re.compile(rf"buyer:({_ID})\Z")
 CART_PATTERN = re.compile(rf"cart:(place|cancel):({_ID}):([0-9]{{1,9}})\Z")
 PAYMENT_PATTERN = re.compile(rf"payment:(paid|received|missing):({_ID})\Z")
 SETTLE_NOW_PATTERN = re.compile(r"settle:now\Z")
+_VERSION = "[0-9]{1,9}"
+APPROVE_PATTERN = re.compile(rf"split:approve:({_ID}):({_VERSION})\Z")
+CHANGE_SPLIT_PATTERN = re.compile(rf"split:change:({_ID}):({_VERSION})\Z")
+SPLIT_ITEM_PATTERN = re.compile(rf"split:item:({_ID}):({_VERSION})\Z")
+SPLIT_OWNER_PATTERN = re.compile(rf"split:owner:({_ID}):({_VERSION}):({_ID})\Z")  # 0 is common
 FAILED_ORDER_PATTERN = re.compile(rf"order:(again|stop):({_ID})\Z")
 
 
@@ -188,6 +193,33 @@ def order_buttons(order_id: int, can_retry: bool, needs_login: bool) -> InlineKe
     if needs_login:
         rows.append([connect_button()])
     return InlineKeyboardMarkup(rows) if rows else None
+
+
+def split_buttons(order: Order) -> list[InlineKeyboardButton]:
+    """The buttons under a split. They only count for the version that the message shows."""
+    which = f"{order.id}:{order.split_version}"
+    return [
+        InlineKeyboardButton("Approve", callback_data=f"split:approve:{which}"),
+        InlineKeyboardButton("Change", callback_data=f"split:change:{which}"),
+    ]
+
+
+def split_item_button(item: OrderItem, version: int) -> InlineKeyboardButton:
+    whose = item.owner.name[:_SHORT_NAME] if item.owner else "common"
+    label = f"{item.name[:_MAX_LABEL_LENGTH]} ({whose})"
+    return InlineKeyboardButton(label, callback_data=f"split:item:{item.id}:{version}")
+
+
+def split_owner_buttons(
+    item: OrderItem, version: int, people: list[Member]
+) -> list[InlineKeyboardButton]:
+    choices = [(member.name[:_MAX_LABEL_LENGTH], member.id) for member in people]
+    if item.owner:
+        choices.insert(0, ("Common", 0))
+    return [
+        InlineKeyboardButton(label, callback_data=f"split:owner:{item.id}:{version}:{owner_id}")
+        for label, owner_id in choices
+    ]
 
 
 def paid_button(payment: SettlementPayment) -> InlineKeyboardButton:

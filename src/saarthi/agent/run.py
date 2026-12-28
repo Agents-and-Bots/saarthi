@@ -30,8 +30,15 @@ class AgentResult:
     sender: Person
     update: ListUpdate
     reply: str | None  # a question from the agent
-    refusal: str | None  # why something in the message was not done
+    refusals: list[str]  # why something in the message was not done
     is_incomplete: bool  # something in the message may have been missed
+
+    @property
+    def did_nothing(self) -> bool:
+        """The message had no request and no answer that the group hears about."""
+        update = self.update
+        is_heard = update.must_post or update.questions or update.already_listed
+        return not (is_heard or self.reply or self.refusals)
 
 
 async def _nothing() -> None: ...
@@ -73,7 +80,7 @@ async def read_message(
         start = first_messages(message, grocery_list, flatmates, cooks, tools)
         update = await _run_graph(build_graph(chat_model, tools), start, turn)
 
-    return AgentResult(sender, update, turn.reply, turn.refusal, turn.is_incomplete)
+    return AgentResult(sender, update, turn.reply, turn.refusals, turn.is_incomplete)
 
 
 async def _run_graph(graph: CompiledStateGraph, start: list, turn: Turn) -> ListUpdate:

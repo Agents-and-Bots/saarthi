@@ -28,6 +28,7 @@ from tests.conftest import Clock
 from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, FakeTelegram, person
 from tests.helpers import (
     ExampleShop,
+    approve,
     ask_for,
     balances,
     order_example_1,
@@ -172,6 +173,7 @@ async def test_order_on_sunday_morning_counts_and_a_later_one_waits(
     await ask_for(home, DIDI, "curd")
     await home.tap_label(AMAN, "Place order")
     await home.tick()
+    await approve(home)
     assert await payments() == before
     time.set(NEXT_SUNDAY)
     await home.tick()
@@ -405,6 +407,7 @@ async def test_open_payments_are_replaced_and_marked_ones_left_out(
     await ask_for(settled, DIDI, "curd")
     await settled.tap_label(AMAN, "Place order")
     await settled.tick()
+    await approve(settled)
     count = len(settled.sent)
     time.set(NEXT_SUNDAY)
     await settled.tick()

@@ -130,6 +130,8 @@ class ShopAccount(Base):
     login_expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     is_confirmed: Mapped[bool] = mapped_column(default=False)
     flat_address_id: Mapped[str | None] = mapped_column(String(200))  # as the shop calls it
+    # The short name of that address, such as "Home". Empty if it could be a full address.
+    flat_address_label: Mapped[str | None] = mapped_column(String(20))
 
     member: Mapped[Member] = relationship(lazy="joined")
 
@@ -421,6 +423,10 @@ class Order(Base):
         CheckConstraint(
             "total_paise = items_paise + fees_paise - discount_paise", name="order_total_adds_up"
         ),
+        CheckConstraint("split_version > 0", name="split_version"),
+        CheckConstraint(
+            "split_approved_by_id IS NULL OR split_approved_at IS NOT NULL", name="split_approval"
+        ),
         Index(
             "one_order_in_payment",
             "cart_id",
@@ -450,11 +456,33 @@ class Order(Base):
     # may still say that it was paid.
     is_watched: Mapped[bool] = mapped_column(default=True)
     ask_again_at: Mapped[datetime | None] = mapped_column(UtcDateTime)  # empty means at once
+    # A flatmate approves the split that they see, which is this version. It goes up with every
+    # correction and with every refund before the approval.
+    split_version: Mapped[int] = mapped_column(default=1)
+    is_split_corrected: Mapped[bool] = mapped_column(default=False)  # by a flatmate
+    # Nobody has to approve a split in which only the buyer pays, unless it was corrected. Then
+    # only the time is saved.
+    split_approved_by_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
+    split_approved_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    split_changes: Mapped[str] = mapped_column(Text, default="")  # that the group has not seen
+
     is_posted: Mapped[bool] = mapped_column(default=False)  # the group knows the current stage
-    is_split_posted: Mapped[bool] = mapped_column(default=False)  # and everyone's share
+    is_split_posted: Mapped[bool] = mapped_column(default=False)  # and has seen a split
+    # The version that it has seen. If this is another one, the split must be posted (again).
+    posted_split_version: Mapped[int] = mapped_column(default=0)
+    is_approval_posted: Mapped[bool] = mapped_column(default=False)  # it knows who approved
     posted_refund_paise: Mapped[int] = mapped_column(default=0)  # the refund that it knows
 
-    buyer: Mapped[Member] = relationship(lazy="joined")
+    buyer: Mapped[Member] = relationship(lazy="joined", foreign_keys=buyer_id)
+    split_approved_by: Mapped[Member | None] = relationship(
+        lazy="joined", foreign_keys=split_approved_by_id
+    )
+
+    @property
+    def waits_for_approval(self) -> bool:
+        """The shop has the order, but nobody owes anything before a flatmate approves the split."""
+        is_at_the_shop = self.stage in (OrderStage.PLACED, OrderStage.DELIVERED)
+        return is_at_the_shop and self.split_approved_at is None
 
     @property
     def may_still_be_paid(self) -> bool:
@@ -463,7 +491,10 @@ class Order(Base):
 
 
 class OrderItem(Base):
-    """A copy of one cart item, so that later changes do not touch the order."""
+    """A copy of one cart item, so that later changes do not touch the order.
+
+    Until the split is approved, a flatmate can correct who the item is for.
+    """
 
     __tablename__ = "order_items"
     __table_args__ = (
@@ -485,6 +516,9 @@ class OrderItem(Base):
     ownership: Mapped[str] = mapped_column(String(16))
     owner_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
     owner_name: Mapped[str | None] = mapped_column(String(128))
+    # Who it was for on the list, or empty for the whole flat. A correction does not change this,
+    # so the list still knows that it was ordered.
+    listed_owner_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
     requested_by: Mapped[str] = mapped_column(String(128))  # name of the flatmate or cook
     is_fee_filler: Mapped[bool] = mapped_column(default=False)
     product_id: Mapped[str] = mapped_column(String(64))
@@ -498,7 +532,7 @@ class OrderItem(Base):
     # The stock row that this purchase replaced, to put it back if the shop cancels the order.
     stock_before: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
-    owner: Mapped[Member | None] = relationship(lazy="joined")
+    owner: Mapped[Member | None] = relationship(lazy="joined", foreign_keys=owner_member_id)
 
     @property
     def paid_paise(self) -> int:
@@ -509,11 +543,27 @@ class OrderItem(Base):
 # --- Shared money ---
 
 
-class OrderShare(Base):
-    """What one person pays for an order. Saved once, together with the stage "placed".
+class SplitPerson(Base):
+    """Someone who can have a share of an order. Saved once, together with the stage "placed".
 
-    The rows are in the order in which people pay extra paise: the buyer, then by joining order.
+    So it does not matter who joins or leaves before the split is approved. The rows are in the
+    order in which people pay extra paise: the buyer, then by joining order.
     """
+
+    __tablename__ = "split_people"
+    __table_args__ = (UniqueConstraint("order_id", "member_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))
+    # A flatmate when the order was placed. If not, they only pay for their own items.
+    was_active: Mapped[bool]
+
+    member: Mapped[Member] = relationship(lazy="joined")
+
+
+class OrderShare(Base):
+    """What one person pays for an order. Saved once, together with the approval of the split."""
 
     __tablename__ = "order_shares"
     __table_args__ = (
@@ -526,8 +576,6 @@ class OrderShare(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
     member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))
-    # A flatmate when the order was placed. If not, they only pay for their own items.
-    was_active: Mapped[bool]
     common_paise: Mapped[int]
     personal_paise: Mapped[int]
     fees_paise: Mapped[int]
@@ -670,6 +718,13 @@ class SavingsEntry(Base):
 # member rows become one too.
 
 
+def _is_someone_else(column: str) -> str:
+    return (
+        f"(SELECT telegram_user_id FROM members WHERE id = OLD.{column}) IS NOT "
+        f"(SELECT telegram_user_id FROM members WHERE id = NEW.{column})"
+    )
+
+
 def _refuse(name: str, action: str, table: str, condition: str) -> None:
     """Let the database refuse an action on a table while the condition is true."""
     trigger = f"""
@@ -685,11 +740,7 @@ def _refuse_changes(table: str, people: set[str]) -> None:
         for column in Base.metadata.tables[table].columns.keys()
         if column not in people
     ]
-    changes += [
-        f"(SELECT telegram_user_id FROM members WHERE id = OLD.{column}) IS NOT "
-        f"(SELECT telegram_user_id FROM members WHERE id = NEW.{column})"
-        for column in sorted(people)
-    ]
+    changes += [_is_someone_else(column) for column in sorted(people)]
     _refuse(f"{table}_never_change", "UPDATE", table, " OR ".join(changes))
     _refuse(f"{table}_are_never_deleted", "DELETE", table, "1")
 
@@ -709,7 +760,10 @@ _SHARES_OF_ORDER = """(
     FROM order_shares WHERE order_id = NEW.order_id
 )"""
 _TOTAL_OF_ORDER = "(SELECT total_paise FROM orders WHERE id = NEW.order_id)"
+_APPROVAL_OF_ORDER = "(SELECT split_approved_at FROM orders WHERE id = NEW.order_id)"
 
+_refuse_changes("split_people", {"member_id"})
+_refuse_replacing("split_people", "old.order_id = NEW.order_id AND old.member_id = NEW.member_id")
 _refuse_changes("order_shares", {"member_id"})
 _refuse_changes("ledger_entries", {"from_member_id", "to_member_id"})
 _refuse_replacing("order_shares", "old.order_id = NEW.order_id AND old.member_id = NEW.member_id")
@@ -729,6 +783,37 @@ _refuse(
     "(NEW.items_paise, NEW.fees_paise, NEW.discount_paise, NEW.total_paise)",
 )
 _refuse_replacing("orders")
+# Nobody owes anything before the approval, and the approval is final.
+_refuse("shares_need_an_approval", "INSERT", "order_shares", f"{_APPROVAL_OF_ORDER} IS NULL")
+_refuse(
+    "debts_need_an_approval",
+    "INSERT",
+    "ledger_entries",
+    f"NEW.order_id IS NOT NULL AND {_APPROVAL_OF_ORDER} IS NULL",
+)
+_refuse(
+    "approval_is_final",
+    "UPDATE",
+    "orders",
+    "OLD.split_approved_at IS NOT NULL AND ("
+    "(OLD.split_approved_at, OLD.split_version) IS NOT (NEW.split_approved_at, NEW.split_version) "
+    f"OR {_is_someone_else('split_approved_by_id')})",
+)
+_refuse(
+    "approved_item_keeps_its_owner_and_price",
+    "UPDATE",
+    "order_items",
+    "(SELECT split_approved_at FROM orders WHERE id = OLD.order_id) IS NOT NULL AND ("
+    "(OLD.price_paise, OLD.discount_paise) IS NOT (NEW.price_paise, NEW.discount_paise) "
+    f"OR {_is_someone_else('owner_member_id')})",
+)
+_refuse_replacing("order_items")
+_refuse(
+    "approved_split_gets_no_new_people",
+    "INSERT",
+    "split_people",
+    f"{_APPROVAL_OF_ORDER} IS NOT NULL",
+)
 _refuse(
     "payment_keeps_its_amount",
     "UPDATE",

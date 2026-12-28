@@ -30,11 +30,13 @@ from saarthi.shops import (
 from saarthi.shops.practice import PAYMENT_LINK, Ending
 from tests.conftest import Clock
 from tests.fake_telegram import AMAN, BELA, DEV, DIDI, GROUP, FakeTelegram, person
-from tests.helpers import ask_for, connect_account, item_states, listed, rows
+from tests.helpers import approve, ask_for, connect_account, item_states, listed, rows
 
 FOR_CHARU = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
 PLACED = (  # atta 249, mustard oil 174 and salt 28
-    "Order placed. Aman paid ₹451.\nAman ₹112.75 · Bela ₹112.75 · Charu ₹112.75 · Dev ₹112.75"
+    "Order placed. Aman paid ₹451.\n- Common: atta, mustard oil, Salt\n\n"
+    "Aman ₹112.75 · Bela ₹112.75 · Charu ₹112.75 · Dev ₹112.75\n\n"
+    "Is this split right? Nobody owes anything until a flatmate approves it."
 )
 
 
@@ -689,6 +691,7 @@ async def test_order_id_of_another_order_does_not_count(
     await _open_cart(home)
     await home.tap_label(AMAN, "Place order")
     await home.tick()
+    await approve(home)
     known = (await rows(Order))[0].shop_order_id
     await ask_for(home, DIDI, "poha")
     shop.next_order = Ending.REQUEST_LOST
@@ -803,6 +806,7 @@ async def test_cancelled_order_restores_the_stock_exactly(
     await ask_for(home, DIDI, "atta", "mustard oil")
     await home.tap_label(AMAN, "Place order")
     await home.tick()
+    await approve(home)
     time.forward(days=30)
     await home.tick()
     before = await _whole_stock()
@@ -835,6 +839,7 @@ async def test_first_of_two_orders_is_cancelled(
             await home.tap(DIDI, f"recent:needed:{asked.id}")
         await home.tap_label(AMAN, "Place order")
         await home.tick()
+        await approve(home)
         time.forward(minutes=1)
     first, second = shop.placed
     [milk] = [row for row in await rows(InventoryItem) if row.name == "milk"]
@@ -906,7 +911,7 @@ async def test_restart_after_the_payment(
     await _open_cart(home)
     await home.tap_label(AMAN, "Place order")
     with monkeypatch.context() as patch:
-        patch.setattr(Speaker, "announce", _stop)
+        patch.setattr(Speaker, "post", _stop)
         with pytest.raises(asyncio.CancelledError):
             await home.tick()
     stock = await _whole_stock()
@@ -1378,6 +1383,7 @@ async def test_delivery_of_a_purchase_that_a_newer_one_replaced(
     await ask_for(home, DIDI, "milk")
     await home.tap_label(AMAN, "Place order")
     await home.tick()
+    await approve(home)
     await ask_for(home, DIDI, "milk")
     await home.tap(DIDI, f"recent:needed:{(await rows(CartItem))[-1].id}")
     await home.tap_label(AMAN, "Place order")
@@ -1437,6 +1443,7 @@ async def test_buying_again_later_leads_to_no_warning(
         await home.tap_label(AMAN, "Place order")
         time.forward(minutes=1)
         await home.tick()
+        await approve(home)
         time.forward(days=30)
     assert len(shop.placed) == 2
     assert not any("paid twice" in text for text in home.texts_since(0))

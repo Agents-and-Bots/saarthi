@@ -77,6 +77,12 @@ class FakeTelegram(BaseRequest):
             entities = [{"type": "bot_command", "offset": 0, "length": length}]
         await self.message(user, chat, text=text, entities=entities, **extra)
 
+    async def ask(self, user: dict[str, Any], question: str, chat: int = GROUP) -> None:
+        """Tag Saarthi in a message."""
+        tag = "@saarthi_test_bot"
+        entities = [{"type": "mention", "offset": 0, "length": len(tag)}]
+        await self.message(user, chat, text=f"{tag} {question}", entities=entities)
+
     async def edit(self, user: dict[str, Any], text: str, chat: int = GROUP) -> None:
         """Change an old message."""
         message = self._message(user, chat, text=text, edit_date=NOW)
