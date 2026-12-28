@@ -8,13 +8,17 @@ import asyncio
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
-from telegram.ext import Application
+from telegram import Update
+from telegram.ext import Application, ContextTypes
 
 from saarthi.bot.accounts import tell_about_lost_links
 from saarthi.bot.buyer import announce_buyer
+from saarthi.bot.leaving import tell_who_left
 from saarthi.bot.ordering import check_orders, post_open_list, tell_about_closed_lists
+from saarthi.bot.settling import settle_on_sunday
 from saarthi.bot.speaking import Speaker
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Household
@@ -22,7 +26,7 @@ from saarthi.db.models import Household
 logger = logging.getLogger(__name__)
 
 SECONDS_BETWEEN_LOOKS = 60
-MAX_LOOKS_TO_SKIP = 59  # about an hour
+MAX_LOOKS_TO_SKIP = 4  # so a flat waits about 5 minutes at most
 
 
 @dataclass
@@ -51,6 +55,18 @@ async def _run(app: Application) -> None:
             await asyncio.sleep(SECONDS_BETWEEN_LOOKS)
 
 
+async def flat_is_active(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Somebody writes or taps, so Telegram works again. The next look must not be skipped."""
+    chat = update.effective_chat
+    if chat and (flat := _flats(context.bot_data).get(chat.id)):
+        flat.refusals = flat.looks_to_skip = 0
+
+
+def _flats(bot_data: dict[str, Any]) -> dict[int, _Flat]:
+    """Return what the timer remembers, by the ID of the Telegram group."""
+    return bot_data.setdefault("timer_flats", defaultdict(_Flat))
+
+
 async def _look(app: Application) -> None:
     try:
         await do_what_is_due(app)
@@ -59,10 +75,10 @@ async def _look(app: Application) -> None:
 
 
 async def do_what_is_due(app: Application) -> None:
-    known: dict[int, _Flat] = app.bot_data.setdefault("timer_flats", defaultdict(_Flat))
+    known = _flats(app.bot_data)
     async with get_session_factory()() as session:
         households = list(await session.scalars(select(Household).order_by(Household.id)))
-    await asyncio.gather(*(_visit(app, household, known[household.id]) for household in households))
+    await asyncio.gather(*(_visit(app, flat, known[flat.telegram_group_id]) for flat in households))
 
 
 async def _visit(app: Application, household: Household, flat: _Flat) -> None:
@@ -101,6 +117,8 @@ async def _look_at(app: Application, household: Household) -> bool:
             tell_about_closed_lists,
             check_orders,
             post_open_list,  # after the orders, because a late payment can lead to a new question
+            settle_on_sunday,  # also after the orders, so that it has everything that was paid
+            tell_who_left,
             announce_buyer,
             tell_about_lost_links,
         ):

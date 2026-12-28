@@ -82,6 +82,18 @@ async def replace_buttons(query: CallbackQuery, buttons: InlineKeyboardMarkup | 
             await query.edit_message_reply_markup(buttons)
 
 
+def buttons_without(query: CallbackQuery, answered_id: int) -> InlineKeyboardMarkup | None:
+    """Return the message's buttons without the row for the item or payment just answered."""
+    if not query.message.is_accessible or query.message.reply_markup is None:
+        return None
+    rows = [
+        row
+        for row in query.message.reply_markup.inline_keyboard
+        if not str(row[0].callback_data).endswith(f":{answered_id}")
+    ]
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
 def _has_button(buttons: InlineKeyboardMarkup | None, data: str) -> bool:
     rows = buttons.inline_keyboard if buttons else []
     return any(button.callback_data == data for row in rows for button in row)

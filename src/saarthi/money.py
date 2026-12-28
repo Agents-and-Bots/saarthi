@@ -7,6 +7,16 @@ def format_rupees(paise: int) -> str:
     return f"₹{rupees:,}.{rest:02}" if rest else f"₹{rupees:,}"
 
 
+def divide_equally(amount: int, people: int) -> list[int]:
+    """Divide an amount between people. If it does not divide evenly, the first ones pay more."""
+    if people == 0:
+        if amount:
+            raise ValueError("There is nobody to pay this")
+        return []
+    part, extra_paise = divmod(amount, people)
+    return [part + 1] * extra_paise + [part] * (people - extra_paise)
+
+
 def divide_in_proportion(amount: int, prices: list[int]) -> list[int]:
     """Divide an amount, such as a discount, in proportion to prices. The parts add up exactly.
 

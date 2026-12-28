@@ -1,4 +1,4 @@
-"""Database tables for people, buyers, stock, the grocery list and orders."""
+"""Database tables for people, buyers, stock, the grocery list, orders and shared money."""
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -6,6 +6,7 @@ from enum import StrEnum
 from typing import Any
 
 from sqlalchemy import (
+    DDL,
     JSON,
     BigInteger,
     CheckConstraint,
@@ -18,12 +19,14 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     text,
 )
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
+from saarthi import clock
 from saarthi.languages import DEFAULT_COOK_LANGUAGE, DEFAULT_MEMBER_LANGUAGE
 
 
@@ -55,6 +58,14 @@ class Household(Base):
     telegram_group_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     name: Mapped[str] = mapped_column(String(128))
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata")
+    # A new flat does not settle for the Sunday before it began.
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=lambda: clock.now())
+
+
+class LeavingNews(StrEnum):
+    LEFT_FLAT = "left_flat"  # with /leave
+    LEFT_GROUP = "left_group"
+    LOST_LOGIN = "lost_login"  # left the group, and had a login that was deleted
 
 
 class Member(Base):
@@ -63,6 +74,9 @@ class Member(Base):
         UniqueConstraint("household_id", "telegram_user_id"),
         UniqueConstraint("household_id", "buyer_order"),
         CheckConstraint("role IN ('admin', 'flatmate')", name="member_role"),
+        CheckConstraint(
+            "leaving_news IN ('left_flat', 'left_group', 'lost_login')", name="member_leaving_news"
+        ),
         Index(
             "one_admin_per_household",
             "household_id",
@@ -82,6 +96,8 @@ class Member(Base):
     is_active: Mapped[bool] = mapped_column(default=True)
     # They have an open sign-in link. After a restart, that link does not work any more.
     is_signing_in: Mapped[bool] = mapped_column(default=False)
+    # How they left, until the group has heard about it. Empty if there is nothing to say.
+    leaving_news: Mapped[str | None] = mapped_column(String(16))
 
 
 class Cook(Base):
@@ -253,7 +269,9 @@ class Cart(Base):
         ),
         CheckConstraint("stage != 'open' OR items_paise IS NOT NULL", name="open_cart_is_priced"),
         CheckConstraint(
-            "items_paise >= 0 AND fees_paise >= 0 AND discount_paise >= 0", name="cart_money"
+            "items_paise >= 0 AND fees_paise >= 0 AND discount_paise >= 0 "
+            "AND saved_fees_paise >= 0",
+            name="cart_money",
         ),
         CheckConstraint("(fees_paise IS NULL) = (total_paise IS NULL)", name="total_needs_fees"),
         CheckConstraint(
@@ -278,6 +296,7 @@ class Cart(Base):
     fees_paise: Mapped[int | None]  # empty in an open cart if the shop does not tell its fees
     discount_paise: Mapped[int | None]
     total_paise: Mapped[int | None]
+    saved_fees_paise: Mapped[int] = mapped_column(default=0)  # by the extra item
     # False from every change until the group has seen the questions and the whole list or cart.
     is_posted: Mapped[bool] = mapped_column(default=False)
     # The newest messages about this cart that have buttons.
@@ -290,6 +309,7 @@ class Cart(Base):
 
     def forget_prices(self) -> None:
         self.items_paise = self.fees_paise = self.discount_paise = self.total_paise = None
+        self.saved_fees_paise = 0
 
 
 class Request(Base):
@@ -345,6 +365,8 @@ class CartItem(Base):
     # What was bought recently and when, such as "Mustard oil (1 x 2 L)", or empty.
     recent_purchase: Mapped[str | None] = mapped_column(String(200))
     bought_days_ago: Mapped[int | None]  # empty if it is still being ordered
+    # That purchase, if it was made with Saarthi. It tells what buying it twice would cost.
+    recent_order_item_id: Mapped[int | None] = mapped_column(ForeignKey("order_items.id"))
     ownership: Mapped[str] = mapped_column(String(16))
     owner_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
     # Added by Saarthi to avoid a fee, and saved with the request of a common item.
@@ -389,8 +411,12 @@ class Order(Base):
             name="placed_order_is_known_to_the_shop",
         ),
         CheckConstraint(
-            "items_paise > 0 AND fees_paise >= 0 AND discount_paise >= 0 AND total_paise >= 0",
+            "items_paise > 0 AND fees_paise >= 0 AND discount_paise >= 0 AND total_paise >= 0 "
+            "AND saved_fees_paise >= 0",
             name="order_money",
+        ),
+        CheckConstraint(
+            "refunded_paise BETWEEN 0 AND items_paise - discount_paise", name="order_refund"
         ),
         CheckConstraint(
             "total_paise = items_paise + fees_paise - discount_paise", name="order_total_adds_up"
@@ -414,6 +440,8 @@ class Order(Base):
     fees_paise: Mapped[int]
     discount_paise: Mapped[int]
     total_paise: Mapped[int]
+    saved_fees_paise: Mapped[int] = mapped_column(default=0)  # by the extra item
+    refunded_paise: Mapped[int] = mapped_column(default=0)  # for single items, by the shop
     stage: Mapped[str] = mapped_column(String(16), default=OrderStage.PAYMENT_PENDING)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
     placed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
@@ -421,7 +449,10 @@ class Order(Base):
     # Saarthi still asks the shop about it. Also after a payment ran out of time, because the shop
     # may still say that it was paid.
     is_watched: Mapped[bool] = mapped_column(default=True)
+    ask_again_at: Mapped[datetime | None] = mapped_column(UtcDateTime)  # empty means at once
     is_posted: Mapped[bool] = mapped_column(default=False)  # the group knows the current stage
+    is_split_posted: Mapped[bool] = mapped_column(default=False)  # and everyone's share
+    posted_refund_paise: Mapped[int] = mapped_column(default=0)  # the refund that it knows
 
     buyer: Mapped[Member] = relationship(lazy="joined")
 
@@ -442,6 +473,9 @@ class OrderItem(Base):
         ),
         CheckConstraint("packs > 0 AND price_paise > 0", name="ordered_packs_and_price"),
         CheckConstraint("discount_paise BETWEEN 0 AND price_paise", name="ordered_discount"),
+        CheckConstraint(
+            "refunded_paise BETWEEN 0 AND price_paise - discount_paise", name="ordered_refund"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -459,8 +493,266 @@ class OrderItem(Base):
     packs: Mapped[int]
     price_paise: Mapped[int]  # for all packs together, before the discount
     discount_paise: Mapped[int]
+    refunded_paise: Mapped[int] = mapped_column(default=0)  # what the shop paid back so far
     expected_days: Mapped[int]
     # The stock row that this purchase replaced, to put it back if the shop cancels the order.
     stock_before: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
     owner: Mapped[Member | None] = relationship(lazy="joined")
+
+    @property
+    def paid_paise(self) -> int:
+        """What this item really cost, after the discount and the refunds so far."""
+        return self.price_paise - self.discount_paise - self.refunded_paise
+
+
+# --- Shared money ---
+
+
+class OrderShare(Base):
+    """What one person pays for an order. Saved once, together with the stage "placed".
+
+    The rows are in the order in which people pay extra paise: the buyer, then by joining order.
+    """
+
+    __tablename__ = "order_shares"
+    __table_args__ = (
+        UniqueConstraint("order_id", "member_id"),
+        CheckConstraint(
+            "common_paise >= 0 AND personal_paise >= 0 AND fees_paise >= 0", name="share_money"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))
+    # A flatmate when the order was placed. If not, they only pay for their own items.
+    was_active: Mapped[bool]
+    common_paise: Mapped[int]
+    personal_paise: Mapped[int]
+    fees_paise: Mapped[int]
+
+    member: Mapped[Member] = relationship(lazy="joined")
+
+    @property
+    def total_paise(self) -> int:
+        """What this person owes for the order before any refund."""
+        return self.common_paise + self.personal_paise + self.fees_paise
+
+
+class EntryKind(StrEnum):
+    ORDER = "order"
+    REFUND = "refund"  # also for an order that the shop cancelled
+    CORRECTION = "correction"
+    PAYMENT = "payment"  # the receiver got money, so they "owe" it to the one who paid
+
+
+class LedgerEntry(Base):
+    """One amount that one flatmate owes another. Entries are only added, never changed.
+
+    What a person gets back is everything others owe them, minus everything they owe.
+    """
+
+    __tablename__ = "ledger_entries"
+    __table_args__ = (
+        CheckConstraint("amount_paise > 0", name="entry_amount"),
+        CheckConstraint("from_member_id != to_member_id", name="entry_between_two_people"),
+        CheckConstraint("kind IN ('order', 'refund', 'correction', 'payment')", name="entry_kind"),
+        CheckConstraint(
+            "(kind IN ('order', 'refund')) = (order_id IS NOT NULL)", name="entry_of_an_order"
+        ),
+        CheckConstraint(
+            "(kind = 'payment') = (settlement_payment_id IS NOT NULL)", name="entry_of_a_payment"
+        ),
+        # Everyone owes their share of an order only once.
+        Index(
+            "one_entry_for_each_share",
+            "order_id",
+            "from_member_id",
+            unique=True,
+            sqlite_where=text("kind = 'order'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    from_member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))  # owes
+    to_member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))  # is owed
+    amount_paise: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(16))
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"))
+    # Unique, so a payment is never counted twice.
+    settlement_payment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("settlement_payments.id"), unique=True
+    )
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class Settlement(Base):
+    """One list of who should pay whom."""
+
+    __tablename__ = "settlements"
+    __table_args__ = (
+        Index(
+            "one_settlement_each_sunday",
+            "household_id",
+            "settlement_date",
+            unique=True,
+            sqlite_where=text("is_weekly"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    settlement_date: Mapped[date] = mapped_column(Date)
+    is_weekly: Mapped[bool]  # False if a flatmate asked for it, for example to leave
+    is_posted: Mapped[bool] = mapped_column(default=False)
+    are_savings_posted: Mapped[bool] = mapped_column(default=False)
+
+
+class PaymentStatus(StrEnum):
+    OPEN = "open"
+    MARKED_PAID = "marked_paid"  # the payer says so, and the receiver has not answered yet
+    RECEIVED = "received"  # only now there is a ledger entry
+    REPLACED = "replaced"  # its amount is in a newer settlement
+
+
+class SettlementPayment(Base):
+    """One payment that a settlement asks for."""
+
+    __tablename__ = "settlement_payments"
+    __table_args__ = (
+        CheckConstraint("amount_paise > 0", name="payment_amount"),
+        CheckConstraint("from_member_id != to_member_id", name="payment_between_two_people"),
+        CheckConstraint(
+            "status IN ('open', 'marked_paid', 'received', 'replaced')", name="payment_status"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    settlement_id: Mapped[int] = mapped_column(ForeignKey("settlements.id", ondelete="CASCADE"))
+    from_member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))  # pays
+    to_member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))  # receives
+    amount_paise: Mapped[int]
+    status: Mapped[str] = mapped_column(String(16), default=PaymentStatus.OPEN)
+    # The group knows the status. The settlement's own message is the first one about it.
+    is_posted: Mapped[bool] = mapped_column(default=True)
+
+    payer: Mapped[Member] = relationship(lazy="joined", foreign_keys=from_member_id)
+    receiver: Mapped[Member] = relationship(lazy="joined", foreign_keys=to_member_id)
+
+
+class SavingKind(StrEnum):
+    REPEAT = "repeat"  # something that was still at home was not bought again
+    SHOP = "shop"  # discounts, and later the difference to a more expensive shop
+    FEES = "fees"  # removed by the extra item
+
+
+class SavingsEntry(Base):
+    """Money that the flat did not spend. For information only: nobody owes it."""
+
+    __tablename__ = "savings_entries"
+    __table_args__ = (
+        CheckConstraint("bucket IN ('repeat', 'shop', 'fees')", name="savings_bucket"),
+        CheckConstraint("(bucket = 'repeat') = (order_id IS NULL)", name="savings_of_an_order"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"))
+    bucket: Mapped[str] = mapped_column(String(16))
+    amount_paise: Mapped[int]  # below zero if the order was cancelled
+    # The Sunday message that counts it. Empty until then, so every amount is told once.
+    settlement_id: Mapped[int | None] = mapped_column(ForeignKey("settlements.id"))
+
+
+# Rules about money that a normal constraint cannot express. Saved shares and entries never change.
+# They can only follow the same person: if someone was in two flats that become one, their two
+# member rows become one too.
+
+
+def _refuse(name: str, action: str, table: str, condition: str) -> None:
+    """Let the database refuse an action on a table while the condition is true."""
+    trigger = f"""
+        CREATE TRIGGER IF NOT EXISTS {name} BEFORE {action} ON {table} WHEN {condition}
+        BEGIN SELECT RAISE(ABORT, '{name}'); END
+    """
+    event.listen(Base.metadata, "after_create", DDL(trigger).execute_if(dialect="sqlite"))
+
+
+def _refuse_changes(table: str, people: set[str]) -> None:
+    changes = [
+        f"OLD.{column} IS NOT NEW.{column}"
+        for column in Base.metadata.tables[table].columns.keys()
+        if column not in people
+    ]
+    changes += [
+        f"(SELECT telegram_user_id FROM members WHERE id = OLD.{column}) IS NOT "
+        f"(SELECT telegram_user_id FROM members WHERE id = NEW.{column})"
+        for column in sorted(people)
+    ]
+    _refuse(f"{table}_never_change", "UPDATE", table, " OR ".join(changes))
+    _refuse(f"{table}_are_never_deleted", "DELETE", table, "1")
+
+
+def _refuse_replacing(table: str, *same: str) -> None:
+    """INSERT OR REPLACE deletes the old row without asking the rules for changing and deleting.
+
+    So this refuses a new row with the ID of an old one, or with the same other unique values.
+    """
+    is_same = " OR ".join(f"({condition})" for condition in ("old.id = NEW.id", *same))
+    exists = f"EXISTS (SELECT 1 FROM {table} AS old WHERE {is_same})"
+    _refuse(f"{table}_are_never_replaced", "INSERT", table, exists)
+
+
+_SHARES_OF_ORDER = """(
+    SELECT COALESCE(SUM(common_paise + personal_paise + fees_paise), 0)
+    FROM order_shares WHERE order_id = NEW.order_id
+)"""
+_TOTAL_OF_ORDER = "(SELECT total_paise FROM orders WHERE id = NEW.order_id)"
+
+_refuse_changes("order_shares", {"member_id"})
+_refuse_changes("ledger_entries", {"from_member_id", "to_member_id"})
+_refuse_replacing("order_shares", "old.order_id = NEW.order_id AND old.member_id = NEW.member_id")
+_refuse_replacing(
+    "ledger_entries",
+    "old.settlement_payment_id = NEW.settlement_payment_id",
+    "old.kind = 'order' AND NEW.kind = 'order' AND old.order_id = NEW.order_id "
+    "AND old.from_member_id = NEW.from_member_id",
+)
+# The amounts that the shares and the payment entries come from do not change either.
+_refuse(
+    "order_with_shares_keeps_its_amounts",
+    "UPDATE",
+    "orders",
+    "EXISTS (SELECT 1 FROM order_shares WHERE order_id = OLD.id) AND "
+    "(OLD.items_paise, OLD.fees_paise, OLD.discount_paise, OLD.total_paise) IS NOT "
+    "(NEW.items_paise, NEW.fees_paise, NEW.discount_paise, NEW.total_paise)",
+)
+_refuse_replacing("orders")
+_refuse(
+    "payment_keeps_its_amount",
+    "UPDATE",
+    "settlement_payments",
+    "OLD.amount_paise IS NOT NEW.amount_paise",
+)
+_refuse_replacing("settlement_payments")
+_refuse(
+    "shares_are_never_more_than_the_total",
+    "INSERT",
+    "order_shares",
+    f"{_SHARES_OF_ORDER} + NEW.common_paise + NEW.personal_paise + NEW.fees_paise "
+    f"> {_TOTAL_OF_ORDER}",
+)
+_refuse(
+    "debts_need_shares_that_add_up_to_the_total",
+    "INSERT",
+    "ledger_entries",
+    f"NEW.kind = 'order' AND {_SHARES_OF_ORDER} != {_TOTAL_OF_ORDER}",
+)
+_refuse(
+    "entries_stay_in_one_flat",
+    "INSERT",
+    "ledger_entries",
+    "(SELECT household_id FROM members WHERE id = NEW.from_member_id) != "
+    "(SELECT household_id FROM members WHERE id = NEW.to_member_id)",
+)

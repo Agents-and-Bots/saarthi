@@ -27,12 +27,15 @@ from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, CartItem, CartStage, Household, Member, Order, OrderStage
+from saarthi.db.money_repository import MoneyRepository
 from saarthi.db.order_repository import AT_THE_SHOP, IN_PAYMENT, OrderRepository
 from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import GroceryList, is_on_list, is_ready
 from saarthi.money import format_rupees
+from saarthi.orders import ListNews
 from saarthi.permissions import Action
 from saarthi.shops import ShopUnavailable
+from saarthi.splits import list_current_shares
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +49,8 @@ FEES_UNKNOWN = "The shop did not tell its fees, so Saarthi cannot order this car
 CHANGED = "the price or the stock has changed, so nothing was ordered. Please look at the new cart."
 NOT_ORDERED = "I could not check the price again, so nothing was ordered."
 LEFT_OVER = "These items were not in the order. I kept them on a new list."
+ADDED = "Not everything was in the order. I added the rest to this list."
+MAX_NAME_LENGTH = 40
 CANNOT_CHECK = "I cannot ask the shop about the earlier payment right now. Please try again later."
 TOO_OLD = "The grocery list is older than 24 hours, so I closed it."
 RESTARTED = "I was restarted, so there are no prices yet. The list is saved. Please tap Try again."
@@ -120,16 +125,14 @@ async def _place(
 ) -> None:
     """Order a cart that this tap has claimed. Until the order is saved, every error is harmless."""
     try:
-        new_list_id = await orders.check_earlier_orders(speaker.shop, cart_id)
+        list_news = await orders.check_earlier_orders(speaker.shop, cart_id)
         if not await _is_claimed(cart_id):  # an earlier try was paid after all
-            await tell_news(speaker, household.id, [new_list_id])
+            await tell_news(speaker, household.id, list_news)
             return
         lines = await orders.recheck(speaker.shop, cart_id)
         if lines is not None:
             async with get_session_factory().begin() as session:
-                order, new_list_id = await orders.create_order(
-                    session, cart_id, version, speaker.shop
-                )
+                order, news = await orders.create_order(session, cart_id, version, speaker.shop)
     except Exception as error:
         logger.warning("Nothing was ordered: %s", type(error).__name__)
         await speaker.announce(NOT_ORDERED)
@@ -139,9 +142,9 @@ async def _place(
         await speaker.tell(buyer, CHANGED)
         await speaker.post_cart(cart_id)
         return
-    late_list_id = await orders.send_order(speaker.shop, order, lines)
+    late_news = await orders.send_order(speaker.shop, order, lines)
     await speaker.close_cart_messages(cart_id)
-    await tell_news(speaker, household.id, [new_list_id, late_list_id])
+    await tell_news(speaker, household.id, [news, late_news])
 
 
 async def _is_claimed(cart_id: int) -> bool:
@@ -174,10 +177,10 @@ async def failed_order_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE
         text = "OK, this list is closed."
     else:
         try:
-            new_list_id = await orders.check_earlier_orders(speaker.shop, order.cart_id)
+            list_news = await orders.check_earlier_orders(speaker.shop, order.cart_id)
         except ShopUnavailable:
             raise Refused(CANNOT_CHECK) from None
-        await tell_news(speaker, household.id, [new_list_id])
+        await tell_news(speaker, household.id, list_news)
         async with get_session_factory().begin() as session:
             await orders.reopen_cart(session, household, order_id)
         text = "OK, I will get new prices."
@@ -197,50 +200,115 @@ async def check_orders(speaker: Speaker, household_id: int) -> None:
     """Ask the shop about every order that is not finished, and tell the group what is new."""
     async with get_session_factory()() as session:
         order_ids = await OrderRepository(session).list_to_check(household_id, speaker.shop.key)
-    new_list_ids = []
+    list_news = []
     for order_id in order_ids:
         try:
-            new_list_ids.append(await orders.check_order(speaker.shop, order_id))
+            list_news.append(await orders.check_order(speaker.shop, order_id))
         except Exception as error:  # the other orders must still be checked
             logger.error("An order was not checked: %s", type(error).__name__)
-    await tell_news(speaker, household_id, new_list_ids)
+    await tell_news(speaker, household_id, list_news)
 
 
-async def tell_news(speaker: Speaker, household_id: int, new_list_ids: list[int | None]) -> None:
-    """Post what the group does not know about its orders, and then the new lists."""
+async def tell_news(speaker: Speaker, household_id: int, list_news: list[ListNews | None]) -> None:
+    """Post what the group does not know about its orders, and then the list that got the rest."""
     async with get_session_factory()() as session:
         unposted = await OrderRepository(session).list_unposted(household_id, speaker.shop.key)
     for order in unposted:
         await _post_order(speaker, order)
-    for cart_id in filter(None, new_list_ids):
-        await speaker.post_without_prices(cart_id, Line(LEFT_OVER, button=try_again_button()))
+    changes = [news for news in list_news if news]
+    if any(news.has_question for news in changes):
+        got_rest = [news for news in changes if news.got_rest]
+        await post_open_list(speaker, household_id, _explain(got_rest[0]) if got_rest else None)
+        return
+    for news in changes:
+        await speaker.post_without_prices(news.cart_id, _explain(news))
+
+
+def _explain(news: ListNews) -> Line:
+    return Line(LEFT_OVER if news.is_new else ADDED, button=try_again_button())
 
 
 async def _post_order(speaker: Speaker, order: Order) -> None:
+    """Post all news about an order. If Telegram refuses a message, the timer tries it again."""
+    if order.stage in AT_THE_SHOP and not order.is_split_posted:
+        if not await _post_split(speaker, order):
+            return
+    if not order.is_posted:
+        # The message with everyone's share already says that the order is placed.
+        if order.stage != OrderStage.PLACED and not await _post_stage(speaker, order):
+            return
+        async with get_session_factory().begin() as session:
+            await OrderRepository(session).set_posted(order)
+    if order.refunded_paise != order.posted_refund_paise:
+        # If the order was cancelled later, everyone knows already that they pay nothing.
+        if order.stage in AT_THE_SHOP and not await _post_refund(speaker, order):
+            return
+        async with get_session_factory().begin() as session:
+            await OrderRepository(session).set_refund_posted(order)
+
+
+async def _post_split(speaker: Speaker, order: Order) -> bool:
+    """Say that the order is placed, with everyone's share, and warn about double payments."""
+    await speaker.close_cart_messages(order.cart_id)  # a late payment can close an open cart
+    async with get_session_factory()() as session:
+        shares = await describe_shares(session, order, with_refunds=False)
+        tries = await OrderRepository(session).list_for_cart(order.cart_id)
+        paid_twice = await OrderRepository(session).list_bought_twice(order)
+    paid = f"{order.buyer.name} paid {format_rupees(order.total_paise)}"
+    if not await speaker.announce(f"Order placed. {paid}.\n{shares}"):
+        return False
+    warnings = []
+    if any(one.stage in IN_PAYMENT for one in tries):
+        warnings.append("this list is ordered now. Please do not pay the other link.")
+    if paid_twice:
+        names = join_short(paid_twice, MAX_ITEMS_LENGTH)
+        warnings.append(
+            f"these items were paid twice: {names}. You can cancel one of the orders at the shop."
+        )
+    if warnings and not await speaker.tell(order.buyer, "\n".join(warnings)):
+        return False
+    async with get_session_factory().begin() as session:
+        await OrderRepository(session).set_split_posted(order)
+    return True
+
+
+async def describe_shares(session: AsyncSession, order: Order, *, with_refunds: bool = True) -> str:
+    """Return what everyone pays: "Aman ₹105 · Bela ₹105 · Charu ₹225"."""
+    saved = await MoneyRepository(session).list_shares(order.id)
+    paise = {share.member_id: share.total_paise for share in saved}
+    if with_refunds:
+        paise = await list_current_shares(session, order)
+    return " · ".join(
+        f"{share.member.name[:MAX_NAME_LENGTH]} {format_rupees(paise[share.member_id])}"
+        for share in saved
+    )
+
+
+async def _post_refund(speaker: Speaker, order: Order) -> bool:
+    async with get_session_factory()() as session:
+        items = await OrderRepository(session).list_items(order.id)
+        shares = await describe_shares(session, order)
+    names = join_short([item.name for item in items if item.refunded_paise], MAX_ITEMS_LENGTH)
+    refund, total = format_rupees(order.refunded_paise), format_rupees(order.total_paise)
+    return await speaker.announce(
+        f"{speaker.shop.name} has paid back {refund} to {order.buyer.name} so far, from the order "
+        f"for {total}: {names}.\nThe shares are now: {shares}"
+    )
+
+
+async def _post_stage(speaker: Speaker, order: Order) -> bool:
     async with get_session_factory()() as session:
         cart = await session.get(Cart, order.cart_id)
         tries = await OrderRepository(session).list_for_cart(order.cart_id)
-    if order.stage == OrderStage.PLACED:
-        await speaker.close_cart_messages(cart.id)  # a late payment can close an open cart
+    text = _describe(order, speaker.shop.name)
+    if order.stage == OrderStage.DELIVERED:
+        return await speaker.announce(text)
     is_failed = order.stage == OrderStage.PAYMENT_FAILED
     can_retry = is_failed and cart.stage == CartStage.ORDERING and tries[-1].id == order.id
     needs_login = order.may_still_be_paid and await _has_expired_login(order)
-    text = _describe(order, speaker.shop.name)
     if needs_login:
         text += SIGN_IN_AGAIN.format(shop=speaker.shop.name)
-    if order.stage in AT_THE_SHOP:
-        is_sent = await speaker.announce(text)
-    else:
-        buttons = order_buttons(order.id, can_retry, needs_login)
-        is_sent = await speaker.tell(order.buyer, text, buttons)
-    if order.stage == OrderStage.PLACED:
-        warning = await _describe_other_payment(order, tries)
-        if warning and not await speaker.tell(order.buyer, warning):
-            is_sent = False
-    if not is_sent:
-        return  # the timer tries again
-    async with get_session_factory().begin() as session:
-        await OrderRepository(session).set_posted(order)
+    return await speaker.tell(order.buyer, text, order_buttons(order.id, can_retry, needs_login))
 
 
 async def _has_expired_login(order: Order) -> bool:
@@ -268,30 +336,13 @@ def _describe(order: Order, shop: str) -> str:
             )
         case OrderStage.PAYMENT_FAILED:
             return f"the payment of {total} did not work, so nothing was ordered."
-        case OrderStage.PLACED:
-            return f"Order placed. {order.buyer.name} paid {total}."
         case OrderStage.DELIVERED:
             return f"The order for {total} was delivered."
         case _:
             return (
                 f"{shop} cancelled the order for {total}. Its items are not in the stock any more. "
-                f"Please check your refund in the {shop} app."
+                f"Nobody owes anything for it. Please check your refund in the {shop} app."
             )
-
-
-async def _describe_other_payment(order: Order, tries: list[Order]) -> str:
-    """Return a warning if a payment that came late met a second order for the same items."""
-    warnings = []
-    if any(one.stage in IN_PAYMENT for one in tries):
-        warnings.append("this list is ordered now. Please do not pay the other link.")
-    async with get_session_factory()() as session:
-        names = await OrderRepository(session).list_bought_twice(order)
-    if names:
-        twice = join_short(names, MAX_ITEMS_LENGTH)
-        warnings.append(
-            f"these items were paid twice: {twice}. You can cancel one of the orders at the shop."
-        )
-    return "\n".join(warnings)
 
 
 # --- Lists that the group has not heard about ---
@@ -315,9 +366,16 @@ async def tell_about_closed_lists(speaker: Speaker, household_id: int) -> None:
 
 
 async def post_open_list(
-    speaker: Speaker, household_id: int, *, after_restart: bool = False
+    speaker: Speaker,
+    household_id: int,
+    note: Line | None = None,
+    *,
+    after_restart: bool = False,
 ) -> None:
-    """Ask the open questions and post the list, if the group has not seen its newest state."""
+    """Ask the open questions and post the list, if the group has not seen its newest state.
+
+    With a note, the list has no prices.
+    """
     async with get_session_factory().begin() as session:
         household = await session.get(Household, household_id)
         grocery_list = await GroceryList.load(session, household, person=None)
@@ -328,5 +386,6 @@ async def post_open_list(
         update = await grocery_list.ask_again()
     # If Saarthi stopped while it asked for prices, trying that again could stop it again.
     is_risky = after_restart and not was_open and any(map(is_ready, update.items))
-    note = Line(RESTARTED, button=try_again_button()) if is_risky else None
+    if is_risky:
+        note = Line(RESTARTED, button=try_again_button())
     await speaker.ask_and_post(update, note)

@@ -14,7 +14,7 @@ from saarthi import orders
 from saarthi.bot.app import OLD_BUTTON, prepare
 from saarthi.bot.speaking import Speaker
 from saarthi.db.database import get_engine, get_session_factory
-from saarthi.db.models import Cart, CartItem, InventoryItem, Order, OrderItem
+from saarthi.db.models import Cart, CartItem, InventoryItem, Order, OrderItem, ShopAccount
 from saarthi.money import divide_in_proportion
 from saarthi.orders import CART_CHANGED
 from saarthi.shops import (
@@ -33,7 +33,9 @@ from tests.fake_telegram import AMAN, BELA, DEV, DIDI, GROUP, FakeTelegram, pers
 from tests.helpers import ask_for, connect_account, item_states, listed, rows
 
 FOR_CHARU = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
-PLACED = "Order placed. Aman paid ₹451."  # atta 249, mustard oil 174 and salt 28
+PLACED = (  # atta 249, mustard oil 174 and salt 28
+    "Order placed. Aman paid ₹451.\nAman ₹112.75 · Bela ₹112.75 · Charu ₹112.75 · Dev ₹112.75"
+)
 
 
 class CountingShop(PracticeShop):
@@ -1089,7 +1091,7 @@ async def test_new_item_of_a_second_try_that_fails_is_kept(
     time.forward(minutes=16)
     await home.tick()
     assert "Common:\n- poha\n- milk\n" in home.last_text
-    assert "These items were not in the order" in home.last_text
+    assert "I added the rest to this list" in home.last_text  # it is not a new one
     assert await _stages() == (["ordered", "collecting"], ["placed", "payment_failed"])
 
     # The second payment also arrives late, so the poha may not be needed again.
@@ -1438,3 +1440,163 @@ async def test_buying_again_later_leads_to_no_warning(
         time.forward(days=30)
     assert len(shop.placed) == 2
     assert not any("paid twice" in text for text in home.texts_since(0))
+
+
+# --- What was paid twice, and what may not be needed any more ---
+
+
+def _warnings(home: FakeTelegram) -> list[str]:
+    return [text for text in home.texts_since(0) if "paid twice" in text]
+
+
+async def test_double_payment_is_seen_together_with_the_delivery(
+    home: FakeTelegram, shop: CountingShop, time: Clock
+) -> None:
+    """After a break, one look finds a late payment and that the second order was delivered."""
+    first = await _time_out(home, shop, time)
+    await home.tap_label(AMAN, "Try again")
+    await home.tap_label(AMAN, "Place order")
+    await home.tick()
+    time.forward(hours=1)
+    shop.set_state(first, OrderState.PLACED)
+    shop.set_state(shop.placed[1], OrderState.DELIVERED)
+    for _ in range(3):
+        await home.tick()
+    [warning] = _warnings(home)
+    assert warning.startswith("Aman, these items were paid twice: atta, mustard oil, Salt.")
+
+
+@pytest.mark.parametrize("refused", ["Order placed", "paid twice"])
+async def test_double_payment_is_warned_about_after_a_refused_message(
+    home: FakeTelegram, shop: CountingShop, time: Clock, refused: str
+) -> None:
+    first = await _time_out(home, shop, time)
+    await home.tap_label(AMAN, "Try again")
+    await home.tap_label(AMAN, "Place order")
+    home.refused_words = refused
+    shop.set_state(first, OrderState.PLACED)
+    time.forward(minutes=1)
+    await home.tick()  # both orders are placed, and the group cannot hear about it
+    assert await _stages() == (["ordered"], ["placed", "placed"])
+    time.forward(minutes=11)
+    await home.tick()
+    home.refused_words = ""
+    await home.write(DEV, "hello")
+    for _ in range(3):
+        await home.tick()
+    assert (await _stages())[1] == ["placed", "delivered"]
+    assert len(_warnings(home)) == 1
+    placed = [text for text in home.texts_since(0) if text == PLACED]
+    assert len(placed) == 2 if refused == "Order placed" else len(placed) > 2
+
+
+async def test_bought_item_on_the_open_list_leads_to_a_question_although_others_moved(
+    home: FakeTelegram, shop: CountingShop, time: Clock
+) -> None:
+    first = await _time_out(home, shop, time)  # atta and mustard oil
+    await home.tap_label(AMAN, "Try again")
+    await ask_for(home, DIDI, "poha")
+    shop.next_order = Ending.NEVER_PAID
+    await home.tap_label(AMAN, "Place order")
+    time.forward(minutes=16)
+    await home.tick()
+    await ask_for(home, DEV, "atta", ownership="common", owner_words="for everyone")
+    count = len(home.sent)
+    shop.set_state(first, OrderState.PLACED)
+    await home.tick()
+    placed, question, grocery_list = home.texts_since(count)
+    assert placed == PLACED
+    assert "atta (1 x 5 kg) was bought less than a day ago" in question
+    assert "still needed?" in question
+    assert "Common:\n- poha" in grocery_list
+    assert "atta (Dev: found it or still needed?)" in grocery_list
+    assert "I added the rest to this list" in grocery_list
+    await home.tick()
+    assert len(home.sent) == count + 3
+
+
+async def test_question_about_one_order_is_not_lost_when_another_moves_items(
+    home: FakeTelegram, shop: CountingShop, time: Clock
+) -> None:
+    """In one look, the first order moves its rest, and the second one bought a listed item."""
+    first = await _time_out(home, shop, time)
+    await home.tap_label(AMAN, "Try again")
+    await ask_for(home, DIDI, "poha")
+    shop.next_order = Ending.FAILED
+    await home.tap_label(AMAN, "Place order")  # poha is only in this try
+    await home.tick()
+    await ask_for(home, DIDI, "milk")
+    shop.next_order = Ending.NEVER_PAID
+    await home.tap_label(AMAN, "Place order")
+    milk = shop.placed[-1]
+    time.forward(minutes=16)
+    await home.tick()
+    await ask_for(home, DEV, "milk", ownership="common", owner_words="for everyone")
+    count = len(home.sent)
+    shop.set_state(first, OrderState.PLACED)
+    shop.set_state(milk, OrderState.PLACED)
+    await home.tick()
+    questions = [text for text in home.texts_since(count) if "still needed?" in text]
+    assert "milk (" in questions[0] and "was bought less than a day ago" in questions[0]
+    assert "- poha" in home.last_text
+
+
+async def test_late_payment_removes_the_buttons_of_the_open_cart(
+    home: FakeTelegram, shop: CountingShop, time: Clock
+) -> None:
+    first = await _time_out(home, shop, time)
+    await home.tap_label(AMAN, "Try again")
+    [cart] = await rows(Cart)
+    assert cart.stage == "open" and cart.message_ids
+    home.edits.clear()
+    shop.set_state(first, OrderState.PLACED)
+    await home.tick()
+    assert [edit["message_id"] for edit in home.edits] == cart.message_ids
+    assert all("reply_markup" not in edit for edit in home.edits)
+    assert (await rows(Cart))[0].message_ids == []
+
+
+async def test_lost_login_is_only_said_while_the_order_may_be_paid(
+    home: FakeTelegram, shop: CountingShop, time: Clock
+) -> None:
+    """After the order was placed, the login is not needed to know if it was paid."""
+    await _open_cart(home)
+    await home.tap_label(AMAN, "Place order")
+    await home.tick()
+    assert home.last_text == PLACED
+    count = len(home.sent)
+    shop.answers = [LoginExpired()] * 2
+    for _ in range(2):
+        await home.tick()
+    assert len(home.sent) == count
+    assert (await rows(ShopAccount))[0].login_expires_at is None
+
+
+async def test_buyer_hears_only_once_that_the_login_ended(
+    home: FakeTelegram, shop: CountingShop
+) -> None:
+    await _open_cart(home)
+    shop.next_order = Ending.NEVER_PAID
+    await home.tap_label(AMAN, "Place order")
+    count = len(home.sent)
+    shop.answers = [LoginExpired()] * 4
+    for _ in range(4):
+        await home.tick()
+    assert len(home.sent) == count + 1
+    assert home.last_labels[-1] == "Connect"
+
+
+async def test_login_that_ends_after_the_buyer_left(home: FakeTelegram, shop: CountingShop) -> None:
+    """There is no account any more, so nobody can be asked to sign in again."""
+    await _open_cart(home)
+    shop.next_order = Ending.NEVER_PAID
+    await home.tap_label(AMAN, "Place order")
+    await home.message(AMAN, left_chat_member=AMAN)
+    count = len(home.sent)
+    shop.answers = [LoginExpired()] * 4
+    for _ in range(4):
+        await home.tick()
+    [text] = home.texts_since(count)
+    assert "no clear answer about the order" in text
+    assert "sign in" not in text
+    assert await _stages() == (["ordering"], ["needs_checking"])

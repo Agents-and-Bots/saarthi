@@ -79,7 +79,7 @@ def _describe(item: CartItem, name_length: int) -> str:
 
 def _reason(view: CartView) -> str:
     """Explain why the extra item is there: "Adding ₹55 dishwash gel removes the ₹35 fee, ..."."""
-    price, saved = view.extra.price_paise, view.saved_fees_paise
+    price, saved = view.extra.price_paise, view.cart.saved_fees_paise
     name = view.extra.name[:1].lower() + view.extra.name[1:]
     effect = f"lowers the fees by {format_rupees(saved)}"
     if view.cart.fees_paise == 0:

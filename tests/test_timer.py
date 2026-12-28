@@ -15,7 +15,7 @@ from saarthi.db.database import get_session_factory
 from saarthi.db.models import BuyerWeek, Cart, Household, Order
 from saarthi.shops import PracticeShop
 from tests.conftest import Clock
-from tests.fake_telegram import AMAN, DEV, DIDI, GROUP, FakeTelegram
+from tests.fake_telegram import AMAN, DEV, DIDI, GROUP, FakeTelegram, person
 from tests.helpers import ask_for, buy_recently, connect_account, rows, start_week
 
 OTHER_GROUP = -200
@@ -95,8 +95,8 @@ async def test_error_in_one_flat_does_not_stop_the_others(
     monkeypatch.setattr(timer, "check_orders", fail_for_one)
     time.forward(days=7)
     await home.tick()
-    # The broken flat still gets its other work.
-    assert sorted(message["chat_id"] for message in home.sent) == [OTHER_GROUP, GROUP]
+    # The broken flat still gets its other work: the settlement and the new buyer.
+    assert sorted(message["chat_id"] for message in home.sent) == [OTHER_GROUP] * 2 + [GROUP] * 2
     assert "KeyError" in caplog.text
     assert "secret item name" not in caplog.text
 
@@ -108,10 +108,10 @@ async def test_flat_with_a_problem_is_not_blocking(home: FakeTelegram, time: Clo
     async with home.app.update_processor.alone_in([GROUP]):
         looking = asyncio.create_task(home.tick())
         await asyncio.sleep(0.2)
-        assert [message["chat_id"] for message in home.sent] == [OTHER_GROUP]
+        assert [message["chat_id"] for message in home.sent] == [OTHER_GROUP] * 2
         assert not looking.done()
     await looking
-    assert len(home.sent) == 2
+    assert len(home.sent) == 4
 
 
 async def test_timer_and_a_tap_at_the_same_time(home: FakeTelegram) -> None:
@@ -194,21 +194,46 @@ async def test_flat_that_telegram_refuses_is_tried_less_and_less(
     looks = _count_looks(monkeypatch)
     home.sent.clear()
     home.refused_words = "atta"
-    for _ in range(15):
+    for _ in range(17):
         await home.tick()
-    assert looks.count(GROUP) == 4  # looks 1, 2, 4 and 8
-    assert looks.count(OTHER_GROUP) == 15  # the other flat does not wait
+    assert looks.count(GROUP) == 5  # looks 1, 2, 4, 8 and 13: never more than 5 minutes apart
+    assert looks.count(OTHER_GROUP) == 17  # the other flat does not wait
     home.refused_words = ""
     await home.tick()
     assert home.last_text.startswith("Practice shop cart: ₹")
     await home.tick()
-    assert looks.count(GROUP) == 6  # it is looked at every minute again
+    assert looks.count(GROUP) == 7  # it is looked at every minute again
     home.failing = {"sendMessage"}
     async with get_session_factory().begin() as session:
         await session.execute(update(Cart).values(is_posted=False))
     await home.tick()
     await home.tick()
-    assert looks.count(GROUP) == 8  # one new refusal does not lead to a long wait
+    assert looks.count(GROUP) == 9  # one new refusal does not lead to a long wait
+
+
+@pytest.mark.parametrize("does", ["writes", "taps"])
+async def test_flat_that_writes_or_taps_is_looked_at_again_at_once(
+    home: FakeTelegram, monkeypatch: pytest.MonkeyPatch, does: str
+) -> None:
+    await _add_other_flat(home)
+    await ask_for(home, DIDI, "atta")
+    home.refused_words = "atta"
+    async with get_session_factory().begin() as session:
+        await session.execute(update(Cart).values(is_posted=False))
+    looks = _count_looks(monkeypatch)
+    for _ in range(9):
+        await home.tick()
+    assert looks.count(GROUP) == 4  # it waits now
+    await home.write(AMAN, "hello", OTHER_GROUP)
+    await home.tick()
+    assert looks.count(GROUP) == 4  # a message in another flat says nothing about this one
+    if does == "writes":
+        await home.write(person(60, "Stranger"), "hello")
+    else:
+        await home.tap(DIDI, "an old button")
+    for _ in range(2):
+        await home.tick()
+    assert looks.count(GROUP) == 6  # and it starts to count from one refusal again
 
 
 async def test_looks_do_not_pile_up_behind_a_busy_flat(
@@ -256,7 +281,7 @@ async def test_group_id_that_changes_while_the_timer_waits(home: FakeTelegram, t
     await looking
     assert home.sent == []  # it held the lock of the old ID
     await home.tick()
-    assert [message["chat_id"] for message in home.sent] == [-1001]
+    assert {message["chat_id"] for message in home.sent} == {-1001}
 
 
 async def test_slow_flat_does_not_delay_the_next_look_at_the_others(
@@ -269,5 +294,5 @@ async def test_slow_flat_does_not_delay_the_next_look_at_the_others(
         for _ in range(2):
             time.forward(days=7)
             await asyncio.sleep(0.3)
-        assert [message["chat_id"] for message in home.sent] == [OTHER_GROUP] * 2
+        assert [message["chat_id"] for message in home.sent] == [OTHER_GROUP] * 4
     await stop_timer(home.app)

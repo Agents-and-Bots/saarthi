@@ -115,6 +115,9 @@ class ShopOrder:
     state: OrderState
     shop_order_id: str | None = None
     payment_link: str | None = None
+    # How much the shop has paid back so far for each product, by its product ID. A cancelled
+    # order is paid back completely, so it needs no refunds here.
+    refunds: dict[str, int] = field(default_factory=dict)
 
 
 class Shop(Protocol):

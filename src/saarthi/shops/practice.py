@@ -1,12 +1,12 @@
 """A pretend shop with sample products, simple fees and payments. It never uses the network.
 
 Its orders are only kept in memory. Without help, every payment works. A test can choose other
-endings with `next_order`, `change_product` and `set_state`.
+endings with `next_order`, `change_product`, `set_state` and `refund`.
 """
 
 import asyncio
 import secrets
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -103,6 +103,7 @@ class _PracticeOrder:
     ending: Ending
     lines: list[Line]
     paid_at: datetime | None = None
+    refunds: dict[str, int] = field(default_factory=dict)  # by the product ID
 
 
 class PracticeShop:
@@ -127,6 +128,14 @@ class PracticeShop:
 
     def set_state(self, reference: str, state: OrderState) -> None:
         self.orders[reference].state = state
+
+    def refund(self, reference: str, name: str, paise: int) -> None:
+        """Pay back an amount for the products with this name, in addition to earlier ones."""
+        order = self.orders[reference]
+        [product_id] = {
+            line.product.product_id for line in order.lines if line.product.name == name
+        }
+        order.refunds[product_id] = order.refunds.get(product_id, 0) + paise
 
     # --- Accounts ---
 
@@ -187,7 +196,7 @@ class PracticeShop:
             order.state, order.paid_at = OrderState.PLACED, clock.now()
         elif order.state == OrderState.PLACED and _is_delivered(order.paid_at):
             order.state = OrderState.DELIVERED
-        return ShopOrder(order.state, order.shop_order_id, PAYMENT_LINK)
+        return ShopOrder(order.state, order.shop_order_id, PAYMENT_LINK, dict(order.refunds))
 
 
 def _is_delivered(paid_at: datetime | None) -> bool:

@@ -107,7 +107,8 @@ async def test_extra_item_is_explained(home: FakeTelegram) -> None:
 )
 def test_reason_for_the_extra_item(price: int, saved: int, fees_left: int, sentence: str) -> None:
     gel = CartItem(name="Dishwash gel", price_paise=price * 100)
-    view = CartView(Cart(fees_paise=fees_left * 100), [], gel, saved * 100)
+    cart = Cart(fees_paise=fees_left * 100, saved_fees_paise=saved * 100)
+    view = CartView(cart, [], gel)
     assert _reason(view) == sentence
 
 

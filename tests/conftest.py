@@ -15,7 +15,7 @@ from saarthi.db.database import get_engine, get_session_factory, init_db
 from saarthi.db.repository import HouseholdRepository
 from saarthi.logins import set_login_key
 from tests.fake_telegram import AMAN, BELA, BOT, CHARU, DEV, DIDI, OTHER_BOT, FakeTelegram
-from tests.helpers import connect_account, start_week
+from tests.helpers import ExampleShop, connect_account, start_week
 
 
 @pytest.fixture(autouse=True)
@@ -101,3 +101,10 @@ async def home(flat: FakeTelegram) -> FakeTelegram:
     flat.sent.clear()
     flat.edits.clear()
     return flat
+
+
+@pytest.fixture
+async def example_shop(home: FakeTelegram) -> ExampleShop:
+    """The shop with the prices of the worked example."""
+    shop = home.app.bot_data["shop"] = ExampleShop()
+    return shop

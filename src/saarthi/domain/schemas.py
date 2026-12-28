@@ -25,6 +25,7 @@ class InventorySnapshot(BaseModel):
     last_purchased_at: datetime
     estimated_days_supply: int = 10
     ordered_by: str = "Flat"
+    order_item_id: int | None = None
 
 
 class DuplicateHit(BaseModel):
@@ -36,6 +37,7 @@ class DuplicateHit(BaseModel):
     quantity_bought: float
     unit: str
     message: str
+    order_item_id: int | None = None
 
 
 class DuplicateCheckResult(BaseModel):

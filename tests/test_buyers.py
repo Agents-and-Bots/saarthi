@@ -8,6 +8,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
 from saarthi.bot.app import prepare
+from saarthi.bot.settling import NOTHING_TO_SETTLE
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import BuyerChange, BuyerWeek, Cart, Household, Member, ShopAccount
@@ -129,7 +130,9 @@ async def test_weeks_when_saarthi_was_off_do_not_count(flat: FakeTelegram, time:
     time.forward(days=23)
     await flat.tick()
     assert [current for _, _, current in await _weeks()] == ["Aman", "Bela"]
-    assert len(flat.sent) == count + 1
+    settled, new_buyer = flat.texts_since(count)  # both only once, for the newest week
+    assert settled == NOTHING_TO_SETTLE
+    assert new_buyer.startswith("This week's buyer is Bela.")
 
 
 async def test_people_who_come_and_go(home: FakeTelegram, time: Clock) -> None:

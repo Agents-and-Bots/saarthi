@@ -7,13 +7,18 @@ person again, and raises Refused if a tap does not count.
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from telegram import InlineKeyboardMarkup, Update
+from telegram import Update
 from telegram.ext import ContextTypes
 
 from saarthi.bot.access import Refused, require
 from saarthi.bot.buttons import owner_name_buttons
 from saarthi.bot.speaking import Speaker
-from saarthi.bot.telegram_tools import answer_tap, continue_after_refusal, replace_buttons
+from saarthi.bot.telegram_tools import (
+    answer_tap,
+    buttons_without,
+    continue_after_refusal,
+    replace_buttons,
+)
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import CartStage
@@ -48,7 +53,7 @@ async def recent_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         item = grocery_list.find_item(item_id)
         await grocery_list.answer_recent(item, still_needed=answer == "needed")
         result = await grocery_list.finish()
-    await _show_result(update, context, grocery_list, result, _without_item(update, item_id))
+    await _show_result(update, context, grocery_list, result, item_id)
 
 
 async def owner_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -89,7 +94,7 @@ async def not_mine_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     async with _open_list(update, Action.MARK_ITEMS) as (grocery_list, _):
         await grocery_list.say_not_mine(grocery_list.find_item(item_id))
         result = await grocery_list.finish()
-    await _show_result(update, context, grocery_list, result, _without_item(update, item_id))
+    await _show_result(update, context, grocery_list, result, item_id)
 
 
 async def remove_extra_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -98,7 +103,7 @@ async def remove_extra_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE
     async with _open_list(update, Action.REMOVE_EXTRA_ITEM) as (grocery_list, _):
         grocery_list.remove_extra(item_id)
         result = await grocery_list.finish()
-    await _show_result(update, context, grocery_list, result, _without_item(update, item_id))
+    await _show_result(update, context, grocery_list, result, item_id)
 
 
 async def try_again_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -118,23 +123,11 @@ async def _show_result(
     context: ContextTypes.DEFAULT_TYPE,
     grocery_list: GroceryList,
     result: ListUpdate,
-    buttons_left: InlineKeyboardMarkup | None = None,
+    answered_id: int | None = None,
 ) -> None:
+    """Tell the group. Only the buttons for this item disappear, or all of them without an ID."""
     query = update.callback_query
     with continue_after_refusal():
         await answer_tap(query, "Saved.")
-    await replace_buttons(query, buttons_left)
+    await replace_buttons(query, buttons_without(query, answered_id) if answered_id else None)
     await Speaker(update.effective_chat, context).post_update(result, grocery_list.person)
-
-
-def _without_item(update: Update, item_id: int) -> InlineKeyboardMarkup | None:
-    """Return the message's buttons without the ones for an item that was just answered."""
-    message = update.callback_query.message
-    if not message.is_accessible or message.reply_markup is None:
-        return None
-    rows = [
-        row
-        for row in message.reply_markup.inline_keyboard
-        if not str(row[0].callback_data).endswith(f":{item_id}")
-    ]
-    return InlineKeyboardMarkup(rows) if rows else None

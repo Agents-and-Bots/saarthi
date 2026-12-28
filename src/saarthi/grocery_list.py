@@ -25,6 +25,7 @@ from saarthi.domain.amounts import Amount, combine_amounts
 from saarthi.domain.inventory import check_recent_inventory, names_match, normalize_item_name
 from saarthi.domain.schemas import InventorySnapshot, RequestedItem
 from saarthi.permissions import Action, Refused, Role, refusal
+from saarthi.savings import add_repeat_purchase
 
 Person = Member | Cook
 
@@ -264,6 +265,7 @@ class GroceryList:
                 item.recent_check = RecentCheck.ASKED
                 item.recent_purchase = f"{ordered.name} ({ordered.packs} x {ordered.pack_size})"
                 item.bought_days_ago = None
+                item.recent_order_item_id = ordered.id
                 return
         stock = await self.carts.list_stock_of(self.household.id, owner_id)
         purchases = [
@@ -274,19 +276,21 @@ class GroceryList:
                 unit=bought.pack_size,
                 last_purchased_at=bought.last_bought_at,
                 estimated_days_supply=bought.expected_days,
+                order_item_id=bought.order_item_id,
             )
             for bought in stock
         ]
         hits = check_recent_inventory([RequestedItem(name=item.name)], purchases).duplicate_hits
         if not hits:
             item.recent_check = RecentCheck.CLEAR
-            item.recent_purchase = item.bought_days_ago = None
+            item.recent_purchase = item.bought_days_ago = item.recent_order_item_id = None
             return
         [hit] = hits
         amount = f"{hit.quantity_bought:g} x {hit.unit}"
         item.recent_check = RecentCheck.ASKED
         item.recent_purchase = f"{hit.inventory_display_name} ({amount})"
         item.bought_days_ago = hit.days_since_purchase
+        item.recent_order_item_id = hit.order_item_id
 
     async def check_again(self) -> None:
         """Something was bought after these items were added, so some may not be needed now."""
@@ -306,6 +310,8 @@ class GroceryList:
             raise Refused(ALREADY_ANSWERED)
         self._require_answer_from(who_answers_recent(item.request))
         item.recent_check = RecentCheck.NEEDED if still_needed else RecentCheck.SKIPPED
+        if not still_needed:
+            await add_repeat_purchase(self.carts.session, self.household.id, item)
         self._answered.append(item)
         self._mark_changed(item)
 

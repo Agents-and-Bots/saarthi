@@ -4,6 +4,7 @@ Methods do not commit. The caller opens the session with ``session_factory.begin
 everything at the end, or nothing if an error happens.
 """
 
+from collections.abc import Collection
 from datetime import datetime
 from decimal import Decimal
 
@@ -19,11 +20,16 @@ from saarthi.db.models import (
     Cook,
     Household,
     InventoryItem,
+    LedgerEntry,
     Member,
     Order,
     OrderItem,
+    OrderShare,
     RecurringStaple,
     Request,
+    SavingsEntry,
+    Settlement,
+    SettlementPayment,
     ShopAccount,
 )
 from saarthi.domain.inventory import normalize_item_name
@@ -76,6 +82,7 @@ class HouseholdRepository:
         for extra_flat in extra_flats:
             await self._move_new_people(extra_flat.id, real_flat.id)
             await self._move_orders(extra_flat.id, real_flat.id)
+            await self._move_settlements(extra_flat.id, real_flat.id)
             await self.session.delete(extra_flat)
             await self.session.flush()
         real_flat.telegram_group_id = new_id
@@ -117,6 +124,11 @@ class HouseholdRepository:
             Request.member_id,
             Order.buyer_id,
             OrderItem.owner_member_id,
+            OrderShare.member_id,
+            LedgerEntry.from_member_id,
+            LedgerEntry.to_member_id,
+            SettlementPayment.from_member_id,
+            SettlementPayment.to_member_id,
         ):
             await self._replace(column, old_id, new_id)
 
@@ -141,6 +153,22 @@ class HouseholdRepository:
         await self.session.execute(update(Cart).where(has_order).values(household_id=to_id))
         await self.session.execute(
             update(Order).where(Order.household_id == from_id).values(household_id=to_id)
+        )
+
+    async def _move_settlements(self, from_id: int, to_id: int) -> None:
+        """Move the settlements and savings. The shares and debts have already followed the people.
+
+        A flat has only one weekly settlement for each Sunday, and that stays the other flat's.
+        """
+        await self.session.execute(
+            update(Settlement)
+            .where(Settlement.household_id == from_id)
+            .values(household_id=to_id, is_weekly=False)
+        )
+        await self.session.execute(
+            update(SavingsEntry)
+            .where(SavingsEntry.household_id == from_id)
+            .values(household_id=to_id)
         )
 
     async def _knows_person(self, household_id: int, telegram_user_id: int) -> bool:
@@ -170,6 +198,24 @@ class HouseholdRepository:
             select(Member)
             .where(Member.household_id == household_id, Member.is_active)
             .order_by(Member.buyer_order)
+        )
+        return list(members)
+
+    async def list_members(self, household_id: int, ids: Collection[int]) -> list[Member]:
+        """Return these people in joining order, also if they have left."""
+        members = await self.session.scalars(
+            select(Member)
+            .where(Member.household_id == household_id, Member.id.in_(ids))
+            .order_by(Member.buyer_order)
+        )
+        return list(members)
+
+    async def list_leaving_news(self, household_id: int) -> list[Member]:
+        """Return the people who left without the group having heard about it."""
+        members = await self.session.scalars(
+            select(Member)
+            .where(Member.household_id == household_id, Member.leaving_news.is_not(None))
+            .order_by(Member.id)
         )
         return list(members)
 
@@ -215,6 +261,7 @@ class HouseholdRepository:
             self.session.add(member)
         member.name = name
         member.is_active = True
+        member.leaving_news = None
         if becomes_admin:
             member.role = Role.ADMIN
         await self.session.flush()

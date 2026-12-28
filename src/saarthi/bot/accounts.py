@@ -79,7 +79,7 @@ async def _find_flatmate(session: AsyncSession, update: Update) -> tuple[Househo
     return household, await repo.find_member(household.id, user_id)
 
 
-async def _stop_sign_in(speaker: Speaker, member: Member) -> None:
+async def stop_sign_in(speaker: Speaker, member: Member) -> None:
     """Make a link that this person did not finish useless."""
     if task := speaker.sign_ins.pop(member.id, None):
         task.cancel()
@@ -104,7 +104,7 @@ async def tell_about_lost_links(speaker: Speaker, household_id: int) -> None:
 
 async def _sign_in(speaker: Speaker, app: Application, member: Member) -> None:
     shop = speaker.shop
-    await _stop_sign_in(speaker, member)
+    await stop_sign_in(speaker, member)
     try:
         sign_in = await shop.start_sign_in()
     except Exception as error:
@@ -140,7 +140,7 @@ async def _save_login(speaker: Speaker, member: Member, signed_in: SignedIn) -> 
     """Save the login, and ask its owner if this is the right account."""
     async with get_session_factory().begin() as session:
         if not (await session.get(Member, member.id)).is_active:
-            return  # they became the cook in the meantime
+            return  # they left or became the cook in the meantime
         account = await BuyerRepository(session).add_login(
             member.id,
             speaker.shop.key,
@@ -276,47 +276,17 @@ async def disconnect_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     async with get_session_factory().begin() as session:
         household, member = await _find_flatmate(session, update)
         await refuse_while_paying(session, member)
-        list_update = await _remove(session, household, member, speaker.shop.key)
-    await _stop_sign_in(speaker, member)
+        had_login = await remove_accounts(session, household, speaker.shop.key, member)
+        list_update = await _price_again(session, household, member) if had_login else None
+    await stop_sign_in(speaker, member)
     if list_update is None:
         raise Refused("You have no connected account.")
     await speaker.announce(f"I deleted {member.name}'s login.")
-    await _tell_after_removing(speaker, household, member, list_update)
-
-
-async def person_left(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Someone left the Telegram group, so their login must not be used any more."""
-    speaker = Speaker(update.effective_chat, context)
-    async with get_session_factory().begin() as session:
-        repo = HouseholdRepository(session)
-        household = await repo.find_household(update.effective_chat.id)
-        user_id = update.message.left_chat_member.id
-        member = await repo.find_member(household.id, user_id) if household else None
-        if member is None:
-            return
-        list_update = await _remove(session, household, member, speaker.shop.key)
-    await _stop_sign_in(speaker, member)
-    if list_update:
-        await speaker.announce(f"{member.name} left the group, so I deleted their login.")
-        await _tell_after_removing(speaker, household, member, list_update)
+    await announce_buyer(speaker, household.id)
+    await speaker.post_update(list_update, member)
 
 
 async def refuse_while_paying(session: AsyncSession, member: Member) -> None:
     """The login is still needed to ask the shop about the order."""
     if await OrderRepository(session).is_paying(member.id):
         raise Refused(STILL_PAYING.format(name=member.name))
-
-
-async def _remove(
-    session: AsyncSession, household: Household, member: Member, shop: str
-) -> ListUpdate | None:
-    if not await remove_accounts(session, household, shop, member):
-        return None
-    return await _price_again(session, household, member)
-
-
-async def _tell_after_removing(
-    speaker: Speaker, household: Household, member: Member, list_update: ListUpdate
-) -> None:
-    await announce_buyer(speaker, household.id)
-    await speaker.post_update(list_update, member)

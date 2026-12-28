@@ -6,6 +6,9 @@
             payment_pending -> payment_failed   then the buyer can open the cart again, or stop
             payment_failed  -> placed           if the payment only arrived late
 
+"Placed" is saved in one step with the stock and with everyone's share. So an order never exists
+without its split. A cancelled order loses both in one step too.
+
 Each step is saved before the next one starts, and only one tap can win a step. The order is saved
 before the shop hears about it, with our own reference. So after a stop at any point, Saarthi looks
 for that reference at the shop. It never sends the same order again.
@@ -18,13 +21,14 @@ import logging
 import re
 import secrets
 from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from saarthi import clock, stock
+from saarthi import clock, splits, stock
 from saarthi.buyers import is_expired, open_account
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
@@ -43,11 +47,12 @@ from saarthi.db.models import (
 )
 from saarthi.db.order_repository import AT_THE_SHOP, IN_PAYMENT, LATE_PAYMENT_TIME, OrderRepository
 from saarthi.db.repository import HouseholdRepository
+from saarthi.domain.splitting import divide_discount
 from saarthi.grocery_list import GroceryList, is_on_list, is_ready
 from saarthi.logins import SavedLogin
-from saarthi.money import divide_in_proportion
 from saarthi.permissions import Refused
 from saarthi.pricing.choosing import days_it_lasts
+from saarthi.savings import add_savings_of_order
 from saarthi.shops import (
     Account,
     Line,
@@ -62,6 +67,8 @@ logger = logging.getLogger(__name__)
 
 PAYMENT_TIME = timedelta(minutes=15)
 DELIVERY_TIME = timedelta(days=2)  # after this, one more look is enough
+REFUND_TIME = timedelta(days=14)  # the same for an order that was delivered
+TIME_BETWEEN_REFUND_CHECKS = timedelta(hours=1)
 PLACE_SECONDS = 40
 FIND_SECONDS = 20
 MAX_LINK_LENGTH = 500
@@ -73,6 +80,16 @@ NEWER_LIST_FIRST = (
     "An earlier payment may still arrive, so I cannot join this list with the newer one. "
     "Please order or cancel the newer list first."
 )
+
+
+@dataclass(frozen=True)
+class ListNews:
+    """What an order changed on the flat's open list, so that the group can be told."""
+
+    cart_id: int
+    got_rest: bool  # everything that was not in the order is on it now
+    is_new: bool = False
+    has_question: bool = False  # something on it was just bought, so it may not be needed
 
 
 # --- 1. Only one tap can win ---
@@ -144,8 +161,8 @@ def _to_order(items: list[CartItem]) -> list[CartItem]:
 
 async def create_order(
     session: AsyncSession, cart_id: int, version: int, shop: Shop
-) -> tuple[Order, int | None]:
-    """Save the order, and return it with the ID of a new list for everything that is not in it."""
+) -> tuple[Order, ListNews | None]:
+    """Save the order, and return it with the list of everything that is not in it."""
     result = await session.execute(
         update(Cart)
         .where(Cart.id == cart_id, Cart.stage == CartStage.RECHECKING, Cart.version == version)
@@ -168,6 +185,7 @@ async def create_order(
         fees_paise=cart.fees_paise,
         discount_paise=cart.discount_paise,
         total_paise=cart.total_paise,
+        saved_fees_paise=cart.saved_fees_paise,
         stage=OrderStage.PAYMENT_PENDING,
         created_at=clock.now(),
         is_watched=True,
@@ -176,13 +194,22 @@ async def create_order(
     session.add(order)
     await session.flush()
     flatmates = await HouseholdRepository(session).list_flatmates(cart.household_id)
-    discounts = divide_in_proportion(cart.discount_paise, prices)
+    discounts = divide_discount(
+        cart.discount_paise, prices, [_turn(item, cart.buyer_id) for item in items]
+    )
     copies = [
         _copy(item, order.id, discount, people=1 if item.owner else max(1, len(flatmates)))
         for item, discount in zip(items, discounts, strict=True)
     ]
     session.add_all(copies)
     return order, await _move_rest(session, cart, copies)
+
+
+def _turn(item: CartItem, buyer_id: int) -> int:
+    """Return a number for the item's owner, in the order in which people pay extra paise."""
+    if item.owner is None:
+        return -1
+    return 0 if item.owner.id == buyer_id else item.owner.buyer_order
 
 
 def _copy(item: CartItem, order_id: int, discount: int, people: int) -> OrderItem:
@@ -205,8 +232,10 @@ def _copy(item: CartItem, order_id: int, discount: int, people: int) -> OrderIte
     )
 
 
-async def _move_rest(session: AsyncSession, cart: Cart, ordered: list[OrderItem]) -> int | None:
-    """Move everything that was not ordered to the open list, or to a new one. Return its ID.
+async def _move_rest(
+    session: AsyncSession, cart: Cart, ordered: list[OrderItem]
+) -> ListNews | None:
+    """Move everything that was not ordered to the open list, or to a new one.
 
     An open question must still find its request, so the request moves too. The ordered items of
     the same message then get a copy of it.
@@ -224,8 +253,8 @@ async def _move_rest(session: AsyncSession, cart: Cart, ordered: list[OrderItem]
     ]
     if not rest:
         return None
-    new_cart = await carts.find_open_cart(cart.household_id)
-    new_cart = new_cart or await carts.open_cart(cart.household_id)
+    open_cart = await carts.find_open_cart(cart.household_id)
+    new_cart = open_cart or await carts.open_cart(cart.household_id)
     for request in {item.request.id: item.request for item in rest}.values():
         staying = [item for item in items if item.request is request and item not in rest]
         if staying:
@@ -240,7 +269,7 @@ async def _move_rest(session: AsyncSession, cart: Cart, ordered: list[OrderItem]
                 item.request = copy
         request.cart_id = new_cart.id
     await _change_list(session, new_cart)
-    return new_cart.id
+    return ListNews(new_cart.id, got_rest=True, is_new=open_cart is None)
 
 
 async def _change_list(session: AsyncSession, cart: Cart) -> None:
@@ -258,11 +287,10 @@ async def _change_list(session: AsyncSession, cart: Cart) -> None:
 # --- 4. The shop is asked once ---
 
 
-async def send_order(shop: Shop, order: Order, lines: list[Line]) -> int | None:
+async def send_order(shop: Shop, order: Order, lines: list[Line]) -> ListNews | None:
     """Send a new order to the shop, and save its answer. This is the only place that does so.
 
-    Without a clear answer, the order may exist. So it is looked for, and not sent again. Like
-    check_order(), this returns the ID of a new list if there is one.
+    Without a clear answer, the order may exist. So it is looked for, and not sent again.
     """
     shop = await _with_account(shop, order)
     try:
@@ -274,7 +302,7 @@ async def send_order(shop: Shop, order: Order, lines: list[Line]) -> int | None:
     return await _save_answer(order.id, await _check_answer(order, answer))
 
 
-async def check_order(shop: Shop, order_id: int) -> int | None:
+async def check_order(shop: Shop, order_id: int) -> ListNews | None:
     """Ask the shop about an order, and save the answer. This never creates or repeats an order."""
     async with get_session_factory()() as session:
         order = await session.get(Order, order_id)
@@ -282,18 +310,18 @@ async def check_order(shop: Shop, order_id: int) -> int | None:
     return await _save_answer(order_id, answer)
 
 
-async def check_earlier_orders(shop: Shop, cart_id: int) -> int | None:
+async def check_earlier_orders(shop: Shop, cart_id: int) -> list[ListNews | None]:
     """Before a cart is ordered again, find out if an earlier try was paid after all."""
     async with get_session_factory()() as session:
         orders = await OrderRepository(session).list_for_cart(cart_id)
-    new_list_id = None
+    list_news = []
     for order in orders:
         if order.may_still_be_paid:
             answer = await _find(await _with_account(shop, order), order)
-            new_list_id = await _save_answer(order.id, answer) or new_list_id
+            list_news.append(await _save_answer(order.id, answer))
             if not _is_clear(answer):
                 raise ShopUnavailable
-    return new_list_id
+    return list_news
 
 
 async def _with_account(shop: Shop, order: Order) -> Shop:
@@ -343,7 +371,7 @@ async def _check_answer(order: Order, answer: Any) -> ShopOrder:
 async def _is_usable(session: AsyncSession, order: Order, answer: Any) -> bool:
     if not isinstance(answer, ShopOrder) or not isinstance(answer.state, OrderState):
         return False
-    if answer.state == OrderState.UNKNOWN:
+    if answer.state == OrderState.UNKNOWN or not _are_amounts(answer.refunds):
         return False
     shop_order_id = answer.shop_order_id
     if shop_order_id is None:
@@ -356,15 +384,18 @@ async def _is_usable(session: AsyncSession, order: Order, answer: Any) -> bool:
     return not await OrderRepository(session).is_known(order, shop_order_id)
 
 
+def _are_amounts(refunds: Any) -> bool:
+    return isinstance(refunds, dict) and all(
+        type(paise) is int and paise >= 0 for paise in refunds.values()
+    )
+
+
 def _is_clear(answer: ShopOrder | None) -> bool:
     return answer is not None and answer.state != OrderState.UNKNOWN
 
 
-async def _save_answer(order_id: int, answer: ShopOrder | None) -> int | None:
-    """Save what the shop said, or that it said nothing (None), and everything that follows.
-
-    Returns the ID of the list with everything that was left over, if there is something.
-    """
+async def _save_answer(order_id: int, answer: ShopOrder | None) -> ListNews | None:
+    """Save what the shop said, or that it said nothing (None), and everything that follows."""
     async with get_session_factory().begin() as session:
         order = await session.get(Order, order_id)
         old_stage = order.stage
@@ -378,16 +409,21 @@ async def _save_answer(order_id: int, answer: ShopOrder | None) -> int | None:
             "shop_order_id": order.shop_order_id or (answer.shop_order_id if answer else None),
             "is_posted": order.is_posted and not has_news,
         }
-        if stage in (OrderStage.PLACED, OrderStage.CANCELLED):
+        if stage in (*AT_THE_SHOP, OrderStage.CANCELLED):
             values["placed_at"] = order.placed_at or clock.now()
         values["is_watched"] = _must_ask_again(order, stage, answer, values.get("placed_at"))
+        if stage == OrderStage.DELIVERED:  # only a refund can still come, and it has time
+            values["ask_again_at"] = clock.now() + TIME_BETWEEN_REFUND_CHECKS
         result = await session.execute(
             update(Order).where(Order.id == order_id, Order.stage == old_stage).values(values)
         )
-        if result.rowcount != 1 or stage == old_stage:
+        if result.rowcount != 1:
             return None
         await session.refresh(order)
-        return await _follow_up(session, order)
+        news = await _follow_up(session, order, old_stage) if stage != old_stage else None
+        if answer and answer.refunds and stage in AT_THE_SHOP:
+            await splits.record_refunds(session, order, answer.refunds)
+        return news
 
 
 def _next_stage(order: Order, state: OrderState | None) -> str:
@@ -428,6 +464,8 @@ def _must_ask_again(
         return True
     if stage == OrderStage.PLACED:
         is_over = clock.now() - placed_at >= DELIVERY_TIME
+    elif stage == OrderStage.DELIVERED:
+        is_over = clock.now() - placed_at >= REFUND_TIME
     elif stage == OrderStage.PAYMENT_FAILED:
         is_failed = answer is not None and answer.state == OrderState.FAILED
         is_over = is_failed or clock.now() - order.created_at >= LATE_PAYMENT_TIME
@@ -442,8 +480,14 @@ def _safe_link(link: Any) -> str | None:
     return link if is_link and len(link) <= MAX_LINK_LENGTH else None
 
 
-async def _follow_up(session: AsyncSession, order: Order) -> int | None:
-    """Change the stock and the lists together with the order's stage."""
+async def _follow_up(session: AsyncSession, order: Order, old_stage: str) -> ListNews | None:
+    """Change the split, the savings, the stock and the lists together with the order's stage."""
+    if old_stage not in AT_THE_SHOP and order.stage in (OrderStage.PLACED, OrderStage.CANCELLED):
+        await splits.record_split(session, order)
+        add_savings_of_order(session, order, is_cancelled=False)
+    if order.stage == OrderStage.CANCELLED:
+        await splits.reverse_split(session, order)
+        add_savings_of_order(session, order, is_cancelled=True)
     items = await OrderRepository(session).list_items(order.id)
     if order.stage == OrderStage.PLACED:
         for item in items:
@@ -454,16 +498,17 @@ async def _follow_up(session: AsyncSession, order: Order) -> int | None:
     elif order.stage == OrderStage.CANCELLED:
         for item in items:
             await stock.take_back(session, item)
-    new_list_id = await _finish_ordered_cart(session, order)
-    if order.stage == OrderStage.PLACED and new_list_id is None:
-        await _ask_if_still_needed(session, order.household_id)
-    return new_list_id
+    news = await _finish_ordered_cart(session, order)
+    if order.stage == OrderStage.PLACED:
+        if cart_id := await _ask_if_still_needed(session, order.household_id):
+            news = replace(news or ListNews(cart_id, got_rest=False), has_question=True)
+    return news
 
 
-async def _finish_ordered_cart(session: AsyncSession, order: Order) -> int | None:
+async def _finish_ordered_cart(session: AsyncSession, order: Order) -> ListNews | None:
     """Close the order's cart if it was bought and no other try for it is still being paid.
 
-    What is in no order that was bought goes to the open list, and its ID is returned.
+    What is in no order that was bought goes to the open list.
     """
     cart = await session.get(Cart, order.cart_id)
     tries = await OrderRepository(session).list_for_cart(cart.id)
@@ -482,13 +527,18 @@ async def _finish_ordered_cart(session: AsyncSession, order: Order) -> int | Non
     return await _move_rest(session, cart, items)
 
 
-async def _ask_if_still_needed(session: AsyncSession, household_id: int) -> None:
-    """A late payment can buy something that is on the open list again."""
+async def _ask_if_still_needed(session: AsyncSession, household_id: int) -> int | None:
+    """A late payment can buy something that is on the open list again.
+
+    If there is something, it waits for an answer now. Then this returns the ID of the list.
+    """
     household = await session.get(Household, household_id)
     grocery_list = await GroceryList.load(session, household, person=None)
     await grocery_list.check_again()
-    if grocery_list.cart:
-        await grocery_list.finish()
+    if grocery_list.cart is None:
+        return None
+    list_update = await grocery_list.finish()
+    return list_update.cart_id if list_update.questions else None
 
 
 # --- After a failed payment ---

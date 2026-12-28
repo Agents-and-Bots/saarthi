@@ -10,11 +10,19 @@ from sqlalchemy import select
 from saarthi import clock
 from saarthi.buyers import get_week
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import CartItem, Household, ShopAccount
+from saarthi.db.models import (
+    CartItem,
+    Household,
+    LedgerEntry,
+    Member,
+    SettlementPayment,
+    ShopAccount,
+)
 from saarthi.db.repository import HouseholdRepository
 from saarthi.logins import encrypt
+from saarthi.shops import CartPrice, Line, PracticeShop
 from tests.fake_sarvam import add
-from tests.fake_telegram import GROUP, FakeTelegram
+from tests.fake_telegram import AMAN, BELA, DEV, DIDI, GROUP, FakeTelegram
 
 
 async def rows(table: Any) -> list[Any]:
@@ -97,3 +105,58 @@ def listed(message: str, heading: str) -> list[str]:
     [part] = [p for p in message.split("\n\n") if p.startswith(f"{heading}:")]
     lines = [line.removeprefix("- ") for line in part.splitlines() if line.startswith("- ")]
     return [re.split(r": \d+ x | \(", line)[0] for line in lines]
+
+
+async def balances() -> dict[str, int]:
+    """Return what everyone gets back, or below zero what they owe, from the saved entries."""
+    names = {member.id: member.name for member in await rows(Member)}
+    result = dict.fromkeys(names.values(), 0)
+    for entry in await rows(LedgerEntry):
+        result[names[entry.to_member_id]] += entry.amount_paise
+        result[names[entry.from_member_id]] -= entry.amount_paise
+    assert sum(result.values()) == 0
+    return {name: paise for name, paise in result.items() if paise}
+
+
+async def payments() -> list[tuple[str, str, int, str]]:
+    """Return (payer, receiver, rupees, status) of every payment that was ever asked for."""
+    return [
+        (p.payer.name, p.receiver.name, p.amount_paise // 100, p.status)
+        for p in await rows(SettlementPayment)
+    ]
+
+
+class ExampleShop(PracticeShop):
+    """Has the prices and fees of the worked example in the docs, and sends each order once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fees = 20_00
+        self.discount = 0
+        self.change_product("Amul Fresh Paneer", price_paise=200_00)  # two packs are needed
+        self.change_product("Amul Masti Curd", price_paise=100_00)
+
+    async def price_cart(self, lines: list[Line]) -> CartPrice:
+        return CartPrice(sum(line.price_paise for line in lines), self.fees, self.discount)
+
+    @property
+    def last_order(self) -> str:
+        return list(self.orders)[-1]
+
+
+async def order_example_1(home: FakeTelegram) -> None:
+    """Dev asks for common items and shampoo for Charu, and Aman pays 540."""
+    await ask_for(home, DEV, "paneer", ownership="common", owner_words="for everyone")
+    await ask_for(home, DEV, "shampoo", ownership="personal", owner="Charu", owner_words="Charu")
+    await home.tap_label(AMAN, "Place order")
+    await home.tick()
+
+
+async def order_example_2(home: FakeTelegram, shop: ExampleShop) -> None:
+    """Bela becomes the buyer, and pays 200 for something common."""
+    shop.fees = 0
+    await connect_account(BELA)
+    await home.tap(DEV, "buyer:2")
+    await ask_for(home, DIDI, "curd")
+    await home.tap_label(BELA, "Place order")
+    await home.tick()

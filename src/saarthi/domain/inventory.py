@@ -215,6 +215,7 @@ def check_recent_inventory(
                 days_since_purchase=elapsed_days,
                 quantity_bought=existing.quantity,
                 unit=existing.unit,
+                order_item_id=existing.order_item_id,
                 message=(
                     f"{existing.display_name} ({existing.quantity:g} {existing.unit}) "
                     f"was already delivered {day_label}."

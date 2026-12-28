@@ -1,10 +1,11 @@
 """Adding the cook. Only the Saarthi admin's answers count."""
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import Message, Update, User
 from telegram.ext import ContextTypes
 
 from saarthi.bot.access import Refused, require
-from saarthi.bot.accounts import refuse_while_paying
+from saarthi.bot.accounts import STILL_PAYING
 from saarthi.bot.buttons import cook_language_buttons, is_cook_buttons, join_button
 from saarthi.bot.buyer import announce_buyer
 from saarthi.bot.speaking import Speaker
@@ -18,16 +19,16 @@ from saarthi.bot.telegram_tools import (
     replace_message,
     tag_person,
 )
-from saarthi.buyers import remove_accounts
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Member
 from saarthi.db.repository import HouseholdRepository
-from saarthi.grocery_list import GroceryList
 from saarthi.languages import LANGUAGES
+from saarthi.leaving import end_membership, is_in_unpaid_order, list_open_money
 from saarthi.permissions import Action
 
 COOK_USAGE = "To add the cook, reply to one of the cook's messages with /cook."
 ADMIN_IS_NOT_COOK = "The Saarthi admin cannot be the cook."
+MUST_SETTLE = "{name} cannot become the cook yet: {name} {reasons}. Please settle first."
 BOT_IS_NOT_COOK = "A bot or an anonymous sender cannot be the cook."
 
 
@@ -112,18 +113,13 @@ async def is_cook_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         raise Refused(BOT_IS_NOT_COOK)
     async with get_session_factory().begin() as session:
         repo = HouseholdRepository(session)
-        former_flatmate = await repo.find_person(household.id, person_id)
-        was_flatmate = isinstance(former_flatmate, Member)
-        if was_flatmate:
-            await refuse_while_paying(session, former_flatmate)
+        member = await repo.find_member(household.id, person_id)
+        was_flatmate = member is not None and member.is_active
+        if member:  # someone who left earlier can have open money too
+            await _refuse_with_open_money(session, member)
         cook = await repo.set_cook(household.id, person_id, clean_name(person.user))
-        grocery_list = await GroceryList.load(session, household, admin)
         if was_flatmate:
-            await remove_accounts(session, household, shop.key, former_flatmate)
-            await grocery_list.remove_flatmate(former_flatmate)
-            if grocery_list.cart and grocery_list.cart.buyer_id == former_flatmate.id:
-                grocery_list.price_again()
-        list_update = await grocery_list.finish()
+            _, list_update = await end_membership(session, household, shop.key, member)
     with continue_after_refusal():
         await answer_tap(query)
     await replace_message(
@@ -134,7 +130,14 @@ async def is_cook_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     speaker = Speaker(chat, context)
     if was_flatmate:
         await announce_buyer(speaker, household.id)
-    await speaker.post_update(list_update, admin)
+        await speaker.ask_and_post(list_update)
+
+
+async def _refuse_with_open_money(session: AsyncSession, member: Member) -> None:
+    if await is_in_unpaid_order(session, member):
+        raise Refused(STILL_PAYING.format(name=member.name))
+    if reasons := await list_open_money(session, member):
+        raise Refused(MUST_SETTLE.format(name=member.name, reasons=" and ".join(reasons)))
 
 
 async def cook_language_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

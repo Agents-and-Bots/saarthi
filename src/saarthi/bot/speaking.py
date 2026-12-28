@@ -189,6 +189,11 @@ class Speaker:
             with continue_after_refusal():
                 await self.bot.edit_message_reply_markup(self.chat.id, old_id, reply_markup=None)
 
+    async def post(self, drafts: list[Draft]) -> bool:
+        """Send a text that may need more than one message. Return False if a part was refused."""
+        _, is_complete = await self._send_all(drafts)
+        return is_complete
+
     async def _send_all(self, drafts: list[Draft]) -> tuple[list[int], bool]:
         """Return the IDs of the messages with buttons, and whether everything was sent."""
         ids = []

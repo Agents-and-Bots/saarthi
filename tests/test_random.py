@@ -5,25 +5,41 @@ The random numbers have a fixed start, so a failure can be repeated.
 
 import asyncio
 import random
+import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from saarthi import orders
+from saarthi import orders, splits
+from saarthi.bot import settling as settling_messages
 from saarthi.bot.app import prepare
 from saarthi.bot.speaking import Speaker
-from saarthi.db.models import LIST_STAGES, Cart, CartItem, CartStage, Order, OrderItem
+from saarthi.db.models import (
+    LIST_STAGES,
+    Cart,
+    CartItem,
+    CartStage,
+    LedgerEntry,
+    Member,
+    Order,
+    OrderItem,
+    OrderShare,
+    SavingsEntry,
+    Settlement,
+    SettlementPayment,
+)
 from saarthi.db.order_repository import AT_THE_SHOP
 from saarthi.shops import OrderState, PracticeShop
 from saarthi.shops.practice import Ending
 from tests.conftest import Clock
 from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, FakeTelegram
-from tests.helpers import ask_for, connect_account, rows
+from tests.helpers import ask_for, balances, connect_account, rows
 from tests.test_orders import CountingShop
 
-STEPS = 50
+STEPS = 70
 FLATMATES = [AMAN, BELA, CHARU, DEV]
 ITEMS = ["atta", "mustard oil", "poha", "milk", "coffee", "rice", "eggs", "saffron", "comb"]
 MINE = {"ownership": "personal", "owner": "me", "owner_words": "mine"}
@@ -33,10 +49,16 @@ STOPS = [
     (orders, "create_order"),
     (orders, "_save_answer"),
     (orders, "reopen_cart"),
+    (splits, "record_split"),
+    (orders, "add_savings_of_order"),
+    (settling_messages, "settle_if_due"),
+    (settling_messages, "post_money_news"),
+    (settling_messages, "answer_payment"),
     (PracticeShop, "place_order"),
     (PracticeShop, "find_order"),
     (Speaker, "tell"),
     (Speaker, "announce"),
+    (Speaker, "post"),
     (Speaker, "post_cart"),
     (Speaker, "post_without_prices"),
     (Speaker, "close_cart_messages"),
@@ -53,7 +75,9 @@ class Life:
     def __init__(self, home: FakeTelegram, shop: CountingShop, time: Clock, seed: int) -> None:
         self.home, self.shop, self.time = home, shop, time
         self.random = random.Random(seed)
-        self.yes: set[tuple[int, int]] = set()  # (cart, Telegram ID) of every "Place order" tap
+        # Every "Place order" tap: the cart, its version, who tapped, and the total they saw.
+        self.yes: set[tuple[int, int, int, int]] = set()
+        self.known_orders: set[int] = set()
         self.kinds: list[tuple[int, Callable[[], Any]]] = [
             (20, self.ask),
             (25, self.place_order),
@@ -65,7 +89,15 @@ class Life:
             (3, lambda: self.tap(self.anyone(), "notmine:")),
             (3, lambda: self.home.tap(DEV, f"buyer:{self.random.choice([1, 2])}")),
             (8, self.shop_changes_an_order),
-            (10, self.wait),
+            (10, self.pay_late),
+            (6, self.shop_pays_back),
+            (12, lambda: self.tap(self.random.choice(FLATMATES), "payment:paid:")),
+            (12, lambda: self.tap(self.random.choice(FLATMATES), "payment:received:")),
+            (4, lambda: self.tap(self.random.choice(FLATMATES), "payment:missing:")),
+            (4, lambda: self.home.tap(self.anyone(), "settle:now")),
+            (3, lambda: self.home.write(self.anyone(), "/balance")),
+            (4, self.come_or_go),
+            (12, self.wait),
         ]
 
     def anyone(self) -> dict[str, Any]:
@@ -78,25 +110,34 @@ class Life:
         await ask_for(self.home, who, *names, **(MINE if is_mine else {}))
 
     async def place_order(self) -> None:
-        self.shop.next_order = self.random.choice([*Ending, Ending.PAID])
+        self.shop.next_order = self.random.choice([*Ending, Ending.PAID, Ending.NEVER_PAID])
         for who in (AMAN, BELA):
             await self.tap(who, "cart:place")
 
     async def tap(self, who: dict[str, Any], start: str) -> None:
         """Tap a button that was really sent, mostly the newest one."""
         found = [
-            button["callback_data"]
+            data
             for message in self.home.with_buttons
-            for row in message.get("reply_markup", {}).get("inline_keyboard", [])
-            for button in row
-            if button["callback_data"].startswith(start)
+            for data in _data_of(message)
+            if data.startswith(start)
         ]
         if not found:
             return
         data = found[-1] if self.random.random() < 0.8 else self.random.choice(found)
         if start == "cart:place":
-            self.yes.add((int(data.split(":")[2]), who["id"]))
+            cart_id, version = map(int, data.split(":")[2:])
+            self.yes.add((cart_id, version, who["id"], self._total_above(data)))
         await self.home.tap(who, data)
+
+    def _total_above(self, data: str) -> int:
+        """Return the total in the message that has this button, in paise."""
+        [total] = {
+            re.search(r"cart: ₹([\d,.]+)", message["text"]).group(1)
+            for message in self.home.with_buttons
+            if "text" in message and data in _data_of(message)
+        }
+        return round(float(total.replace(",", "")) * 100)
 
     async def shop_changes_an_order(self) -> None:
         if self.shop.orders:
@@ -104,8 +145,33 @@ class Life:
             if states := NEXT_STATES.get(self.shop.orders[reference].state):
                 self.shop.set_state(reference, self.random.choice(states))
 
+    async def pay_late(self) -> None:
+        """Somebody uses a payment link after Saarthi has stopped waiting for it."""
+        unpaid = [r for r, order in self.shop.orders.items() if order.state == OrderState.UNPAID]
+        if unpaid:
+            self.time.forward(minutes=16)
+            await self.home.tick()
+            self.shop.set_state(self.random.choice(unpaid), OrderState.PLACED)
+
+    async def shop_pays_back(self) -> None:
+        if self.shop.orders:
+            reference = self.random.choice(list(self.shop.orders))
+            line = self.random.choice(self.shop.orders[reference].lines)
+            refunds, product_id = self.shop.orders[reference].refunds, line.product.product_id
+            refunds[product_id] = refunds.get(product_id, 0) + self.random.randint(1, 200_00)
+
+    async def come_or_go(self) -> None:
+        who = self.random.choice([CHARU, DEV])
+        kind = self.random.choice(["leave", "leave the group", "join", "join"])
+        if kind == "leave":
+            await self.home.write(who, "/leave")
+        elif kind == "join":
+            await self.home.tap(who, "join")
+        else:
+            await self.home.message(who, left_chat_member=who)
+
     async def wait(self) -> None:
-        self.time.forward(minutes=self.random.choice([1, 5, 16, 60, 300]))
+        self.time.forward(minutes=self.random.choice([1, 5, 16, 60, 300, 2 * 24 * 60]))
 
     async def step(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.time.forward(seconds=1)
@@ -139,12 +205,79 @@ class Life:
         assert len(self.shop.placed) == len(set(self.shop.placed))  # each order is sent once
         assert set(self.shop.placed) <= {order.reference for order in self.orders}
         for order in self.orders:
-            assert (order.cart_id, order.buyer.telegram_user_id) in self.yes
+            await self._check_yes(order)
             items = [item for item in self.ordered if item.order_id == order.id]
             assert sum(item.price_paise for item in items) == order.items_paise
             assert sum(item.discount_paise for item in items) == order.discount_paise
         for cart in await rows(Cart):
             self._check_items_of(cart)
+        await self._check_money()
+
+    async def _check_yes(self, order: Order) -> None:
+        """Somebody tapped "Place order" under exactly this cart and this total."""
+        taps = [
+            version
+            for cart_id, version, user_id, total in self.yes
+            if (cart_id, user_id, total)
+            == (order.cart_id, order.buyer.telegram_user_id, order.total_paise)
+        ]
+        assert taps
+        if order.id not in self.known_orders:
+            self.known_orders.add(order.id)
+            [cart] = [cart for cart in await rows(Cart) if cart.id == order.cart_id]
+            assert cart.stage not in (CartStage.ORDERING, CartStage.ORDERED) or cart.version in taps
+
+    async def _check_money(self) -> None:
+        """Every rupee is counted exactly once."""
+        all_shares, entries = await rows(OrderShare), await rows(LedgerEntry)
+        for order in self.orders:
+            shares = {
+                share.member_id: share.common_paise + share.personal_paise + share.fees_paise
+                for share in all_shares
+                if share.order_id == order.id
+            }
+            owed, back = (
+                {e.from_member_id if kind == "order" else e.to_member_id: 0 for e in entries}
+                for kind in ("order", "refund")
+            )
+            for entry in entries:
+                if entry.order_id == order.id and entry.kind == "order":
+                    assert entry.to_member_id == order.buyer_id
+                    assert owed[entry.from_member_id] == 0  # only one split
+                    owed[entry.from_member_id] = entry.amount_paise
+                elif entry.order_id == order.id:
+                    assert entry.from_member_id == order.buyer_id
+                    back[entry.to_member_id] += entry.amount_paise
+            owed = {member_id: paise for member_id, paise in owed.items() if paise}
+            back = {member_id: paise for member_id, paise in back.items() if paise}
+            if order.placed_at is None:
+                assert not shares and not owed and not back
+                continue
+            assert sum(shares.values()) == order.total_paise
+            shares.pop(order.buyer_id, None)
+            assert owed == {member_id: paise for member_id, paise in shares.items() if paise}
+            assert all(paise <= owed[member_id] for member_id, paise in back.items())
+            if order.stage == "cancelled":
+                assert back == owed
+            else:
+                assert sum(back.values()) <= order.refunded_paise
+        await balances()  # checks that they add up to zero
+        self._check_payments(await rows(SettlementPayment), entries)
+        weekly = Counter(one.settlement_date for one in await rows(Settlement) if one.is_weekly)
+        assert set(weekly.values()) <= {1}
+
+    def _check_payments(self, asked: list[SettlementPayment], entries: list[LedgerEntry]) -> None:
+        """A payment is in the ledger exactly once if it was received, and never otherwise."""
+        received = [
+            (one.id, one.to_member_id, one.from_member_id, one.amount_paise)
+            for one in asked
+            if one.status == "received"
+        ]
+        assert sorted(received) == sorted(
+            (e.settlement_payment_id, e.from_member_id, e.to_member_id, e.amount_paise)
+            for e in entries
+            if e.kind == "payment"
+        )
 
     def _check_items_of(self, cart: Cart) -> None:
         """An item belongs to one cart. That cart is open, being paid, ordered or cancelled."""
@@ -188,6 +321,7 @@ class Life:
                 closed = [text for text in texts if "Not ordered:" in text]
                 for item in self._wanted_in(cart):
                     assert any(item.name in text for text in closed)
+        assert not any(member.leaving_news for member in await rows(Member))
         self._check_double_purchases(texts)
 
     def _check_double_purchases(self, texts: list[str]) -> None:
@@ -198,6 +332,7 @@ class Life:
                 if first.id >= second.id:
                     continue
                 for name, owner_id in self._keys_of(first) & self._keys_of(second):
+                    word = name.split()[0]
                     asked_for = [
                         item
                         for item in self.items
@@ -205,8 +340,44 @@ class Life:
                     ]
                     was_asked = any(item.recent_check == "needed" for item in asked_for)
                     is_later = second.created_at - first.placed_at > timedelta(days=1)
-                    was_warned = any("paid twice" in t and name.split()[0] in t for t in texts)
+                    was_warned = any("paid twice" in t and word in t.casefold() for t in texts)
                     assert was_asked or is_later or was_warned, name
+
+    async def settle_everything(self) -> None:
+        """Everyone pays what the messages say, also who has left. Then nobody owes anything."""
+        await self._answer_all("marked_paid", "received")
+        self.time.forward(days=7)
+        for _ in range(3):
+            await self.home.tick()
+        assert all(one.is_posted for one in await rows(SettlementPayment))
+        await self._answer_all("open", "paid")
+        await self._answer_all("marked_paid", "received")
+        assert await balances() == {}
+        await self._check_savings()
+
+    async def _answer_all(self, status: str, answer: str) -> None:
+        users = {member.id: member.telegram_user_id for member in await rows(Member)}
+        for one in await rows(SettlementPayment):
+            if one.status == status:
+                who = one.from_member_id if answer == "paid" else one.to_member_id
+                user = next(user for user in FLATMATES if user["id"] == users[who])
+                await self.home.tap(user, f"payment:{answer}:{one.id}")
+
+    async def _check_savings(self) -> None:
+        saved = Counter()
+        for entry in await rows(SavingsEntry):
+            if entry.order_id:
+                saved[entry.order_id] += entry.amount_paise
+        for order in await rows(Order):
+            is_bought = order.stage in AT_THE_SHOP
+            expected = order.discount_paise + order.saved_fees_paise if is_bought else 0
+            assert saved[order.id] == expected
+
+
+def _data_of(message: dict[str, Any]) -> list[str]:
+    """Return what the buttons of a message send."""
+    keyboard = message.get("reply_markup", {}).get("inline_keyboard", [])
+    return [button["callback_data"] for row in keyboard for button in row]
 
 
 def _key(item: CartItem | OrderItem) -> tuple[str, int | None]:
@@ -229,3 +400,5 @@ async def test_random_life_of_a_flat(
         time.forward(seconds=1)
         await home.tick()
     await life.check_that_the_group_knows()
+    await life.settle_everything()
+    await life.check()

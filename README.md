@@ -6,7 +6,7 @@ Your flatmates, your cook and Saarthi share one Telegram group. The cook sends a
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
-> **Status:** Early development. These documents describe the planned design. The code covers the first four build phases: joining and stock, requests in chat, prices with an open cart, and the weekly buyer with orders. **Only the practice shop can order.** With Zepto, Saarthi can sign in and search, but not order. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
+> **Status:** Early development. These documents describe the planned design. The code covers the first five build phases: joining and stock, requests in chat, prices with an open cart, the weekly buyer with orders, and splits with the Sunday settlement. **Only the practice shop can order.** With Zepto, Saarthi can sign in and search, but not order. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
 
 ---
 
@@ -144,7 +144,7 @@ uv run saarthi all
 
 The tests use a pretend Telegram, a pretend Sarvam, a practice shop and a temporary database. They never contact a real service.
 
-The database is the file `saarthi.db`. There are no database updates yet, so **delete an old `saarthi.db`** after the tables have changed, as they did for the shop accounts and orders. Everything saved in it is lost.
+The database is the file `saarthi.db`. There are no database updates yet, so **delete an old `saarthi.db`** after the tables have changed, as they did for the splits and settlements. Everything saved in it is lost, also what people still owe, so settle first.
 
 ### Choose a Shop
 
@@ -190,13 +190,23 @@ As soon as an item is ready, Saarthi posts a cart with prices, and it updates th
 **Ordering.** Only the buyer can tap **Place order** or **Cancel**. Saarthi then checks the prices once more. If anything changed, it posts the new cart and the buyer must say yes again. Otherwise it orders once and posts the payment link. Only the shop's answer makes the order placed.
 
 - If the payment fails, or is not confirmed within 15 minutes, the buyer can choose **Try again** or **Stop**. A payment can still arrive for a day, and Saarthi keeps asking the shop about it. Until then, the list cannot be joined with a newer one, so the buyer must order or cancel the newer list first.
-- If a late payment means that something was paid twice, Saarthi warns the buyer. If a bought item is on the open list again, it asks if the item is still needed.
+- If a late payment means that something was paid twice, Saarthi warns the buyer. Both orders are split. If a bought item is on the open list again, it asks if the item is still needed.
 - If the shop gives no clear answer, Saarthi keeps asking about the order. It never sends it again by itself.
-- Items that were not found or still wait for an answer are not ordered. They move to a new list.
+- Items that were not found or still wait for an answer are not ordered. They move to a new list, or to the open list if there is one.
 - If someone asks for an item that is being ordered right now, Saarthi asks if it is still needed.
 - After the order, the items are in the stock list as "on the way", and later as "in stock".
 
-Once a minute, a small timer checks the orders, closes lists after 24 hours, starts the new week, and posts everything that the group has not seen because of an error. If Telegram keeps refusing messages in one group, the timer waits longer each time, up to an hour. If Saarthi was off, it catches up when it starts.
+**Who owes what.** When the shop confirms an order, Saarthi posts everyone's share. Common items and fees are split equally between the flatmates of that moment, and a personal item is only for its owner. Everything is counted in whole paise, so the shares are always exactly the total.
+
+- If the shop pays something back, it goes to the people who paid for that item. If the shop cancels an order, nobody owes anything for it. Old entries are never changed: Saarthi only adds new ones, and the database refuses anything else.
+- Saarthi asks the shop about refunds for two weeks after the delivery.
+- Every **Sunday at 10:00**, Saarthi posts a few payments that settle everything. It never moves money. Pay each other directly, for example by UPI. Then the payer taps **I paid**, and the receiver taps **Received**. Only that settles the debt.
+- If the money did not arrive, the receiver taps **Not received**, and the payment is open again. On the next Sunday, open amounts are in the new list, and Saarthi reminds everyone who has not confirmed a payment.
+- On Sunday, Saarthi also says what the flat saved: discounts, fees that an extra item removed, and items that were found at home. This is only information.
+
+**Leaving.** A flatmate who sends `/leave` must settle first, and can do that at once with **Settle now**. Someone who leaves the Telegram group has no part in new costs, but their open amounts stay in the settlement. The buttons of a payment always work for its payer and its receiver, also after they left the flat or became the cook.
+
+Once a minute, a small timer checks the orders, closes lists after 24 hours, starts the new week, settles on Sunday, and posts everything that the group has not seen because of an error. If Telegram keeps refusing messages in one group, the timer waits longer each time, up to about 5 minutes. It looks again at once when somebody in the group writes or taps. If Saarthi was off, it catches up when it starts.
 
 If you ask for the same item again with another amount, the new amount counts. If someone else asks for the same item, the larger amount stays on the list.
 
@@ -207,6 +217,8 @@ If you ask for the same item again with another amount, the new amount counts. I
 | `/connect` | Connects your shop account, or changes the flat's address | Flatmates |
 | `/disconnect` | Deletes your login from Saarthi | Flatmates |
 | `/buyer` | Shows this week's buyer and the next turns, with a button to change the buyer | Everyone. Only flatmates can change the buyer. |
+| `/balance` | Shows who owes what, the open payments and the newest orders | Everyone. Only the payer and the receiver can tap the buttons of a payment. |
+| `/leave` | Leaves the flat, after everything is settled | Flatmates |
 | `/cook` (as a reply to the cook's message) | Adds the cook | Admin |
 | `/stock` | Shows common and personal stock | Everyone |
 | `/staples` | Shows the regular items | Everyone |
@@ -221,9 +233,13 @@ src/saarthi/
 ├── grocery_list.py   # Rules of the open list: who may answer, and what happens next
 ├── buyers.py         # Rules of the weekly buyer: whose turn it is, and who can replace them
 ├── orders.py         # The steps from the buyer's yes to an order, so that it is never sent twice
+├── splits.py         # Saves the shares of an order, refunds and cancelled orders
+├── settling.py       # Rules of the settlement: who pays whom, and when a debt is settled
+├── savings.py        # Counts what the flat saved
+├── leaving.py        # What must be settled before someone leaves, and what happens then
 ├── stock.py          # Puts ordered items into the stock, and takes cancelled ones out
 ├── logins.py         # Encrypts the shop logins
-├── money.py          # Writes paise as rupees, and divides a discount exactly
+├── money.py          # Writes paise as rupees, and divides amounts exactly
 ├── clock.py          # The current time, which tests can move
 ├── languages.py      # Languages a person can choose
 ├── agent/            # The LangGraph agent
@@ -238,7 +254,7 @@ src/saarthi/
 ├── api/              # Web server with a health check
 ├── bot/              # Telegram messages, commands, buttons and the timer
 ├── db/               # Tables, database connection, and reading and saving data
-├── domain/           # Item names, amounts and the recent-order check
+├── domain/           # Item names, amounts, the recent-order check, and who pays what
 ├── shops/            # The practice shop and Zepto: sign in, search and price a cart
 ├── pricing/          # From a list to a priced cart
 │   ├── matching.py   # Sarvam marks which search results are the wanted item
@@ -251,7 +267,7 @@ src/saarthi/
 
 ### What the Current Code Does Not Do Yet
 
-The bot can set up a flat, read requests by text and voice note, ask its questions, post one open cart with prices, change the buyer each week, and order in the practice shop. These parts are still missing:
+The bot can set up a flat, read requests by text and voice note, ask its questions, post one open cart with prices, change the buyer each week, order in the practice shop, split the costs and settle on Sunday. These parts are still missing:
 
 - **It cannot order from Zepto.** Zepto's cart preview and payment have not been tested.
 - Zepto only tells the name of an account's owner. So Saarthi cannot tell two Zepto accounts apart if their owners have the same first name.
@@ -263,7 +279,6 @@ The bot can set up a flat, read requests by text and voice note, ask its questio
 - It understands common pack sizes only. If a size is not clear, the item is shown as not found. If an amount would need more than 20 packs, the cart says that it is too large. An amount in pieces is turned into a weight with rough numbers, such as 100 g for an onion.
 - How long a purchase lasts is a rough guess, from the size of the packs and the number of flatmates.
 - Items cannot be removed by chat. Their amount only changes if someone asks for the same item again.
-- It has no cost splits, settlement or savings.
 - It cannot match a name written in two scripts, such as "Charu" and "चारू", so it asks who the item is for.
 - It takes a flatmate's name in a request as the owner, even if the sentence means something else, such as "for Charu's friend". Charu can then tap **Not mine**.
 - A name used in passing, such as "Bela said we need shampoo", may also be taken as the owner. Bela can then tap **Not mine**.
@@ -271,6 +286,9 @@ The bot can set up a flat, read requests by text and voice note, ask its questio
 - If two flatmates have the same name, their buttons look the same.
 - If a Telegram group changes into a supergroup while people use both, a list started in the newer one can be lost.
 - In one flat, it reads one message at a time, so while Sarvam or the shop works on a message, the next one waits. With Zepto this can take up to a minute or two. Other flats do not wait.
-- A flatmate cannot leave the flat, and the admin role cannot be passed on. If someone leaves the Telegram group, their shop login is deleted, but they still count as a flatmate.
+- The admin cannot choose who is the next admin. If the admin leaves, the next Telegram group admin who taps **Join** is the new one.
+- Someone who left the Telegram group cannot see the payment buttons. To finish an open payment, they must be in the group again. They do not need to tap **Join**.
+- If the shop cancels an order after it was delivered, Saarthi does not notice. It only sees refunds for single items then.
+- The savings do not compare two shops yet, so "Cheaper shop and coupons" is only the discount.
 
 **Do not use it for real orders yet.**

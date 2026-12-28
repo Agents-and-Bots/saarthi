@@ -44,7 +44,6 @@ class CartView:
     cart: Cart
     items: list[CartItem]  # what people asked for
     extra: CartItem | None = None
-    saved_fees_paise: int = 0  # by the extra item
     problems: dict[int, Problem] = field(default_factory=dict)  # by the ID of a missing item
     is_this_weeks_buyer: bool = True  # False if the cart is still from last week
 
@@ -205,9 +204,9 @@ async def _save(session: AsyncSession, cart_id: int, version: int, offer: Offer)
     cart.fees_paise = offer.price.fees_paise
     cart.discount_paise = offer.price.discount_paise
     cart.total_paise = offer.price.total_paise
+    cart.saved_fees_paise = offer.extra.saved_fees_paise if offer.extra else 0
     await session.flush()
-    saved_fees = offer.extra.saved_fees_paise if offer.extra else 0
-    return CartView(cart, items, extra, saved_fees, offer.problems)
+    return CartView(cart, items, extra, offer.problems)
 
 
 def _set_line(item: CartItem, line: Line | None) -> None:

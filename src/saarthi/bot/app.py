@@ -13,6 +13,7 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -24,15 +25,17 @@ from saarthi.bot import (
     cook,
     flatmates,
     group,
+    leaving,
     lists,
     ordering,
     requests,
+    settling,
 )
 from saarthi.bot.access import Refused
 from saarthi.bot.processor import ChatProcessor
 from saarthi.bot.restart import finish_interrupted_work
 from saarthi.bot.telegram_tools import answer_tap
-from saarthi.bot.timer import start_timer, stop_timer
+from saarthi.bot.timer import flat_is_active, start_timer, stop_timer
 from saarthi.config import Settings
 from saarthi.db.database import init_db
 from saarthi.logins import read_key_from_keychain, set_login_key
@@ -101,6 +104,9 @@ def add_handlers(app: Application) -> None:
     new_message = filters.UpdateType.MESSAGE
     in_group = new_message & filters.ChatType.GROUPS
 
+    # In a group of its own, so it runs before the handler that does the work.
+    app.add_handler(TypeHandler(Update, flat_is_active), group=-1)
+
     app.add_handler(MessageHandler(new_message & filters.ChatType.PRIVATE, group.private_message))
     app.add_handler(ChatMemberHandler(group.added_to_group, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(in_group & filters.StatusUpdate.MIGRATE, group.group_id_changed))
@@ -108,7 +114,7 @@ def add_handlers(app: Application) -> None:
         MessageHandler(in_group & filters.StatusUpdate.NEW_CHAT_MEMBERS, cook.people_entered)
     )
     app.add_handler(
-        MessageHandler(in_group & filters.StatusUpdate.LEFT_CHAT_MEMBER, accounts.person_left)
+        MessageHandler(in_group & filters.StatusUpdate.LEFT_CHAT_MEMBER, leaving.person_left)
     )
 
     app.add_handler(CommandHandler("start", group.start_command, in_group))
@@ -117,6 +123,8 @@ def add_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("connect", accounts.connect, in_group))
     app.add_handler(CommandHandler("disconnect", accounts.disconnect_command, in_group))
     app.add_handler(CommandHandler("buyer", buyer.buyer_command, in_group))
+    app.add_handler(CommandHandler("balance", settling.balance_command, in_group))
+    app.add_handler(CommandHandler("leave", leaving.leave_command, in_group))
     app.add_handler(CommandHandler("stock", lists.stock_command, in_group))
     app.add_handler(CommandHandler("staples", lists.staples_command, in_group))
 
@@ -144,6 +152,8 @@ def add_handlers(app: Application) -> None:
     app.add_handler(
         CallbackQueryHandler(ordering.failed_order_tapped, buttons.FAILED_ORDER_PATTERN)
     )
+    app.add_handler(CallbackQueryHandler(settling.payment_tapped, buttons.PAYMENT_PATTERN))
+    app.add_handler(CallbackQueryHandler(settling.settle_now_tapped, buttons.SETTLE_NOW_PATTERN))
     app.add_handler(CallbackQueryHandler(_unknown_button))
 
     app.add_error_handler(on_error)

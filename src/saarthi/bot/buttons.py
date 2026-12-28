@@ -9,7 +9,7 @@ import re
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from saarthi.db.models import Cart, CartItem, Member
+from saarthi.db.models import Cart, CartItem, Member, SettlementPayment
 from saarthi.grocery_list import Question
 from saarthi.languages import LANGUAGES, RECENT_ANSWERS
 from saarthi.shops import Address
@@ -18,6 +18,7 @@ _LANGUAGE = "|".join(LANGUAGES)
 _USER_ID = "[0-9]{1,16}"  # Telegram IDs have at most 52 bits, which is 16 digits
 _ID = "[0-9]{1,18}"  # fits in a database number
 _MAX_LABEL_LENGTH = 40
+_SHORT_NAME = 20
 
 # \Z means "the end of the data", so extra text after a valid value is refused.
 JOIN_PATTERN = re.compile(r"join\Z")
@@ -36,6 +37,8 @@ ADDRESS_PATTERN = re.compile(rf"address:({_ID}):([0-9a-f]{{16}})\Z")
 CHANGE_BUYER_PATTERN = re.compile(r"buyer:change\Z")
 NEW_BUYER_PATTERN = re.compile(rf"buyer:({_ID})\Z")
 CART_PATTERN = re.compile(rf"cart:(place|cancel):({_ID}):([0-9]{{1,9}})\Z")
+PAYMENT_PATTERN = re.compile(rf"payment:(paid|received|missing):({_ID})\Z")
+SETTLE_NOW_PATTERN = re.compile(r"settle:now\Z")
 FAILED_ORDER_PATTERN = re.compile(rf"order:(again|stop):({_ID})\Z")
 
 
@@ -112,7 +115,7 @@ def owner_name_buttons(
 
 
 def not_mine_button(item: CartItem) -> InlineKeyboardButton:
-    return _item_button(f"Not mine ({item.owner.name[:20]})", item, f"notmine:{item.id}")
+    return _item_button(f"Not mine ({item.owner.name[:_SHORT_NAME]})", item, f"notmine:{item.id}")
 
 
 def remove_extra_button(item: CartItem) -> InlineKeyboardButton:
@@ -185,6 +188,21 @@ def order_buttons(order_id: int, can_retry: bool, needs_login: bool) -> InlineKe
     if needs_login:
         rows.append([connect_button()])
     return InlineKeyboardMarkup(rows) if rows else None
+
+
+def paid_button(payment: SettlementPayment) -> InlineKeyboardButton:
+    who = f"{payment.payer.name[:_SHORT_NAME]} to {payment.receiver.name[:_SHORT_NAME]}"
+    return InlineKeyboardButton(f"I paid ({who})", callback_data=f"payment:paid:{payment.id}")
+
+
+def received_buttons(payment: SettlementPayment) -> InlineKeyboardMarkup:
+    received = InlineKeyboardButton("Received", callback_data=f"payment:received:{payment.id}")
+    missing = InlineKeyboardButton("Not received", callback_data=f"payment:missing:{payment.id}")
+    return InlineKeyboardMarkup([[received, missing]])
+
+
+def settle_now_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton("Settle now", callback_data="settle:now")
 
 
 def _item_button(label: str, item: CartItem, data: str) -> InlineKeyboardButton:
