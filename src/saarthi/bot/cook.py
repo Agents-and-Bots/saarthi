@@ -104,8 +104,11 @@ async def _require_flatmate(session: AsyncSession, update: Update) -> tuple[Hous
     return await require_person(repo, chat_id, update.effective_user.id, Action.CHANGE_COOK)
 
 
-async def finish_cook_change(speaker: Speaker, household_id: int) -> None:
-    """Change the cook if everyone has approved. If not, ask the group what it has not seen."""
+async def finish_cook_change(speaker: Speaker, household_id: int) -> bool:
+    """Change the cook if everyone has approved. If not, ask the group what it has not seen.
+
+    Return True if this also posted the list and asked its open questions.
+    """
     async with get_session_factory().begin() as session:
         list_update = await finish_change(session, await session.get(Household, household_id))
     await speaker.post_news(household_id)
@@ -114,11 +117,12 @@ async def finish_cook_change(speaker: Speaker, household_id: int) -> None:
     async with get_session_factory()() as session:
         question = await read_question(session, household_id)
     if question is None or question.change.is_posted:
-        return
+        return list_update is not None
     text, tags = _write_question(question)
     if await speaker.announce(text, _buttons(question), tags):
         async with get_session_factory().begin() as session:
             (await session.get(CookChange, question.change.id)).is_posted = True
+    return list_update is not None
 
 
 def _buttons(question: OpenQuestion) -> InlineKeyboardMarkup:

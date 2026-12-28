@@ -12,7 +12,7 @@ from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from saarthi.agent.answering import has_only_known_amounts, write_answer
+from saarthi.agent.answering import has_only_known_amounts, names_money, write_answer
 from saarthi.agent.run import read_message
 from saarthi.agent.wording import put_in_words
 from saarthi.bot.access import Refused, is_private, require_person
@@ -95,6 +95,9 @@ async def voice_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except SarvamUnavailable as error:
         await _say_sarvam_failed(update, context, sender, error)
         return
+    except Exception:
+        await _say_sarvam_failed(update, context, sender, UnusableAnswer())
+        raise  # so that it is logged
     if not text:
         await speaker.say(person, VOICE_NOT_CLEAR)
         return
@@ -169,9 +172,14 @@ async def _read(
     except SarvamUnavailable as error:
         await _say_sarvam_failed(update, context, sender, error)
         return
+    except Exception:  # nothing was saved
+        await _say_sarvam_failed(update, context, sender, UnusableAnswer())
+        raise  # so that it is logged
     context.chat_data["sarvam_is_down"] = False
     await speaker.post_update(result.update, person)
-    if result.reply:
+    if result.reply and isinstance(person, Cook) and names_money(result.reply):
+        await speaker.say(person, NO_MONEY_HERE)
+    elif result.reply:
         await speaker.tell(person, result.reply)
     refusals = that_fit(result.refusals, MAX_REFUSALS_LENGTH)
     if refusals:

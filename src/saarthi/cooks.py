@@ -196,7 +196,7 @@ async def ask_again_if_open(session: AsyncSession, household_id: int) -> None:
 
 
 async def finish_change(session: AsyncSession, household: Household) -> ListUpdate | None:
-    """Change the cook if nobody's yes is missing. Return the grocery list if this changed it."""
+    """Change the cook if nobody's yes is missing. Return the grocery list if it must be posted."""
     question = await read_question(session, household.id)
     if question is None:
         return None

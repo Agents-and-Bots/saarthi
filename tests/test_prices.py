@@ -145,6 +145,15 @@ async def test_missing_model_uses_the_words() -> None:
     assert len((await find_matches(None, {"milk": MILK}))["milk"]) == 3
 
 
+@pytest.mark.parametrize(
+    ("said", "product"),
+    [("Lay's chips", "Lay's Classic Chips"), ("lays chips", "Lay’s Chips"), ("LOreal", "L'Oreal")],
+)
+async def test_apostrophes_do_not_matter(said: str, product: str) -> None:
+    name, products = normalize_item_name(said), [_product(product, 20)]
+    assert await find_matches(None, {name: products}) == {name: products}
+
+
 def test_similar_products_are_explained_to_sarvam() -> None:
     """Without this example, the real model took spring onion for "onion"."""
     assert "spring onion is not onion" in INSTRUCTIONS

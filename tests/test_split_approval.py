@@ -325,6 +325,8 @@ async def test_corrected_item_gives_back_the_older_purchase(
     await approve(home)
     time.forward(days=30)
     await home.tick()
+    async with get_session_factory().begin() as session:
+        await session.execute(update(InventoryItem).values(packs=3, pack_amount=75, pack_unit="ml"))
     [old] = await rows(InventoryItem)
     await ask_for(home, DIDI, "paneer")
     await home.tap_label(AMAN, "Place order")
@@ -338,6 +340,7 @@ async def test_corrected_item_gives_back_the_older_purchase(
     await home.tick()
     [left] = await rows(InventoryItem)
     assert (left.owner_member_id, left.order_item_id) == (None, old.order_item_id)
+    assert (left.packs, left.pack_amount, left.pack_unit) == (3, 75, "ml")
 
 
 async def _two_orders_wait(home: FakeTelegram, shop: ExampleShop, time: Clock) -> tuple[str, str]:

@@ -54,6 +54,7 @@ class LinkShop(PracticeShop):
         self.addresses = [Address("a" * 200, "Home"), Address("office", "Office")]
         self.error: Exception | None = None
         self.used_logins: list[SavedLogin] = []
+        self.waiting: dict[int, asyncio.Task[None]] = {}  # the bot's own list of open sign-ins
 
     async def start_sign_in(self) -> SignIn:
         if self.error:
@@ -77,16 +78,19 @@ class LinkShop(PracticeShop):
         return self.addresses
 
     async def person_signs_in(self, digits: str = "42", **details: Any) -> None:
-        done = self.sign_ins[-1]
-        done.set_result(
+        """Sign in, and wait until the bot has worked on it."""
+        saving = list(self.waiting.values())
+        self.sign_ins[-1].set_result(
             SignedIn(f"secret login {digits}", f"the phone number ending in {digits}", **details)
         )
-        await asyncio.sleep(0.1)
+        async with asyncio.timeout(5):
+            await asyncio.gather(*saving)
 
 
 @pytest.fixture
 async def shop(flat: FakeTelegram) -> LinkShop:
     link_shop = flat.app.bot_data["shop"] = LinkShop()
+    link_shop.waiting = flat.app.bot_data.setdefault("sign_ins", {})
     flat.sent.clear()
     return link_shop
 
@@ -597,9 +601,10 @@ async def test_login_is_saved_when_nothing_else_happens_in_the_flat(
 ) -> None:
     await flat.write(BELA, "/connect")
     async with flat.app.update_processor.alone_in([GROUP]):
-        await shop.person_signs_in()
+        signing_in = asyncio.create_task(shop.person_signs_in())
+        await asyncio.sleep(0.1)
         assert await rows(ShopAccount) == []
-    await asyncio.sleep(0.1)
+    await signing_in
     assert len(await rows(ShopAccount)) == 1
 
 

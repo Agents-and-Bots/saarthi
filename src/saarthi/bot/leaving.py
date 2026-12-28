@@ -90,8 +90,9 @@ async def _tell_group(
     await stop_sign_in(speaker, member)
     await tell_who_left(speaker, household.id)
     await announce_buyer(speaker, household.id)
-    await finish_cook_change(speaker, household.id)
-    await speaker.ask_and_post(list_update)
+    # If the cook has changed, the questions of `list_update` may still be for the old cook.
+    if not await finish_cook_change(speaker, household.id):
+        await speaker.ask_and_post(list_update)
 
 
 async def tell_who_left(speaker: Speaker, household_id: int) -> None:

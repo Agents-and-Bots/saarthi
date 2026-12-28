@@ -189,7 +189,7 @@ Each flatmate sends `/connect`, signs in on the shop's own page, says in the gro
 
 Saarthi's questions also have buttons, and each personal item has a **Not mine** button. A list closes after 24 hours.
 
-**The cook.** Saarthi knows the cook by their Telegram account, not by a phone number. The cook writes only in the private chat, and does not need to tag Saarthi. Saarthi asks its questions there too, by text and voice note, and then posts in the group what the cook asked for. The private chat never shows prices, payment links, splits, who owes what, or the address. Saarthi does not work for anybody else in a private chat.
+**The cook.** Saarthi knows the cook by their Telegram account, not by a phone number. The cook writes only in the private chat, and does not need to tag Saarthi. Saarthi asks its questions there too, by text and voice note, and then posts in the group what the cook asked for. To change their language, the cook sends `/start` there. The private chat never shows prices, payment links, splits, who owes what, or the address. Saarthi does not work for anybody else in a private chat.
 
 **Changing the cook.** Any flatmate can send `/cook` and forward the new link. When the new person has opened it, **every flatmate must tap Approve**, also the one who suggested them. One **No** stops the change. Until everyone has approved, the old cook stays. Only the first cook is confirmed by the admin alone.
 
@@ -243,7 +243,7 @@ If you ask for the same item again with another amount, the new amount counts. I
 
 | Command | What it does | Who can use it |
 | :--- | :--- | :--- |
-| `/start` | Sets up the flat and shows the **Join** button | Everyone |
+| `/start` | In the group: sets up the flat and shows the **Join** button. In the private chat: the cook can change their language. | Everyone in the group, and the cook |
 | `/brands Amul, Tata` | Saves your preferred brands | Flatmates |
 | `/connect` | Connects your shop account, or changes the flat's address | Flatmates |
 | `/disconnect` | Deletes your login from Saarthi | Flatmates |

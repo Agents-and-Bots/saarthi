@@ -67,7 +67,7 @@ async def test_staples_are_saved_with_their_english_name(flat: FakeTelegram) -> 
         await flat.write(AMAN, f"/staples add {name}")
         assert flat.last_text.startswith("Added: "), name
     names = [s.name for s in await rows(RecurringStaple)][before:]
-    assert names == ["lay's chip", "atta", "pea", "turmeric", "head & shoulders"]
+    assert names == ["lays chip", "atta", "pea", "turmeric", "head & shoulders"]
     await flat.write(AMAN, "/staples add aata")  # the same item
     await flat.write(AMAN, "/staples remove हल्दी")
     assert len(await rows(RecurringStaple)) == before + 5

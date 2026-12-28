@@ -115,6 +115,11 @@ def has_only_known_amounts(answer: str, facts: str, question: str) -> bool:
     return _find_amounts(_simplify(answer)) <= known | {Decimal(0)}
 
 
+def names_money(text: str) -> bool:
+    """Check if the text has any amount of money."""
+    return bool(_find_amounts(_simplify(text)))
+
+
 def _find_amounts(text: str) -> set[Decimal | None]:
     """Return every amount in rupees. None stands for one that code cannot read.
 

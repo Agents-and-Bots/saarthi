@@ -11,6 +11,7 @@ from sqlalchemy import update
 from saarthi import clock
 from saarthi.agent.graph import MAX_ROUNDS
 from saarthi.agent.tools import ENGLISH_NAME, NAME_ITEMS_FIRST, USE_WISH
+from saarthi.bot import requests
 from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE, MAY_HAVE_MISSED, NOT_READ, SARVAM_IS_DOWN
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, CartItem, Request
@@ -1113,3 +1114,77 @@ async def test_nothing_is_removed_by_a_name_in_another_script(home: FakeTelegram
     await home.write(DEV, "no rice please")
     assert [item.name for item in await rows(CartItem)] == ["rice"]
     assert any("there is no चावल on the list" in text for text in home.texts_since(count))
+
+
+@pytest.mark.parametrize(
+    "then", [[("ignore", {})], [("reply", {"text": "Which one?"})]], ids=["ignore", "reply"]
+)
+async def test_correct_items_are_kept_when_a_name_is_sent_back(
+    home: FakeTelegram, then: list[Any]
+) -> None:
+    home.sarvam.will([RICE_AND_SALT], then, then)
+    await home.write(DEV, "rice and salt for everyone")
+    assert await item_states() == [("salt", "clear", "common")]
+    asked = then[0][0] == "reply"
+    assert any(
+        ("Which one?" if asked else LIST_MAY_BE_INCOMPLETE) in t for t in home.texts_since(0)
+    )
+
+
+async def test_kept_items_are_not_added_twice(home: FakeTelegram) -> None:
+    home.sarvam.will([RICE_AND_SALT], [add(item("rice", **FOR_ALL))])
+    await home.write(DEV, "rice and salt for everyone")
+    assert sorted(await item_states()) == [("rice", "clear", "common"), ("salt", "clear", "common")]
+    assert not any("may have missed" in text for text in home.texts_since(0))
+
+
+async def test_plural_names_are_recent_purchases(home: FakeTelegram) -> None:
+    await buy_recently("kiwi")
+    await ask_for(home, DEV, "kiwis", **FOR_ALL)
+    assert await item_states() == [("kiwi", "asked", "common")]
+
+
+@pytest.mark.parametrize("voice", [False, True])
+async def test_unexpected_error_is_not_silent(
+    home: FakeTelegram, monkeypatch: pytest.MonkeyPatch, voice: bool
+) -> None:
+    async def fail(*_: Any) -> None:
+        raise RuntimeError("secret")
+
+    monkeypatch.setattr(requests, "_list_key_terms" if voice else "read_message", fail)
+    if voice:
+        await home.speak(DEV, "atta khatam")
+    else:
+        await home.write(DEV, "atta khatam")
+    assert home.last_text == NOT_READ
+
+
+@pytest.mark.parametrize(
+    "then",
+    [[add(item("rice", **FOR_ALL))], [("ignore", {})], [("reply", {"text": "Which one?"})]],
+    ids=["rice", "ignore", "reply"],
+)
+@pytest.mark.parametrize("who", [DEV, DIDI], ids=["flatmate", "cook"])
+async def test_kept_item_does_not_answer_an_open_question(
+    home: FakeTelegram, who: dict[str, Any], then: list[Any]
+) -> None:
+    """They say that the oil was found. The model adds it again, and then drops it."""
+    await buy_recently("mustard oil")
+    await ask_for(home, who, "mustard oil", **FOR_ALL)
+    home.sarvam.will([add(item("चावल", **FOR_ALL), item("mustard oil", **FOR_ALL))], then, then)
+    await home.write(who, "tel mil gaya, rice for everyone")
+    assert ("mustard oil", "asked", "common") in await item_states()
+
+
+async def test_items_that_were_kept_for_two_reasons_are_saved(home: FakeTelegram) -> None:
+    await buy_recently("mustard oil")
+    await ask_for(home, DEV, "mustard oil", **FOR_ALL)
+    rice_and_oil = add(item("rice", **FOR_ALL), item("mustard oil", **FOR_ALL))
+    found = ("answer_recent_check", {"name": "mustard oil", "answer": "found_it"})
+    home.sarvam.will([RICE_AND_SALT], [rice_and_oil], [found])
+    await home.write(DEV, "tel mil gaya, rice and salt for everyone")
+    assert sorted(await item_states()) == [
+        ("mustard oil", "skipped", "common"),
+        ("rice", "clear", "common"),
+        ("salt", "clear", "common"),
+    ]

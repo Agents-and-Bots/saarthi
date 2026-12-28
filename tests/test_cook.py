@@ -451,6 +451,28 @@ async def test_answer_with_an_amount_is_not_sent_to_the_cook(home: FakeTelegram)
     assert home.sent == []
 
 
+async def test_question_with_an_amount_is_not_sent_to_the_cook(home: FakeTelegram) -> None:
+    for text in ("Is it the atta for ₹249?", "249 rupaye wala atta?"):
+        home.sarvam.will(*[[("reply", {"text": text})]] * 2)
+        await home.write(DIDI, "woh wala khatam")
+        assert _heard(home, DIDI)[-1] == f"Didi, [{NO_MONEY_HERE}]"
+    home.sarvam.will(*[[("reply", {"text": "Kaunsa atta?"})]] * 2)
+    await home.write(DIDI, "woh wala khatam")
+    assert _heard(home, DIDI)[-1] == "Didi, Kaunsa atta?"
+
+
+async def test_unexpected_error_in_private(
+    home: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(*_: Any) -> None:
+        raise RuntimeError("secret")
+
+    monkeypatch.setattr(requests, "read_message", fail)
+    await home.write(DIDI, "atta khatam")
+    assert _heard(home, DIDI)[-1] == f"[{requests.NOT_READ}]"
+    assert home.sent == []
+
+
 async def test_errors_in_private(home: FakeTelegram, monkeypatch: pytest.MonkeyPatch) -> None:
     home.sarvam.will(SarvamUnavailable())
     await home.write(DIDI, "atta khatam")
@@ -583,19 +605,18 @@ async def test_private_message_waits_for_the_group(home: FakeTelegram) -> None:
 
 
 async def test_group_gets_a_new_id_while_the_cook_waits(home: FakeTelegram) -> None:
-    async with home.app.update_processor.alone_in([GROUP]):
-        asking = asyncio.create_task(ask_for(home, DIDI, "atta"))
-        await asyncio.sleep(0.1)
-        async with get_session_factory().begin() as session:
-            await session.execute(update(Household).values(telegram_group_id=-1000100))
-        async with home.app.update_processor.alone_in([-1000100]):
-            new_lock_is_held = asyncio.Event()
-            asyncio.get_running_loop().call_later(0.1, new_lock_is_held.set)
-            await new_lock_is_held.wait()
-            assert home.sarvam.model.seen == []
+    processor, new_group = home.app.update_processor, -1000100
+    async with processor.alone_in([new_group]):
+        async with processor.alone_in([GROUP]):
+            asking = asyncio.create_task(ask_for(home, DIDI, "atta"))
+            await asyncio.sleep(0.1)
+            async with get_session_factory().begin() as session:
+                await session.execute(update(Household).values(telegram_group_id=new_group))
+        await asyncio.sleep(0.2)  # the cook has the old group now, and must wait for the new one
+        assert home.sarvam.model.seen == []
     async with asyncio.timeout(5):
         await asking
-    assert {message["chat_id"] for message in home.sent} == {-1000100}
+    assert {message["chat_id"] for message in home.sent} == {new_group}
 
 
 async def test_messages_of_cook_and_flatmates_at_the_same_time(home: FakeTelegram) -> None:
@@ -754,6 +775,29 @@ async def test_change_happens_when_the_last_missing_person_leaves(home: FakeTele
     await home.write(DEV, "/leave")
     assert await _cook() == "Sunita"
     assert cooks.CHANGED_COOK.format(name="Sunita", old="Didi") in home.texts_since(0)
+
+
+@pytest.mark.parametrize("others", [["atta"], []])
+async def test_old_cook_is_not_asked_when_leaving_changes_the_cook(
+    home: FakeTelegram, others: list[str]
+) -> None:
+    """Dev's yes was missing, and the cook asked for shampoo for Dev. The flat has shampoo."""
+    await buy_recently("shampoo")
+    for_dev = add("shampoo", ownership="personal", owner="Dev", owner_words="Dev")
+    home.sarvam.will([for_dev, *map(add, others)])
+    await home.write(DIDI, "shampoo for Dev, atta")
+    await open_invite_link(home, BELA, SUNITA)
+    for user in (AMAN, BELA, CHARU):
+        await _answer(home, user, "yes")
+    count, group_count = len(home.log), len(home.sent)
+    await home.write(DEV, "/leave")
+    assert await _cook() == "Sunita"
+    assert not any("needed" in text for text in home.heard_since(count, DIDI))
+    carts = [text for text in home.texts_since(group_count) if "atta: " in text]
+    assert len(carts) == len(others)
+    count = len(home.log)
+    await home.tick()
+    assert home.log[count:] == []
 
 
 async def test_yes_of_somebody_who_left_does_not_count(home: FakeTelegram) -> None:

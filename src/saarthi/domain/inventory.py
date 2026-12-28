@@ -100,9 +100,10 @@ _SPOILS_SOON = set(
 )
 
 
-# Words that only look like a plural, and brands.
+# Words that only look like a plural, and names of brands.
 _KEEP_THEIR_S = (
-    "fries molasses shoulders lays vicks pampers huggies snickers pringles doritos whiskas"
+    "fries molasses shoulders lays vicks pampers huggies snickers pringles doritos whiskas "
+    "oasis iris paris louis tennis kismis"
 )
 # Plurals that the rules in _singular() would get wrong.
 _SINGULARS = {
@@ -141,10 +142,11 @@ def is_standard_name(name: str) -> bool:
 def _clean(text: str) -> str:
     """Return the words in small letters, with only the signs that belong to a name.
 
-    "Jalapeño" becomes "jalapeno". Kept are the signs in "lay's", "1.5", "2%" and "m & m".
+    "Jalapeño" becomes "jalapeno", and "Lay's" becomes "lays". Kept are the signs in "1.5", "2%"
+    and "m & m".
     """
     text = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFKD", text))  # accents
-    text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
+    text = _join_apostrophes(unicodedata.normalize("NFKC", text).casefold())
     text = "".join(character for character in text if unicodedata.category(character) != "Cf")
     kept = "".join(
         character
@@ -155,10 +157,13 @@ def _clean(text: str) -> str:
     return " ".join(kept.replace("&", " & ").split()).strip("& ")
 
 
+def _join_apostrophes(text: str) -> str:
+    """Write "Lay's" as "Lays"."""
+    return re.sub(r"(?<=[^\W\d_])['’](?=[^\W\d_])", "", text)
+
+
 def _belongs_to_name(text: str, position: int) -> bool:
     sign, before, after = text[position], text[:position][-1:], text[position + 1 :][:1]
-    if sign == "'":
-        return before.isalpha() and after.isalpha()
     if sign == ".":
         return before.isdigit() and after.isdigit()
     return sign == "&" or (sign == "%" and before.isdigit())
@@ -167,9 +172,11 @@ def _belongs_to_name(text: str, position: int) -> bool:
 def _singular(word: str) -> str:
     if word in _SINGULARS:
         return _SINGULARS[word]
-    if len(word) < 4 or not word.endswith("s") or word.endswith(("ss", "us", "is", "'s")):
+    if len(word) < 4 or not word.endswith("s") or word.endswith("ss"):
         return word
-    if word.endswith(("ries", "dies")):  # berries and candies, but not cookies
+    if word.endswith("us") and not word.endswith(("dus", "kus", "jus")):
+        return word  # hummus and citrus, but not laddus, murukkus and kajus
+    if word.endswith(("ries", "dies", "llies", "mmies", "tties")):  # berries, but not cookies
         return f"{word[:-3]}y"
     if word.endswith(("oes", "ches", "shes", "sses", "xes")):
         return word[:-2]
@@ -190,7 +197,7 @@ def plain_words(text: str) -> str:
 
 def item_words(text: str) -> set[str]:
     """Return the single words of a name, each as normalize_item_name() writes it."""
-    return {normalize_item_name(word) for word in plain_words(text).split()}
+    return {normalize_item_name(word) for word in plain_words(_join_apostrophes(text)).split()}
 
 
 def spoils_soon(name: str) -> bool:

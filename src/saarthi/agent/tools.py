@@ -78,7 +78,8 @@ class Turn:
     was_told_open_question: bool = False  # see OPEN_QUESTION
     was_told_english: bool = False  # see ENGLISH_NAME
     expected_items: int = 0  # how many items that call had, so that none is lost
-    # The other steps of the calls that were sent back then. If the model forgets them, they count.
+    # The correct steps of what was sent back for one of the last two reasons. If the model forgets
+    # them, they still count.
     kept: Steps = field(default_factory=dict)
     # What was sent back, and the items on the list that it is about.
     sent_back: dict[tuple, list[CartItem]] = field(default_factory=dict)
@@ -127,8 +128,9 @@ async def use_tools(turn: Turn, calls: list[dict[str, Any]], is_last_round: bool
     if not turn.needs_correction:
         named = {about[1:2] for about in steps}
         kept = {about: step for about, step in turn.kept.items() if about[1:2] not in named}
+        turn.understood |= {about[:2] for about in kept}
         await _do(turn, steps | kept)
-        named = {about[1] for about in steps if about[0] in ("add_items", "remove_item")}
+        named = {about[1] for about in steps | kept if about[0] in ("add_items", "remove_item")}
         if turn.reply is None and (_has_no_answer(turn, steps) or len(named) < turn.expected_items):
             turn.is_incomplete = True
     return results
@@ -144,20 +146,27 @@ def _send_back_open_questions(
         for about, step in steps_of_call.items():
             if about[0] != "add_items":
                 continue
-            items = [
-                item
-                for item in turn.grocery_list.find_named(about[1])
-                if turn.grocery_list.can_answer_recent(item) and item.id not in answered
-            ]
+            items = [item for item in _list_asked(turn, about[1]) if item.id not in answered]
             if items:
                 names |= dict.fromkeys(item.name for item in items)
-                turn.sent_back[about] = items
-                # The amount and the owner still count if the answer is "still needed".
-                steps[about] = partial(_add_if_needed, items, step)
+                steps[about] = _wait_for_answer(turn, about, step, items)
         if names:
             results[number] = f"Not done. {OPEN_QUESTION.format(name=', '.join(names))}"
             turn.was_told_open_question = turn.needs_correction = turn.is_incomplete = True
-            turn.kept = steps
+            turn.kept |= steps
+
+
+def _list_asked(turn: Turn, name: str) -> list[CartItem]:
+    """Return the items with this name that the sender was asked about and has not answered."""
+    return [i for i in turn.grocery_list.find_named(name) if turn.grocery_list.can_answer_recent(i)]
+
+
+def _wait_for_answer(
+    turn: Turn, about: tuple, add: partial, items: list[CartItem]
+) -> Callable[[], Awaitable[None]]:
+    """The amount and the owner still count, but only if the answer is "still needed"."""
+    turn.sent_back[about] = items
+    return partial(_add_if_needed, items, add)
 
 
 async def _add_if_needed(items: list[CartItem], add: partial) -> None:
@@ -194,7 +203,6 @@ async def _do(turn: Turn, steps: Steps) -> None:
 def _add_items(turn: Turn, arguments: dict[str, Any]) -> Steps:
     steps: Steps = {}
     entries = _read_list(arguments.get("items"))
-    _require_english(turn, [entry.get("name") for entry in entries if isinstance(entry, dict)])
     is_for_everyone = any(_is_wanted_for_everyone(turn, entry) for entry in entries)
     for entry in entries:
         name = _read_name(entry.get("name")) if isinstance(entry, dict) else None
@@ -224,6 +232,14 @@ def _add_items(turn: Turn, arguments: dict[str, Any]) -> Steps:
         raise WrongCall(
             "No item was named. If the message does not say what is needed, call reply and ask."
         )
+    try:
+        _require_english(turn, [entry.get("name") for entry in entries if isinstance(entry, dict)])
+    except WrongCall:
+        for about, step in steps.items():
+            items = _list_asked(turn, about[1]) if about[0] == "add_items" else []
+            if is_standard_name(about[1]):
+                turn.kept[about] = _wait_for_answer(turn, about, step, items) if items else step
+        raise
     return steps
 
 
