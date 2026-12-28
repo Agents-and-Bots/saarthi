@@ -17,6 +17,7 @@ from saarthi.bot.ordering import tell_news
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.split_message import describe_shares, describe_waiting
 from saarthi.bot.telegram_tools import (
+    WriteName,
     answer_tap,
     buttons_without,
     continue_after_refusal,
@@ -124,12 +125,15 @@ async def _post_payment(speaker: Speaker, payment: SettlementPayment) -> bool:
     return await speaker.announce(f"{payer.name} to {receiver.name}: {amount} settled.")
 
 
-def _describe_payment(payment: SettlementPayment) -> Line:
-    text = f" pays {payment.receiver.name} {format_rupees(payment.amount_paise)}"
+def _describe_payment(payment: SettlementPayment, write_name: WriteName = str) -> Line:
+    receiver = write_name(payment.receiver.name)
+    text = f" pays {receiver} {format_rupees(payment.amount_paise)}"
     if payment.status == PaymentStatus.MARKED_PAID:
-        text += f" (marked as paid, waiting for {payment.receiver.name})"
+        text += f" (marked as paid, waiting for {receiver})"
     elif payment.status == PaymentStatus.RECEIVED:
         text += " (settled)"  # with a button of /balance, before Telegram accepted this list
+    if write_name is not str:  # for the model, so nobody is tagged
+        return Line(f"- {write_name(payment.payer.name)}{text}")
     is_open = payment.status == PaymentStatus.OPEN
     return Line("- ", payment.payer, text, paid_button(payment) if is_open else None)
 
@@ -173,7 +177,7 @@ async def _require(session: AsyncSession, update: Update, action: Action) -> Hou
 async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show who owes money, unfinished payments, the newest orders and the splits that wait."""
     async with get_session_factory().begin() as session:
-        household = await _require(session, update, Action.SEE_LISTS)
+        household = await _require(session, update, Action.SEE_MONEY)
         sections = await describe_money(session, household)
         waiting = await show_again(session, household.id)
     if waiting:
@@ -184,35 +188,41 @@ async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await tell_news(speaker, household.id, [])
 
 
-async def describe_money(session: AsyncSession, household: Household) -> list[Section]:
+async def describe_money(
+    session: AsyncSession, household: Household, write_name: WriteName = str
+) -> list[Section]:
     """Return who owes money, the payments that are not finished, and the newest orders."""
     money = MoneyRepository(session)
     balances = await money.list_balances(household.id)
     members = await HouseholdRepository(session).list_members(household.id, balances.keys())
     payments = await money.list_payments(household.id, NOT_FINISHED)
     orders = [
-        await _describe_order(session, order, household.timezone)
+        await _describe_order(session, order, household.timezone, write_name)
         for order in await money.list_recent_orders(household.id, RECENT_ORDERS)
     ]
     lines = [
-        Line(f"- {member.name} {describe_balance(balances[member.id])}")
+        Line(f"- {write_name(member.name)} {describe_balance(balances[member.id])}")
         for member in members
         if balances[member.id]
     ]
     sections = [Section(Line("Balance now" if lines else NOBODY_OWES), lines)]
     if payments:
-        sections.append(Section(Line("Payments"), [_describe_payment(p) for p in payments]))
+        sections.append(
+            Section(Line("Payments"), [_describe_payment(p, write_name) for p in payments])
+        )
     if orders:
         sections.append(Section(Line("Newest orders"), orders))
     return sections
 
 
-async def _describe_order(session: AsyncSession, order: Order, timezone: str) -> Line:
+async def _describe_order(
+    session: AsyncSession, order: Order, timezone: str, write_name: WriteName
+) -> Line:
     day = f"{order.placed_at.astimezone(ZoneInfo(timezone)):%d %b}"
-    text = f"- {day}: {order.buyer.name} paid {format_rupees(order.total_paise)}"
+    text = f"- {day}: {write_name(order.buyer.name)} paid {format_rupees(order.total_paise)}"
     if order.stage == OrderStage.CANCELLED:  # it has no shares if this happened very soon
         return Line(f"{text}. The shop cancelled it, so nobody pays for it.")
     if order.refunded_paise:
         text += f", and got {format_rupees(order.refunded_paise)} back"
-    shares = await describe_shares(session, order)
+    shares = await describe_shares(session, order, write_name)
     return Line(f"{text}. {'Not approved yet: ' if order.waits_for_approval else ''}{shares}")

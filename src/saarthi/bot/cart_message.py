@@ -80,7 +80,6 @@ def _describe(item: CartItem, name_length: int) -> str:
 def _reason(view: CartView) -> str:
     """Explain why the extra item is there: "Adding ₹55 dishwash gel removes the ₹35 fee, ..."."""
     price, saved = view.extra.price_paise, view.cart.saved_fees_paise
-    name = view.extra.name[:1].lower() + view.extra.name[1:]
     effect = f"lowers the fees by {format_rupees(saved)}"
     if view.cart.fees_paise == 0:
         effect = f"removes the {format_rupees(saved)} fee"
@@ -90,7 +89,7 @@ def _reason(view: CartView) -> str:
         result = "it really costs nothing"
     else:
         result = f"you pay {format_rupees(saved - price)} less"
-    return f"Adding {format_rupees(price)} {name} {effect}, so {result}."
+    return f"Adding {format_rupees(price)} {view.extra.name} {effect}, so {result}."
 
 
 def _fees(cart: Cart) -> Section:

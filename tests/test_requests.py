@@ -10,8 +10,8 @@ from sqlalchemy import update
 
 from saarthi import clock
 from saarthi.agent.graph import MAX_ROUNDS
-from saarthi.agent.tools import NAME_ITEMS_FIRST, USE_WISH
-from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE, NOT_READ, SARVAM_IS_DOWN
+from saarthi.agent.tools import ENGLISH_NAME, NAME_ITEMS_FIRST, USE_WISH
+from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE, MAY_HAVE_MISSED, NOT_READ, SARVAM_IS_DOWN
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, CartItem, Request
 from tests.fake_sarvam import add, cut_off, item
@@ -43,7 +43,6 @@ async def test_flatmate_asks_for_clear_and_unclear_items(home: FakeTelegram) -> 
 
     [request] = await rows(Request)
     assert (request.source, request.member.name, request.cook) == ("flatmate", "Dev", None)
-    assert request.message_text == "Add 2 packets coffee, and shampoo for Charu"
     coffee, shampoo = await rows(CartItem)
     assert (coffee.quantity, coffee.unit) == (Decimal(2), "pack")
     assert (shampoo.quantity, shampoo.unit) == (None, None)
@@ -66,8 +65,8 @@ async def test_cook_items_are_common_unless_a_flatmate_is_named(home: FakeTelegr
         ("tomato", "clear", "common"),
         ("soap", "clear", "Bela"),
     ]
-    [grocery_list] = home.sent
-    assert listed(grocery_list["text"], "Common") == ["atta", "tomato"]
+    [grocery_list] = home.texts_since(0)
+    assert listed(grocery_list, "Common") == ["atta", "tomato"]
     [request] = await rows(Request)
     assert (request.source, request.cook.name, request.member) == ("cook", "Didi", None)
 
@@ -208,6 +207,75 @@ async def test_common_is_accepted_unless_the_words_disagree(
     assert [state[2] for state in await item_states()] == ["common" if is_common else "unknown"]
 
 
+FOR_ALL = {"ownership": "common", "owner_words": "for everyone"}
+NO_WORDS = {"ownership": "common"}
+
+
+@pytest.mark.parametrize(
+    ("message", "items", "whose"),
+    [
+        # The words are often copied for one item only.
+        ("milk and eggs for everyone", [("milk", FOR_ALL), ("eggs", NO_WORDS)], ["common"] * 2),
+        ("eggs and milk for everyone", [("eggs", NO_WORDS), ("milk", FOR_ALL)], ["common"] * 2),
+        # Without any real words about it, the model only guesses.
+        ("milk and eggs", [("milk", NO_WORDS), ("eggs", NO_WORDS)], ["unknown"] * 2),
+        ("milk and eggs", [("milk", FOR_ALL), ("eggs", NO_WORDS)], ["unknown"] * 2),
+        (
+            "milk and eggs, not for everyone",
+            [("milk", FOR_ALL), ("eggs", NO_WORDS)],
+            ["unknown"] * 2,
+        ),
+        # The other item has words that are not true, or is not called common.
+        (
+            "milk for everyone, eggs",
+            [("milk", FOR_ALL), ("eggs", NO_WORDS | {"owner_words": "for the flat"})],
+            ["common", "unknown"],
+        ),
+        ("milk for everyone, eggs", [("milk", FOR_ALL), ("eggs", {})], ["common", "unknown"]),
+        (
+            "milk for everyone, eggs",
+            [("milk", FOR_ALL), ("eggs", {"ownership": "personal", "owner": "Dev"})],
+            ["common", "unknown"],
+        ),
+        (
+            "milk for everyone, Charu's shampoo",
+            [("milk", FOR_ALL), ("Charu's shampoo", NO_WORDS)],
+            ["common", "unknown"],
+        ),
+        # "Personal" is never copied to another item.
+        (
+            "milk and eggs for me",
+            [
+                ("milk", {"ownership": "personal", "owner": "Dev", "owner_words": "for me"}),
+                ("eggs", {"ownership": "personal", "owner": "Dev"}),
+            ],
+            ["Dev", "unknown"],
+        ),
+        # What nobody wants says nothing about the other item.
+        (
+            "eggs, and no milk for everyone",
+            [("milk", FOR_ALL | {"wish": "do_not_buy"}), ("eggs", NO_WORDS)],
+            ["unknown"],
+        ),
+    ],
+)
+async def test_common_counts_for_the_other_items_of_the_call(
+    home: FakeTelegram, message: str, items: list[tuple[str, dict[str, Any]]], whose: list[str]
+) -> None:
+    home.sarvam.will([add(*(item(name, **arguments) for name, arguments in items))])
+    await home.write(DEV, message)
+    saved = [i for i in await rows(CartItem) if not i.is_fee_filler]
+    assert [i.owner.name if i.owner else i.ownership for i in saved] == whose
+
+
+async def test_cook_who_names_a_flatmate_is_asked_also_next_to_common_items(
+    home: FakeTelegram,
+) -> None:
+    home.sarvam.will([add(item("milk", **FOR_ALL), item("Charu's shampoo", **NO_WORDS))])
+    await home.write(DIDI, "milk for everyone, Charu's shampoo")
+    assert [state[2] for state in await item_states()] == ["common", "unknown"]
+
+
 async def test_quote_that_is_not_in_the_message_does_not_make_an_item_common(
     home: FakeTelegram,
 ) -> None:
@@ -261,7 +329,7 @@ async def test_words_of_the_cook(
     await _add_with_words(home, DIDI, message, item("soap", **arguments))
     assert [state[2] for state in await item_states()] == [owner]
     if owner == "unknown":
-        assert home.sent[0]["text"].startswith("Flatmates, is this common")
+        assert home.texts_since(0)[0].startswith("Flatmates, is this common")
 
 
 @pytest.mark.parametrize(
@@ -626,7 +694,7 @@ async def test_wrong_tool_calls_change_nothing_and_the_brain_can_correct_them(
     )
     await home.write(DIDI, "atta khatam")
     assert await item_states() == [("atta", "clear", "common")]
-    assert len(home.sent) == 1
+    assert len(home.texts_since(0)) == 1
 
 
 async def test_items_written_as_text_are_read(home: FakeTelegram) -> None:
@@ -647,7 +715,8 @@ async def test_names_that_are_not_items_lead_to_a_question(home: FakeTelegram, n
     await home.write(DIDI, "woh wala khatam ho gaya")
     assert "call reply" in home.sarvam.model.tool_results
     assert await rows(CartItem) == []
-    assert [message["text"] for message in home.sent] == ["Didi, क्या खत्म हुआ?"]
+    assert home.heard_since(0, DIDI) == ["Didi, क्या खत्म हुआ?"]
+    assert home.sent == []
 
 
 @pytest.mark.parametrize("other", ["unknown", "null"])
@@ -656,14 +725,14 @@ async def test_real_items_are_kept_next_to_an_unknown_one(home: FakeTelegram, ot
     await home.write(DIDI, "atta aur woh wala")
     assert [state[0] for state in await item_states()] == ["atta"]
     assert len(home.sarvam.model.seen) == 1
-    assert home.last_text == f"Didi, [{LIST_MAY_BE_INCOMPLETE}]"
+    assert home.heard_since(0, DIDI)[-1] == f"Didi, [{MAY_HAVE_MISSED}]"
 
 
 async def test_plain_text_next_to_an_item_is_not_lost_silently(home: FakeTelegram) -> None:
     home.sarvam.will([("add_items", {"items": [item("atta"), "salt"]})])
     await home.write(DIDI, "atta aur namak")
     assert [state[0] for state in await item_states()] == ["atta"]
-    assert home.last_text == f"Didi, [{LIST_MAY_BE_INCOMPLETE}]"
+    assert home.heard_since(0, DIDI)[-1] == f"Didi, [{MAY_HAVE_MISSED}]"
 
 
 @pytest.mark.parametrize(
@@ -675,7 +744,7 @@ async def test_plain_text_next_to_an_item_is_not_lost_silently(home: FakeTelegra
 async def test_unusable_answers_are_always_announced(home: FakeTelegram, answer: Any) -> None:
     for _ in range(2):
         home.sarvam.will(answer, answer)  # an answer that is cut off is asked for once more
-        await home.write(DIDI, "atta khatam")
+        await home.write(DEV, "atta khatam")
     assert [message["text"] for message in home.sent] == [NOT_READ, NOT_READ]
     assert await rows(Cart) == await rows(CartItem) == []
 
@@ -683,13 +752,13 @@ async def test_unusable_answers_are_always_announced(home: FakeTelegram, answer:
 async def test_outage_is_announced_after_an_unusable_answer(home: FakeTelegram) -> None:
     for answer in (cut_off(add("atta")), ConnectError("no network")):
         home.sarvam.will(answer, answer)
-        await home.write(DIDI, "atta khatam")
+        await home.write(DEV, "atta khatam")
     assert [message["text"] for message in home.sent] == [NOT_READ, SARVAM_IS_DOWN]
 
 
 async def test_cut_off_correction_saves_nothing(home: FakeTelegram) -> None:
     home.sarvam.will([add("atta"), add("unknown")], cut_off(add("salt")), cut_off(add("salt")))
-    await home.write(DIDI, "atta aur namak khatam")
+    await home.write(DEV, "atta aur namak khatam")
     assert home.last_text == NOT_READ
     assert await rows(CartItem) == []
 
@@ -701,14 +770,14 @@ async def test_only_the_last_round_counts(home: FakeTelegram, user: dict[str, An
     await home.write(user, "2 soap for Charu")
     [soap] = await rows(CartItem)
     assert (soap.name, soap.owner.name, soap.quantity) == ("soap", "Charu", 2)
-    assert len(home.sent) == 1
+    assert len(home.texts_since(0)) == 1
 
 
 async def test_wrong_call_in_the_last_round_keeps_the_others(home: FakeTelegram) -> None:
     home.sarvam.will(*[[add("atta"), add("unknown")]] * 3)
     await home.write(DIDI, "atta aur woh wala")
     assert [state[0] for state in await item_states()] == ["atta"]
-    assert home.last_text == f"Didi, [{LIST_MAY_BE_INCOMPLETE}]"
+    assert home.heard_since(0, DIDI)[-1] == f"Didi, [{MAY_HAVE_MISSED}]"
 
 
 @pytest.mark.parametrize("last_round", [[("ignore", {})], [add("salt")]])
@@ -717,7 +786,7 @@ async def test_item_that_a_correction_leaves_out_is_not_lost_silently(
 ) -> None:
     home.sarvam.will([add("atta"), add("unknown")], last_round)
     await home.write(DIDI, "atta aur namak")
-    assert home.last_text == f"Didi, [{LIST_MAY_BE_INCOMPLETE}]"
+    assert f"Didi, [{MAY_HAVE_MISSED}]" in home.heard_since(0, DIDI)
 
 
 async def test_repeated_items_in_a_later_round_are_not_doubled(home: FakeTelegram) -> None:
@@ -726,7 +795,7 @@ async def test_repeated_items_in_a_later_round_are_not_doubled(home: FakeTelegra
     home.sarvam.will([both, add("unknown")], [both, add("unknown")], [both])
     await home.write(DIDI, "milk for everyone and milk for Charu")
     assert await item_states() == [("milk", "clear", "common"), ("milk", "clear", "Charu")]
-    assert len(home.sent) == 1
+    assert len(home.texts_since(0)) == 1
 
 
 async def test_one_message_can_ask_for_the_flat_and_for_a_person(home: FakeTelegram) -> None:
@@ -738,9 +807,10 @@ async def test_one_message_can_ask_for_the_flat_and_for_a_person(home: FakeTeleg
 
 async def test_same_item_in_a_later_message_is_not_added_twice(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "tomato")
-    count = len(home.sent)
+    count = len(home.log)
     await ask_for(home, DIDI, "tamatar")
-    assert home.texts_since(count) == ["Didi, [this is already on the list: tomato.]"]
+    assert home.heard_since(count, DIDI) == ["[This is already on the list: tomato.]"]
+    assert len(home.log) == count + 1  # and nothing in the group
     assert len(await rows(CartItem)) == len(await rows(Request)) == 1
 
     # Another purpose is another item.
@@ -804,8 +874,8 @@ async def test_question_instead_of_items_is_sent_back(home: FakeTelegram) -> Non
     await home.write(DIDI, "atta aur namak khatam ho gaye")
     hint = NAME_ITEMS_FIRST.format(remove=USE_WISH)  # the list is empty
     assert home.sarvam.model.tool_results == f"{hint}\n{hint}"
-    [cart] = home.sent
-    assert listed(cart["text"], "Common") == ["atta", "salt"]
+    [cart] = home.texts_since(0)
+    assert listed(cart, "Common") == ["atta", "salt"]
 
 
 @pytest.mark.parametrize(
@@ -831,9 +901,9 @@ async def test_question_with_items_is_not_sent_back(home: FakeTelegram) -> None:
 async def test_list_and_reply_are_both_sent(home: FakeTelegram) -> None:
     home.sarvam.will([("reply", {"text": "Kaunsa tel?"}), add("atta")])
     await home.write(DIDI, "atta aur tel")
-    cart, reply = [message["text"] for message in home.sent]
+    [cart] = home.texts_since(0)
     assert listed(cart, "Common") == ["atta"]
-    assert reply == "Didi, Kaunsa tel?"
+    assert home.heard_since(0, DIDI) == ["[I have noted: atta.]", "Didi, Kaunsa tel?"]
 
 
 async def test_cook_gets_a_voice_note_with_a_reply(home: FakeTelegram) -> None:
@@ -844,7 +914,7 @@ async def test_cook_gets_a_voice_note_with_a_reply(home: FakeTelegram) -> None:
     home.sarvam.speech_works = False
     home.sarvam.will([("reply", {"text": "कौन सा तेल?"})])
     await home.write(DIDI, "tel wala")
-    assert len(home.sent) == 2
+    assert len(home.private) == 2
     assert len(home.voices) == 1
 
 
@@ -870,7 +940,7 @@ async def test_very_long_lists_still_fit_in_telegram(home: FakeTelegram) -> None
     assert all(f"- {item.name}" in text for item in await rows(CartItem))
     assert f"(Part {len(last_cart)} of {len(last_cart)})" in last_cart[-1]
     assert len(await rows(CartItem)) == 90  # 30 for each message
-    assert LIST_MAY_BE_INCOMPLETE in home.last_text
+    assert MAY_HAVE_MISSED in home.private[-1]["text"]
 
 
 @pytest.mark.parametrize(
@@ -896,8 +966,7 @@ async def test_messages_from_others_never_reach_sarvam(home: FakeTelegram) -> No
 
 
 async def test_flatmate_who_became_inactive_is_ignored(home: FakeTelegram) -> None:
-    await home.tap(AMAN, f"cook:yes:{BELA['id']}")
-    await home.tap(AMAN, f"cook:no:{BELA['id']}")
+    await home.write(BELA, "/leave")
     home.sent.clear()
     await home.write(BELA, "add bread")
     assert home.sarvam.model.seen == []
@@ -924,13 +993,13 @@ async def test_brain_gets_the_situation_and_the_message_apart(home: FakeTelegram
 
 async def test_sarvam_failure_saves_nothing_and_is_said_once(home: FakeTelegram) -> None:
     home.sarvam.will([add("atta"), add("unknown")], ConnectError("secret text"))
-    await home.write(DIDI, "atta khatam")
+    await home.write(DEV, "atta khatam")
     assert await rows(Cart) == await rows(Request) == await rows(CartItem) == []
     home.sarvam.will(ConnectError("secret text"))
     await home.write(BELA, "good morning")
     assert [message["text"] for message in home.sent] == [SARVAM_IS_DOWN]
 
-    await ask_for(home, DIDI, "atta")  # Sarvam works again
+    await ask_for(home, DEV, "atta")  # Sarvam works again
     assert len(await rows(CartItem)) == 1
     home.sarvam.will(ConnectError("secret text"))
     await home.write(BELA, "good morning")
@@ -947,7 +1016,7 @@ async def test_missing_key_behaves_like_a_failure(home: FakeTelegram) -> None:
 
 async def test_slow_brain_is_stopped(home: FakeTelegram, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("saarthi.agent.run.MESSAGE_SECONDS", 0)
-    await ask_for(home, DIDI, "atta")
+    await ask_for(home, DEV, "atta")
     assert home.last_text == SARVAM_IS_DOWN
     assert await rows(CartItem) == []
 
@@ -1005,3 +1074,42 @@ async def test_outage_is_not_tried_again(home: FakeTelegram) -> None:
     await home.write(DIDI, "atta khatam")
     assert await item_states() == []
     assert len(home.sarvam.model.seen) == 1
+
+
+# --- Items are only saved with their English name ---
+
+RICE_AND_SALT = add(item("चावल", **FOR_ALL), item("salt", **FOR_ALL))
+
+
+async def test_name_in_another_script_is_sent_back_once(home: FakeTelegram) -> None:
+    home.sarvam.will([RICE_AND_SALT], [add(item("Rice", **FOR_ALL), item("salt", **FOR_ALL))])
+    await home.write(DEV, "rice and salt for everyone")
+    assert ENGLISH_NAME.format(name="चावल") in home.sarvam.model.tool_results
+    assert [item.name for item in await rows(CartItem)] == ["rice", "salt"]
+    assert not any("English name" in text for text in home.texts_since(0))
+
+
+async def test_sender_is_asked_for_another_word(home: FakeTelegram) -> None:
+    home.sarvam.will([RICE_AND_SALT], [RICE_AND_SALT])
+    await home.write(DEV, "rice and salt for everyone")
+    assert [item.name for item in await rows(CartItem)] == ["salt"]
+    [said] = [text for text in home.texts_since(0) if "English name" in text]
+    assert "चावल" in said and "another word" in said
+
+
+async def test_item_that_is_forgotten_the_second_time_is_not_lost(home: FakeTelegram) -> None:
+    home.sarvam.will([RICE_AND_SALT], [add(item("salt", **FOR_ALL))])
+    await home.write(DEV, "rice and salt for everyone")
+    assert [item.name for item in await rows(CartItem)] == ["salt"]
+    assert any("may have missed" in text for text in home.texts_since(0))
+
+
+async def test_nothing_is_removed_by_a_name_in_another_script(home: FakeTelegram) -> None:
+    await ask_for(home, DEV, "rice", **FOR_ALL)
+    count = len(home.sent)
+    not_said = {"ownership": "not_said", "owner": "null", "owner_words": "null"}
+    remove = ("remove_item", {"name": "चावल"} | not_said)
+    home.sarvam.will([remove], [remove], [remove])  # it is sent back for two reasons
+    await home.write(DEV, "no rice please")
+    assert [item.name for item in await rows(CartItem)] == ["rice"]
+    assert any("there is no चावल on the list" in text for text in home.texts_since(count))

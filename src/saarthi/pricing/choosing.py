@@ -18,8 +18,9 @@ MAX_PACKS = 20
 
 # About what one person uses in a week, for requests without an amount.
 _WEEKLY_AMOUNTS: dict[str, tuple[int, str]] = {
-    "whole wheat atta": (1250, "g"),
+    "atta": (1250, "g"),
     "rice": (500, "g"),
+    "dal": (250, "g"),
     "toor dal": (250, "g"),
     "sugar": (150, "g"),
     "salt": (50, "g"),
@@ -71,8 +72,7 @@ Way = Callable[[list[Product]], Line | None]
 class Wish:
     """What is wanted for one item on the list."""
 
-    name: str
-    canonical_name: str
+    name: str  # the standard name, see normalize_item_name()
     quantity: Decimal | None
     unit: str | None  # as in CartItem, such as "kg" or "pack"
     people: int  # who it is for: all flatmates, or one person
@@ -113,14 +113,14 @@ def find_problem(products: list[Product], wish: Wish) -> Problem:
     return Problem.NOT_FOUND
 
 
-def days_it_lasts(canonical_name: str, pack_size: str, packs: int, people: int) -> int:
+def days_it_lasts(name: str, pack_size: str, packs: int, people: int) -> int:
     """Return for about how many days a purchase is enough for this number of people."""
-    weekly, unit = _WEEKLY_AMOUNTS.get(canonical_name, (0, ""))
+    weekly, unit = _WEEKLY_AMOUNTS.get(name, (0, ""))
     sizes = read_pack_size(pack_size)
-    if unit == "piece" and unit not in sizes and canonical_name in _GRAMS_PER_PIECE:
-        weekly, unit = weekly * _GRAMS_PER_PIECE[canonical_name], "g"
+    if unit == "piece" and unit not in sizes and name in _GRAMS_PER_PIECE:
+        weekly, unit = weekly * _GRAMS_PER_PIECE[name], "g"
     if unit not in sizes:
-        return _DAYS_SPOILS_SOON if spoils_soon(canonical_name) else _DAYS_UNKNOWN
+        return _DAYS_SPOILS_SOON if spoils_soon(name) else _DAYS_UNKNOWN
     days = round(sizes[unit] * packs * 7 / (weekly * people))
     return min(max(days, 1), _MAX_DAYS)
 
@@ -129,16 +129,16 @@ def _ways(wish: Wish, max_packs: int) -> list[Way]:
     """Return how to fill a wish. The next way is only tried if nothing fits the one before."""
     if wish.quantity is None:
         ways = [_packs(1)]
-        if wish.canonical_name in _WEEKLY_AMOUNTS:
-            amount, unit = _WEEKLY_AMOUNTS[wish.canonical_name]
+        if wish.name in _WEEKLY_AMOUNTS:
+            amount, unit = _WEEKLY_AMOUNTS[wish.name]
             total = Decimal(amount * wish.people)
-            ways.insert(0, _amount(total, unit, wish.canonical_name, max_packs))
+            ways.insert(0, _amount(total, unit, wish.name, max_packs))
         return ways
     if wish.unit == "pack":
         return [_packs(math.ceil(wish.quantity))]
     amount, unit = to_base_unit(wish.quantity, wish.unit)
-    ways = [_amount(amount, unit, wish.canonical_name, max_packs)]
-    if unit == "piece" and wish.canonical_name not in _GRAMS_PER_PIECE and amount <= max_packs:
+    ways = [_amount(amount, unit, wish.name, max_packs)]
+    if unit == "piece" and wish.name not in _GRAMS_PER_PIECE and amount <= max_packs:
         ways.append(_packs(math.ceil(amount), _is_one_thing))  # "one soap" is one pack of soap
     return ways
 
@@ -149,7 +149,7 @@ def _is_one_thing(product: Product) -> bool:
     return bool(size) and "piece" not in size
 
 
-def _amount(amount: Decimal, unit: str, canonical_name: str, max_packs: int) -> Way:
+def _amount(amount: Decimal, unit: str, name: str, max_packs: int) -> Way:
     """Take the lowest price for the whole amount, so a small pack does not look cheap.
 
     Packs that give exactly the amount come first, and are compared by their price per kg or
@@ -157,8 +157,8 @@ def _amount(amount: Decimal, unit: str, canonical_name: str, max_packs: int) -> 
     for 2 lemons, a cheaper pack of 4 is better. But more than double would be too much.
     """
     amounts = {unit: amount}
-    if unit == "piece" and canonical_name in _GRAMS_PER_PIECE:
-        amounts["g"] = amount * _GRAMS_PER_PIECE[canonical_name]
+    if unit == "piece" and name in _GRAMS_PER_PIECE:
+        amounts["g"] = amount * _GRAMS_PER_PIECE[name]
     most = 2 if unit == "piece" else 1
 
     def choose_from(products: list[Product]) -> Line | None:

@@ -39,7 +39,7 @@ from tests.fake_telegram import (
     FakeTelegram,
     person,
 )
-from tests.helpers import ask_for, connect_account, rows
+from tests.helpers import add_cook, ask_for, connect_account, rows
 
 LINK = "http://localhost:8787/abc"
 KEY = StoreKey(kind="tokens", context=AuthContext(server_url="https://shop.example", user_id="x"))
@@ -137,7 +137,7 @@ async def test_practice_shop_needs_no_link(flat: FakeTelegram) -> None:
 
 
 async def test_waiting_list_gets_prices(flat: FakeTelegram) -> None:
-    await flat.tap(AMAN, f"cook:yes:{DIDI['id']}")
+    await add_cook(flat, AMAN, DIDI)
     await ask_for(flat, DIDI, "salt")
     await flat.tap_label(BELA, "Connect")
     await flat.tap_label(BELA, "Yes, use it")
@@ -186,7 +186,7 @@ async def test_no_deletes_the_new_login(flat: FakeTelegram, shop: LinkShop) -> N
 async def test_only_flatmates_can_connect(
     flat: FakeTelegram, shop: LinkShop, who: dict[str, Any]
 ) -> None:
-    await flat.tap(AMAN, f"cook:yes:{DIDI['id']}")
+    await add_cook(flat, AMAN, DIDI)
     await flat.tap(who, "connect")
     assert "only flatmates" in flat.last_answer
     count = len(flat.sent)
@@ -282,16 +282,6 @@ async def test_sign_in_that_does_not_finish(
     assert await rows(ShopAccount) == []
 
 
-async def test_person_who_became_the_cook_during_the_sign_in(
-    flat: FakeTelegram, shop: LinkShop
-) -> None:
-    await flat.write(BELA, "/connect")
-    await flat.tap(AMAN, f"cook:yes:{BELA['id']}")
-    count = len(flat.sent)
-    await shop.person_signs_in()
-    assert (len(flat.sent), await rows(ShopAccount)) == (count, [])
-
-
 async def test_leaving_ends_an_open_sign_in(flat: FakeTelegram, shop: LinkShop) -> None:
     await flat.write(BELA, "/connect")
     await flat.message(BELA, left_chat_member=BELA)
@@ -385,8 +375,6 @@ async def test_login_is_kept_while_an_order_is_being_paid(home: FakeTelegram) ->
     await home.tap_label(BELA, "Place order")
     await home.write(BELA, "/disconnect")
     assert "may still be paid" in home.last_text
-    await home.tap(AMAN, f"cook:yes:{BELA['id']}")
-    assert "may still be paid" in home.last_answer
     assert len(await rows(ShopAccount)) == 2
 
 
@@ -548,7 +536,7 @@ async def _order_that_waits(flat: FakeTelegram, shop: LinkShop) -> None:
     await shop.person_signs_in("42")
     await flat.tap_label(AMAN, "Yes, use it")
     await flat.tap_label(AMAN, "Home")
-    await flat.tap(AMAN, f"cook:yes:{DIDI['id']}")
+    await add_cook(flat, AMAN, DIDI)
     await ask_for(flat, DIDI, "atta")
     shop.next_order = Ending.NEVER_PAID
     await flat.tap_label(AMAN, "Place order")

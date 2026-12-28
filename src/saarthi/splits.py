@@ -120,7 +120,7 @@ async def correct_item(
     item.owner = owner
     item.owner_name = owner.name if owner else None
     item.expected_days = days_it_lasts(
-        item.canonical_name, item.pack_size, item.packs, people=1 if owner else len(active)
+        item.name, item.pack_size, item.packs, people=1 if owner else len(active)
     )
     await session.flush()
     await stock.add_purchase(session, order, item)

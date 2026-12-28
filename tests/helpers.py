@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 
 from saarthi import clock
@@ -12,6 +13,7 @@ from saarthi.buyers import get_week
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import (
     CartItem,
+    CookChange,
     Household,
     LedgerEntry,
     Member,
@@ -19,10 +21,11 @@ from saarthi.db.models import (
     ShopAccount,
 )
 from saarthi.db.repository import HouseholdRepository
+from saarthi.domain.inventory import normalize_item_name
 from saarthi.logins import encrypt
 from saarthi.shops import CartPrice, Line, PracticeShop
 from tests.fake_sarvam import add
-from tests.fake_telegram import AMAN, BELA, DEV, DIDI, GROUP, FakeTelegram
+from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, GROUP, FakeTelegram
 
 
 async def rows(table: Any) -> list[Any]:
@@ -52,9 +55,9 @@ async def buy(
         repo = HouseholdRepository(session)
         await repo.record_purchase(
             household.id,
-            name=name,
-            quantity=Decimal("2"),
-            pack_size="500 ml",
+            name=normalize_item_name(name),
+            packs=2,
+            pack=(Decimal(500), "ml"),
             ordered_by="Didi",
             bought_at=bought_at,
             expected_days=expected_days,
@@ -76,6 +79,59 @@ async def connect_account(
         session.add(account)
         await session.flush()
         return account.id
+
+
+async def open_invite_link(
+    flat: FakeTelegram, sender: dict[str, Any], user: dict[str, Any], group: int = GROUP
+) -> None:
+    """Let a flatmate send /cook, and another person open the link and choose Hindi."""
+    await flat.write(sender, "/cook", group)
+    await flat.write(user, f"/start {find_code(flat)}", user["id"])
+    [change, *_] = [c for c in reversed(await rows(CookChange)) if c.status == "open"]
+    await flat.tap(user, f"cooklang:{change.id}:hi-IN", user["id"])
+
+
+def find_code(flat: FakeTelegram) -> str:
+    """Return the code in the newest invite link."""
+    texts = " ".join(message["text"] for message in flat.sent)
+    return re.findall(r"https://t\.me/saarthi_test_bot\?start=(\S+)", texts)[-1]
+
+
+async def add_cook(
+    flat: FakeTelegram, admin: dict[str, Any], user: dict[str, Any], group: int = GROUP
+) -> None:
+    """Add the first cook of a flat."""
+    await open_invite_link(flat, admin, user, group)
+    change = (await rows(CookChange))[-1]
+    await flat.tap(admin, f"cookchange:yes:{change.id}", group)
+
+
+async def change_cook(flat: FakeTelegram, user: dict[str, Any]) -> None:
+    """Let everybody in the flat agree to a new cook."""
+    names = {AMAN["id"]: AMAN, BELA["id"]: BELA, CHARU["id"]: CHARU, DEV["id"]: DEV}
+    voters = [names[m.telegram_user_id] for m in await rows(Member) if m.is_active]
+    await open_invite_link(flat, voters[0], user)
+    change = (await rows(CookChange))[-1]
+    for voter in voters:
+        await flat.tap(voter, f"cookchange:yes:{change.id}")
+
+
+def refuse_part(
+    home: FakeTelegram, monkeypatch: pytest.MonkeyPatch, words: str, times: int
+) -> None:
+    """Let Telegram refuse a message with these words, but only so many times."""
+    send = home.do_request
+    left = times
+
+    async def do_request(url: str, method: str, request_data: Any = None, **options: Any) -> Any:
+        nonlocal left
+        text = request_data.parameters.get("text", "") if request_data else ""
+        is_refused = left > 0 and words in text
+        left -= is_refused
+        home.refused_words = words if is_refused else ""
+        return await send(url, method, request_data, **options)
+
+    monkeypatch.setattr(home, "do_request", do_request)
 
 
 async def start_week(group: int = GROUP, shop: str = "practice") -> None:

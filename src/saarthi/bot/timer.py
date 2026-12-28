@@ -16,6 +16,7 @@ from telegram.ext import Application, ContextTypes
 
 from saarthi.bot.accounts import tell_about_lost_links
 from saarthi.bot.buyer import announce_buyer
+from saarthi.bot.cook import finish_cook_change
 from saarthi.bot.leaving import tell_who_left
 from saarthi.bot.ordering import check_orders, post_open_list, tell_about_closed_lists
 from saarthi.bot.settling import settle_on_sunday
@@ -116,6 +117,8 @@ async def _look_at(app: Application, household: Household) -> bool:
         for work in (
             tell_about_closed_lists,
             check_orders,
+            Speaker.post_news,
+            finish_cook_change,
             post_open_list,  # after the orders, because a late payment can lead to a new question
             settle_on_sunday,  # also after the orders, so that it has everything that was paid
             tell_who_left,

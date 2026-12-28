@@ -15,7 +15,7 @@ from saarthi.db.database import get_engine, get_session_factory, init_db
 from saarthi.db.repository import HouseholdRepository
 from saarthi.logins import set_login_key
 from tests.fake_telegram import AMAN, BELA, BOT, CHARU, DEV, DIDI, OTHER_BOT, FakeTelegram
-from tests.helpers import ExampleShop, connect_account, start_week
+from tests.helpers import ExampleShop, add_cook, connect_account, start_week
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +73,7 @@ async def telegram(database: None) -> FakeTelegram:
     await fake.start()
     fake.set_status(BOT, "administrator")
     fake.set_status(AMAN, "creator")
-    for user in (BELA, CHARU, DEV, DIDI, OTHER_BOT):
+    for user in (BELA, CHARU, DEV, OTHER_BOT):
         fake.set_status(user, "member")
     return fake
 
@@ -95,11 +95,16 @@ async def home(flat: FakeTelegram) -> FakeTelegram:
     """
     await flat.tap(CHARU, "join")
     await flat.tap(DEV, "join")
-    await flat.tap(AMAN, f"cook:yes:{DIDI['id']}")
+    await add_cook(flat, AMAN, DIDI)
     await connect_account(AMAN)
     await start_week()
     flat.sent.clear()
+    flat.private.clear()
+    flat.log.clear()
     flat.edits.clear()
+    flat.voices.clear()
+    flat.sarvam.spoken.clear()
+    flat.sarvam.model.translations = 0
     return flat
 
 

@@ -20,11 +20,12 @@ from saarthi.db.models import (
 from saarthi.shops import OrderState
 from saarthi.shops.practice import Ending
 from tests.conftest import Clock
-from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, FakeTelegram, person
+from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, GROUP, FakeTelegram, person
 from tests.helpers import (
     ExampleShop,
     ask_for,
     balances,
+    change_cook,
     connect_account,
     order_example_1,
     payments,
@@ -125,7 +126,7 @@ async def test_leaving_while_an_own_order_is_paid(
 @pytest.mark.parametrize("who", [DIDI, person(60, "Stranger")])
 async def test_who_cannot_leave(home: FakeTelegram, who: dict[str, Any]) -> None:
     before = await _active()
-    await home.write(who, "/leave")
+    await home.write(who, "/leave", GROUP)
     assert home.last_text == "You are not a flatmate here, so you do not need to leave."
     assert await _active() == before
 
@@ -205,7 +206,7 @@ async def test_leaving_the_group_without_open_money(home: FakeTelegram) -> None:
 
 
 async def _refund_for_charu(home: FakeTelegram, shop: ExampleShop, how: str) -> None:
-    """Everyone has paid. Charu leaves or becomes the cook, and then the shop pays 120 back."""
+    """Everyone has paid. Charu leaves, or is the cook now, and then the shop pays 120 back."""
     await order_example_1(home)
     await home.tap(DEV, "settle:now")
     for who in (CHARU, BELA, DEV):
@@ -217,7 +218,8 @@ async def _refund_for_charu(home: FakeTelegram, shop: ExampleShop, how: str) -> 
     elif how == "left the group":
         await home.message(CHARU, left_chat_member=CHARU)
     else:
-        await home.tap(AMAN, f"cook:yes:{CHARU['id']}")
+        await home.write(CHARU, "/leave")
+        await change_cook(home, CHARU)
     assert "Charu" not in await _active()
     shop.refund(shop.last_order, "Clinic Plus Shampoo", 120_00)
     await home.tick()
@@ -268,7 +270,7 @@ async def test_who_is_no_flatmate_can_still_pay(
     if how == "became the cook":
         home.set_status(BELA, "creator")
         await home.tap(BELA, "join")
-        await home.tap(BELA, f"cook:yes:{AMAN['id']}")
+        await change_cook(home, AMAN)
         assert "Aman" in [cook.name for cook in await rows(Cook)]
     example_shop.set_state(example_shop.last_order, OrderState.CANCELLED)
     await home.tick()
@@ -375,35 +377,7 @@ async def test_someone_who_came_back_is_not_reported_as_gone(home: FakeTelegram)
     assert not any("Dev left" in text for text in home.texts_since(0))
 
 
-# --- Becoming the cook ---
-
-
-async def test_flatmate_with_open_money_cannot_become_the_cook(
-    home: FakeTelegram, example_shop: ExampleShop
-) -> None:
-    await order_example_1(home)
-    await home.tap(AMAN, f"cook:yes:{DEV['id']}")
-    assert "Dev cannot become the cook yet: Dev owes ₹105" in home.last_answer + home.last_text
-    assert [cook.name for cook in await rows(Cook)] == ["Didi"]
-    assert "Dev" in await _active()
-
-    await home.tap(DEV, "settle:now")
-    await home.tap_label(DEV, "I paid (Dev to Aman)")
-    await home.tap_label(AMAN, "Received")
-    await home.tap(AMAN, f"cook:yes:{DEV['id']}")
-    assert "Dev" in [cook.name for cook in await rows(Cook)]
-    assert "Dev" not in await _active()
-
-
-async def test_someone_who_left_with_open_money_cannot_become_the_cook(
-    home: FakeTelegram, example_shop: ExampleShop
-) -> None:
-    """The same rule as for everyone else who is made the cook."""
-    await order_example_1(home)
-    await home.message(DEV, left_chat_member=DEV)
-    await home.tap(AMAN, f"cook:yes:{DEV['id']}")
-    assert "Dev cannot become the cook yet: Dev owes ₹105" in home.last_answer
-    assert [cook.name for cook in await rows(Cook)] == ["Didi"]
+# --- The cook ---
 
 
 async def test_cook_has_no_part_in_the_costs(home: FakeTelegram, example_shop: ExampleShop) -> None:

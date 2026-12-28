@@ -25,7 +25,7 @@ from saarthi.settling import NOTHING_NEW, PAYMENT_CHANGED, Answer, answer_paymen
 from saarthi.settling import settle_now as settle_between_sundays
 from saarthi.shops import OrderState
 from tests.conftest import Clock
-from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, FakeTelegram, person
+from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, GROUP, FakeTelegram, person
 from tests.helpers import (
     ExampleShop,
     approve,
@@ -583,12 +583,12 @@ async def test_balance_shows_debts_payments_and_orders(settled: FakeTelegram) ->
 
 @pytest.mark.parametrize("who", [AMAN, DIDI, STRANGER])
 async def test_everyone_can_see_the_balance(settled: FakeTelegram, who: dict[str, Any]) -> None:
-    await settled.write(who, "/balance")
+    await settled.write(who, "/balance", GROUP)
     assert settled.last_text.startswith("Balance now\n- Aman gets ₹385 back")
 
 
 async def test_balance_of_a_new_flat(home: FakeTelegram) -> None:
-    await home.write(DIDI, "/balance")
+    await home.write(DEV, "/balance")
     assert home.last_text == "Nobody owes anything."
 
 

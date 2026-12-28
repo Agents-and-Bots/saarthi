@@ -27,6 +27,7 @@ _TIMES_FIRST = re.compile(r"(\d+)\s*[x×]\s*(\d.*)")  # "2 x 500 g"
 _TIMES_LAST = re.compile(r"(.*[a-z])\s*[x×]\s*(\d+)")  # "500 g x 2"
 _CONTAINER = re.compile(r"1 (pack|packet|combo|box|bottle|jar|tin|can)")  # says nothing itself
 _SMALL_DIFFERENCE = Decimal("0.9")
+_LARGEST_PACK = 1_000_000  # 1000 kg. More is a mistake of the shop
 
 
 def read_pack_size(text: str) -> dict[str, Decimal]:
@@ -48,6 +49,16 @@ def read_pack_size(text: str) -> dict[str, Decimal]:
     if sizes.get("piece", 1) > 1:  # "6 pcs (50 g)": all six, or each of them?
         return {"piece": sizes["piece"]}
     return sizes
+
+
+def standard_pack(text: str) -> Amount:
+    """Return the size of one pack for the stock, in g, ml or pieces. An unclear size is a pack."""
+    sizes = read_pack_size(text)
+    for unit in ("g", "ml", "piece"):
+        amount = round(sizes.get(unit, Decimal(0)), 3)
+        if 0 < amount <= _LARGEST_PACK:
+            return amount, unit
+    return Decimal(1), "pack"
 
 
 def _read_part(text: str) -> Amount | None:

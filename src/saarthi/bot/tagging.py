@@ -11,16 +11,20 @@ def is_tagged(message: Message, bot: Bot) -> bool:
 
 def without_tags(message: Message, bot: Bot) -> str:
     """Return the text without "@saarthi_bot", so that the agent reads only what was asked."""
-    units = message.text.encode("utf-16-le")  # Telegram counts in these units of two bytes
+    units = (message.text or "").encode("utf-16-le")  # Telegram counts in these units of two bytes
     for tag in sorted(_find_tags(message, bot), key=lambda tag: tag.offset, reverse=True):
         units = units[: tag.offset * 2] + units[(tag.offset + tag.length) * 2 :]
     return units.decode("utf-16-le").strip()
 
 
 def _find_tags(message: Message, bot: Bot) -> list[MessageEntity]:
-    if not message.text:
+    kinds = [MessageEntity.MENTION, MessageEntity.TEXT_MENTION]
+    if message.text:
+        found = message.parse_entities(kinds)
+    elif message.caption:  # the text under a voice note
+        found = message.parse_caption_entities(kinds)
+    else:
         return []
-    found = message.parse_entities([MessageEntity.MENTION, MessageEntity.TEXT_MENTION])
     username = f"@{bot.username}".casefold()
     return [
         tag

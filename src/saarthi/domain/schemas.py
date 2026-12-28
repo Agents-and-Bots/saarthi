@@ -18,10 +18,8 @@ class RequestedItem(BaseModel):
 class InventorySnapshot(BaseModel):
     """A point-in-time record of an item currently tracked in the household inventory."""
 
-    canonical_name: str
-    display_name: str
-    quantity: float = 1.0
-    unit: str = "pack"
+    name: str
+    amount: str = "1 pack"  # see describe_packs()
     last_purchased_at: datetime
     estimated_days_supply: int = 10
     ordered_by: str = "Flat"
@@ -32,10 +30,9 @@ class DuplicateHit(BaseModel):
     """A requested item caught as recently purchased in the Household Inventory Ledger."""
 
     requested_name: str
-    inventory_display_name: str
+    inventory_name: str
     days_since_purchase: int
-    quantity_bought: float
-    unit: str
+    amount_bought: str
     message: str
     order_item_id: int | None = None
 

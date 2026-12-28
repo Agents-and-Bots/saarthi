@@ -19,7 +19,7 @@ from saarthi.pricing.reprice import CartView
 from saarthi.shops import CartPrice, Line, PracticeShop, Product, ShopUnavailable
 from tests.fake_sarvam import add, item
 from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, OTHER_BOT, FakeTelegram, person
-from tests.helpers import ask_for, buy_recently, item_states, listed, rows
+from tests.helpers import ask_for, buy_recently, item_states, listed, refuse_part, rows
 
 FOR_CHARU = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
 QUESTION = "\n\nDoes anyone want to add something? This week's buyer: Aman"
@@ -51,7 +51,7 @@ def _labels(message: dict[str, Any]) -> list[str]:
 
 async def _cart_with_extra_item(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "atta", "mustard oil")
-    assert "Extra item:\n- Salt: 1 x" in home.last_text
+    assert "Extra item:\n- salt: 1 x" in home.last_text
 
 
 # --- The message ---
@@ -90,11 +90,11 @@ async def test_extra_item_is_explained(home: FakeTelegram) -> None:
         "- atta: 1 x Aashirvaad Chakki Atta, 5 kg – ₹249\n"
         "- mustard oil: 1 x Fortune Mustard Oil, 1 ltr – ₹174\n\n"
         "Extra item:\n"
-        "- Salt: 1 x Tata Salt, 1 kg – ₹28\n"
+        "- salt: 1 x Tata Salt, 1 kg – ₹28\n"
         "Adding ₹28 salt removes the ₹35 fee, so you pay ₹7 less.\n\n"
         "Fees: none" + QUESTION
     )
-    assert _labels(home.sent[-1]) == ["Remove: Salt", *CART_BUTTONS]
+    assert _labels(home.sent[-1]) == ["Remove: salt", *CART_BUTTONS]
 
 
 @pytest.mark.parametrize(
@@ -106,7 +106,7 @@ async def test_extra_item_is_explained(home: FakeTelegram) -> None:
     ],
 )
 def test_reason_for_the_extra_item(price: int, saved: int, fees_left: int, sentence: str) -> None:
-    gel = CartItem(name="Dishwash gel", price_paise=price * 100)
+    gel = CartItem(name="dishwash gel", price_paise=price * 100)
     cart = Cart(fees_paise=fees_left * 100, saved_fees_paise=saved * 100)
     view = CartView(cart, [], gel)
     assert _reason(view) == sentence
@@ -162,6 +162,9 @@ class AnyShop(PracticeShop):
         }
 
 
+FOR_ALL = {"ownership": "common", "owner_words": "for all"}
+
+
 async def _ask_for_all(home: FakeTelegram, common: int, owners: int, each: int) -> None:
     home.app.bot_data["shop"] = AnyShop()
     for number in range(owners):
@@ -171,7 +174,8 @@ async def _ask_for_all(home: FakeTelegram, common: int, owners: int, each: int) 
         names = [f"thing {number}-{i}" for i in range(each)]
         await ask_for(home, owner, *names, ownership="personal", owner="me", owner_words="mine")
     home.sent.clear()
-    await ask_for(home, DIDI, *[f"common thing {i}" for i in range(common - 1)], "tea bags")
+    names = [f"common thing {i}" for i in range(common - 1)]
+    await ask_for(home, DEV, *names, "tea bags", **FOR_ALL)
 
 
 async def _check_that_everything_is_shown(home: FakeTelegram) -> None:
@@ -212,7 +216,7 @@ async def test_very_large_cart_continues_in_more_messages(home: FakeTelegram) ->
     # A later cart removes the buttons of all these messages.
     with_buttons = len([m for m in home.sent if _labels(m)])
     home.edits.clear()
-    await ask_for(home, DIDI, "salt")
+    await ask_for(home, DEV, "salt", **FOR_ALL)
     assert len({edit["message_id"] for edit in home.edits}) == with_buttons > 1
 
 
@@ -251,7 +255,7 @@ async def test_hostile_product_name_stays_plain_text(home: FakeTelegram) -> None
             return {query: [Product("p", "s", name, "1 kg", 5_00, 9)] for query in queries}
 
     home.app.bot_data["shop"] = HostileShop()
-    await ask_for(home, DIDI, "salt")
+    await ask_for(home, DEV, "salt", **FOR_ALL)
     assert "- salt: 1 x Salt <b>*free*</b> _x_ [y](z), 1 kg – ₹5" in home.last_text
 
 
@@ -262,7 +266,7 @@ async def test_new_cart_removes_the_buttons_of_the_old_one(home: FakeTelegram) -
     await ask_for(home, DEV, "shampoo", **FOR_CHARU)
     [old_id] = (await rows(Cart))[0].message_ids
     home.edits.clear()
-    await ask_for(home, DIDI, "salt")
+    await ask_for(home, DEV, "salt", **FOR_ALL)
     assert [edit["message_id"] for edit in home.edits] == [old_id]
     assert "reply_markup" not in home.edits[0]
     [new_id] = (await rows(Cart))[0].message_ids
@@ -274,36 +278,18 @@ async def test_old_buttons_stay_if_the_new_cart_cannot_be_sent(home: FakeTelegra
     [old_id] = (await rows(Cart))[0].message_ids
     home.edits.clear()
     home.failing = {"sendMessage"}
-    await ask_for(home, DIDI, "salt")
+    await ask_for(home, DEV, "salt", **FOR_ALL)
     assert home.edits == []
     assert (await rows(Cart))[0].message_ids == [old_id]
-
-
-def _refuse_part(
-    home: FakeTelegram, monkeypatch: pytest.MonkeyPatch, words: str, times: int
-) -> None:
-    """Let Telegram refuse a message with these words, but only so many times."""
-    send = home.do_request
-    left = times
-
-    async def do_request(url: str, method: str, request_data: Any = None, **options: Any) -> Any:
-        nonlocal left
-        text = request_data.parameters.get("text", "") if request_data else ""
-        is_refused = left > 0 and words in text
-        left -= is_refused
-        home.refused_words = words if is_refused else ""
-        return await send(url, method, request_data, **options)
-
-    monkeypatch.setattr(home, "do_request", do_request)
 
 
 async def test_refused_part_is_sent_once_more(
     home: FakeTelegram, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _ask_for_all(home, common=30, owners=6, each=20)
-    _refuse_part(home, monkeypatch, "(Part 2 of", times=1)
+    refuse_part(home, monkeypatch, "(Part 2 of", times=1)
     home.sent.clear()
-    await ask_for(home, DIDI, "salt")
+    await ask_for(home, DEV, "salt", **FOR_ALL)
     texts = [message["text"] for message in home.sent]
     assert all(f"(Part {n} of {len(texts)})" in text for n, text in enumerate(texts, 1))
     [cart] = await rows(Cart)
@@ -312,10 +298,10 @@ async def test_refused_part_is_sent_once_more(
 
 async def test_half_a_cart_is_not_open(home: FakeTelegram, monkeypatch: pytest.MonkeyPatch) -> None:
     await _ask_for_all(home, common=30, owners=6, each=20)
-    _refuse_part(home, monkeypatch, "(Part 2 of", times=2)
+    refuse_part(home, monkeypatch, "(Part 2 of", times=2)
     home.sent.clear()
     before = (await rows(Cart))[0].message_ids
-    await ask_for(home, DIDI, "salt")
+    await ask_for(home, DEV, "salt", **FOR_ALL)
     part, notice = home.sent
     assert "(Part 1 of" in part["text"]
     assert notice["text"] == NOT_COMPLETE
@@ -338,7 +324,7 @@ async def test_half_a_cart_is_posted_again_at_the_start(
     home: FakeTelegram, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _ask_for_all(home, common=30, owners=6, each=20)
-    _refuse_part(home, monkeypatch, "(Part 2 of", times=2)
+    refuse_part(home, monkeypatch, "(Part 2 of", times=2)
     home.sent.clear()
     await ask_for(home, DIDI, "salt")
     home.sent.clear()
@@ -369,10 +355,10 @@ async def test_cart_is_posted_if_the_old_buttons_cannot_be_removed(home: FakeTel
 
 async def test_flatmate_removes_the_extra_item(home: FakeTelegram) -> None:
     await _cart_with_extra_item(home)
-    await home.tap_label(BELA, "Remove: Salt")
+    await home.tap_label(BELA, "Remove: salt")
     assert "Extra item" not in home.last_text
     assert home.last_text.startswith("Practice shop cart: ₹458")
-    await home.tap_label(BELA, "Remove: Salt", nth=0)
+    await home.tap_label(BELA, "Remove: salt", nth=0)
     assert home.last_answer == NOT_ON_LIST
 
     # It is not suggested again for this cart, and neither is another item.
@@ -383,7 +369,7 @@ async def test_flatmate_removes_the_extra_item(home: FakeTelegram) -> None:
 
 async def test_removed_extra_item_is_not_replaced_by_another(home: FakeTelegram) -> None:
     await _cart_with_extra_item(home)
-    await home.tap_label(AMAN, "Remove: Salt")
+    await home.tap_label(AMAN, "Remove: salt")
     await ask_for(home, DIDI, "saffron")  # not found, so the fee is still there
     assert "Fees: ₹35" in home.last_text
     assert "Extra item" not in home.last_text
@@ -393,9 +379,9 @@ async def test_removed_extra_item_is_not_replaced_by_another(home: FakeTelegram)
 async def test_others_cannot_remove_the_extra_item(home: FakeTelegram, who: Any) -> None:
     await _cart_with_extra_item(home)
     count = len(home.sent)
-    await home.tap_label(who, "Remove: Salt")
+    await home.tap_label(who, "Remove: salt")
     assert len(home.sent) == count
-    assert ("Salt", "clear", "common") in await item_states()
+    assert ("salt", "clear", "common") in await item_states()
 
 
 async def test_remove_button_only_removes_extra_items(home: FakeTelegram) -> None:
@@ -406,7 +392,7 @@ async def test_remove_button_only_removes_extra_items(home: FakeTelegram) -> Non
     extra = next(i for i in await rows(CartItem) if i.is_fee_filler)
     await home.tap(CHARU, f"notmine:{extra.id}")
     assert home.last_answer == NOT_ON_LIST
-    assert ("Salt", "clear", "common") in await item_states()
+    assert ("salt", "clear", "common") in await item_states()
 
 
 async def test_extra_item_does_not_keep_an_empty_list_open(home: FakeTelegram) -> None:
@@ -469,5 +455,5 @@ async def test_strangers_and_empty_flats_cannot_try_again(home: FakeTelegram) ->
 async def test_long_list_without_prices_fits(home: FakeTelegram) -> None:
     home.app.bot_data["shop"] = ClosedShop()
     for user, words in ((DIDI, {}), (DEV, FOR_CHARU), (DEV, {})):
-        await ask_for(home, user, *[f"{i} {'🥛' * 50} {user['id']}" for i in range(12)], **words)
+        await ask_for(home, user, *[f"{i} {'x' * 50} {user['id']}" for i in range(12)], **words)
     assert "I cannot reach" in home.last_text

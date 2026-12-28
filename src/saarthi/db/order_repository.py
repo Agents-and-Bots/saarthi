@@ -188,4 +188,4 @@ class OrderRepository:
 
 def _key(item: OrderItem) -> tuple[str, int | None]:
     """Return what was on the list. A corrected owner does not change that it was bought twice."""
-    return item.canonical_name, item.listed_owner_id
+    return item.name, item.listed_owner_id

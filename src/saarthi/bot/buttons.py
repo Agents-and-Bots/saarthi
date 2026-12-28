@@ -15,7 +15,6 @@ from saarthi.languages import LANGUAGES, RECENT_ANSWERS
 from saarthi.shops import Address
 
 _LANGUAGE = "|".join(LANGUAGES)
-_USER_ID = "[0-9]{1,16}"  # Telegram IDs have at most 52 bits, which is 16 digits
 _ID = "[0-9]{1,18}"  # fits in a database number
 _MAX_LABEL_LENGTH = 40
 _SHORT_NAME = 20
@@ -23,8 +22,8 @@ _SHORT_NAME = 20
 # \Z means "the end of the data", so extra text after a valid value is refused.
 JOIN_PATTERN = re.compile(r"join\Z")
 LANGUAGE_PATTERN = re.compile(rf"lang:({_LANGUAGE})\Z")
-IS_COOK_PATTERN = re.compile(rf"cook:(yes|no):({_USER_ID})\Z")
-COOK_LANGUAGE_PATTERN = re.compile(rf"cooklang:({_USER_ID}):({_LANGUAGE})\Z")
+COOK_CHANGE_PATTERN = re.compile(rf"cookchange:(yes|no):({_ID})\Z")
+COOK_LANGUAGE_PATTERN = re.compile(rf"cooklang:({_ID}):({_LANGUAGE})\Z")  # 0: already the cook
 RECENT_PATTERN = re.compile(rf"recent:(found|needed):({_ID})\Z")
 OWNER_PATTERN = re.compile(rf"owner:(common|mine|other):({_ID}):({_ID})\Z")
 OWNER_NAME_PATTERN = re.compile(rf"ownername:({_ID}):({_ID}):({_ID})\Z")
@@ -61,19 +60,17 @@ def join_and_language_buttons() -> InlineKeyboardMarkup:
     )
 
 
-def is_cook_buttons(user_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("Yes", callback_data=f"cook:yes:{user_id}"),
-                InlineKeyboardButton("No", callback_data=f"cook:no:{user_id}"),
-            ]
-        ]
+def cook_change_buttons(change_id: int, *, is_first: bool) -> InlineKeyboardMarkup:
+    """The group's answers about the person who opened the invite link."""
+    yes = InlineKeyboardButton(
+        "Yes" if is_first else "Approve", callback_data=f"cookchange:yes:{change_id}"
     )
+    no = InlineKeyboardButton("No", callback_data=f"cookchange:no:{change_id}")
+    return InlineKeyboardMarkup([[yes, no]])
 
 
-def cook_language_buttons(user_id: int) -> InlineKeyboardMarkup:
-    return _language_grid(f"cooklang:{user_id}")
+def cook_language_buttons(change_id: int = 0) -> InlineKeyboardMarkup:
+    return _language_grid(f"cooklang:{change_id}")
 
 
 def recent_buttons(items: list[CartItem], language: str) -> InlineKeyboardMarkup:

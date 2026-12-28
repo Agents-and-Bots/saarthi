@@ -26,7 +26,7 @@ from tests.fake_telegram import (
     FakeTelegram,
     person,
 )
-from tests.helpers import ask_for, connect_account, listed, rows
+from tests.helpers import add_cook, ask_for, connect_account, listed, rows
 
 MONDAY = "2027-01-04 00:00"
 CONNECT_ALL = (BELA, CHARU, DEV)
@@ -316,7 +316,7 @@ async def test_nobody_to_choose(flat: FakeTelegram) -> None:
 
 async def test_buyer_command(home: FakeTelegram) -> None:
     await connect_account(CHARU)
-    await home.write(DIDI, "/buyer")
+    await home.write(CHARU, "/buyer")
     assert home.last_text == (
         "This week's buyer is Aman.\nNext turns: Charu, Aman.\nNo connected account: Bela, Dev."
     )
@@ -350,7 +350,7 @@ async def test_open_cart_keeps_its_buyer_on_monday(home: FakeTelegram, time: Clo
 
 
 async def test_list_without_any_buyer_is_kept(flat: FakeTelegram) -> None:
-    await flat.tap(AMAN, f"cook:yes:{DIDI['id']}")
+    await add_cook(flat, AMAN, DIDI)
     await ask_for(flat, DIDI, "salt")
     assert "Common:\n- salt" in flat.last_text
     assert "Nobody has connected a Practice shop account" in flat.last_text
@@ -359,16 +359,17 @@ async def test_list_without_any_buyer_is_kept(flat: FakeTelegram) -> None:
     assert (cart.stage, cart.buyer_id) == ("collecting", None)
 
 
-async def test_buyer_who_becomes_the_cook(home: FakeTelegram) -> None:
+async def test_buyer_who_leaves(home: FakeTelegram) -> None:
     await connect_account(BELA)
     await connect_account(CHARU)
     await home.tap(AMAN, "buyer:2")
     await ask_for(home, DIDI, "salt")
     count = len(home.sent)
-    await home.tap(AMAN, f"cook:yes:{BELA['id']}")
+    await home.write(BELA, "/leave")
     accounts = await rows(ShopAccount)
     assert sorted(account.member.name for account in accounts) == ["Aman", "Charu"]
-    announcement, cart = home.texts_since(count)
+    left, announcement, cart = home.texts_since(count)
+    assert left.startswith("Bela left the flat")
     assert announcement == (
         "Charu, you are this week's buyer now. Bela has no connected account any more. "
         "Orders will use your Practice shop account."

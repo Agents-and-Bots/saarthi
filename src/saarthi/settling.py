@@ -24,7 +24,7 @@ from saarthi.db.models import (
 )
 from saarthi.db.money_repository import MoneyRepository
 from saarthi.db.repository import HouseholdRepository
-from saarthi.domain.splitting import combine_debts
+from saarthi.domain.splitting import Payment, combine_debts
 from saarthi.permissions import Refused
 from saarthi.savings import count_week
 from saarthi.splits import show_again
@@ -63,6 +63,11 @@ async def settle_now(session: AsyncSession, household: Household) -> None:
     await _settle(session, household.id, clock.today(household.timezone), is_weekly=False)
 
 
+async def suggest_payments(session: AsyncSession, household_id: int) -> list[Payment]:
+    """Return who would pay whom if the flat settled now. Nothing is started or saved."""
+    return combine_debts(await _list_open_balances(session, household_id))
+
+
 async def _settle(
     session: AsyncSession, household_id: int, day: date, is_weekly: bool
 ) -> Settlement:
@@ -78,7 +83,7 @@ async def _settle(
 
     old = await money.list_payments(household_id, [PaymentStatus.OPEN])
     waiting = await money.list_payments(household_id, [PaymentStatus.MARKED_PAID])
-    balances = _after_payments(await money.list_balances(household_id), waiting)
+    balances = await _list_open_balances(session, household_id)
     # Only approved splits are in the ledger. The group sees the others again, to approve them.
     waiting_splits = await show_again(session, household_id)
     if not is_weekly and not any(_after_payments(balances, old).values()):
@@ -99,6 +104,13 @@ async def _settle(
         )
         await session.flush()  # one by one, so that they keep their order
     return settlement
+
+
+async def _list_open_balances(session: AsyncSession, household_id: int) -> dict[int, int]:
+    """Return the balances without the payments that are already marked as paid."""
+    money = MoneyRepository(session)
+    paid = await money.list_payments(household_id, [PaymentStatus.MARKED_PAID])
+    return _after_payments(await money.list_balances(household_id), paid)
 
 
 def _after_payments(balances: dict[int, int], payments: list[SettlementPayment]) -> dict[int, int]:
@@ -134,7 +146,7 @@ async def answer_payment(
     """Save what the payer or the receiver says. Only "Received" settles the debt.
 
     `user_id` is the Telegram ID of the person who tapped. Being the payer or the receiver is all
-    that counts, so people who left the flat or became the cook can finish their payments too.
+    that counts, so people who left the flat can finish their payments too.
     """
     payment = await session.get(SettlementPayment, payment_id)
     if payment is None or payment.payer.household_id != household.id:

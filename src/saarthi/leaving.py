@@ -1,4 +1,4 @@
-"""The rules for a flatmate who stops being one: they leave, or they become the cook.
+"""The rules for a flatmate who leaves the flat.
 
 What they owe or get back stays in the ledger. So nobody may leave with open money, except by
 leaving the Telegram group, which Saarthi cannot refuse.
@@ -7,6 +7,7 @@ leaving the Telegram group, which Saarthi cannot refuse.
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi.buyers import remove_accounts
+from saarthi.cooks import ask_again_if_open
 from saarthi.db.models import Household, Member
 from saarthi.db.money_repository import NOT_FINISHED, MoneyRepository
 from saarthi.db.order_repository import OrderRepository
@@ -43,6 +44,7 @@ async def end_membership(
     """
     member.is_active = False
     member.role = Role.FLATMATE
+    await ask_again_if_open(session, household.id)  # their yes to a new cook is not needed now
     had_login = await remove_accounts(session, household, shop, member)
     grocery_list = await GroceryList.load(session, household, person=None)
     await grocery_list.remove_flatmate(member)

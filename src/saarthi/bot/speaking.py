@@ -1,9 +1,14 @@
-"""Sends Saarthi's questions, replies and the grocery list to the group."""
+"""Sends Saarthi's questions, replies and the grocery list to the group and to the cook.
+
+The cook has a private chat. Money, links and the address are only for the group, so the methods
+that tell them never write to the cook.
+"""
 
 import asyncio
 import logging
 
 from langchain_core.language_models import BaseChatModel
+from sqlalchemy import delete
 from telegram import (
     Chat,
     InlineKeyboardMarkup,
@@ -25,12 +30,18 @@ from saarthi.bot.list_message import (
     is_or_was,
     write_list,
 )
-from saarthi.bot.telegram_tools import continue_after_refusal, join_short, tag_person
+from saarthi.bot.telegram_tools import (
+    continue_after_refusal,
+    is_blocked,
+    join_short,
+    tag_person,
+)
 from saarthi.buyers import NoBuyer
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
+from saarthi.db.cook_repository import CookRepository
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import Cart, CartItem, CartStage, Cook, Household
+from saarthi.db.models import Cart, CartItem, CartStage, Cook, Household, News
 from saarthi.domain.amounts import describe_amount
 from saarthi.grocery_list import ListUpdate, Person, Question, QuestionKind, is_ready
 from saarthi.languages import DEFAULT_MEMBER_LANGUAGE
@@ -65,8 +76,18 @@ NOT_COMPLETE = (
 )
 
 
+NOT_ANSWERED = "{name}, Telegram did not send my answer to your question. Please ask me again."
+CANNOT_REACH_COOK = (
+    "I cannot write to {name} any more, because they have blocked me or deleted their account. "
+    "{name} can open the private chat with me again and unblock me. Until then, they do not get "
+    "my questions, and an item that waits for their answer is not ordered."
+)
+
+
 class Speaker:
-    """Talks in one group. Text for one person is in their language, and the cook can also listen.
+    """Talks to one flat: in its group, or in the private chat if the person is the cook.
+
+    Text for one person is in their language, and the cook can also listen to it.
 
     Everything here happens after saving. So if Telegram refuses one message, the others still
     follow, above all the list.
@@ -83,13 +104,17 @@ class Speaker:
 
     @classmethod
     def for_flat(cls, app: Application, household: Household) -> "Speaker":
-        """Talk to a flat that has not just sent a message."""
+        """Talk to a flat whose group has not just sent a message."""
         chat = Chat(household.telegram_group_id, Chat.GROUP)
         chat.set_bot(app.bot)
         return cls(chat, CallbackContext(app))
 
     async def post_update(self, update: ListUpdate, person: Person) -> None:
         """Say what was removed or already listed, ask the questions, and post the list."""
+        if isinstance(person, Cook):
+            await self.post_news(person.household_id)  # see save_cook_news()
+            await self.ask_and_post(update)
+            return
         if update.removed:
             names = join_short([_with_owner(item) for item in update.removed], MAX_ITEMS_LENGTH)
             await self.announce(f"{person.name} removed from the list: {names}.")
@@ -199,19 +224,21 @@ class Speaker:
             with continue_after_refusal():
                 await self.bot.edit_message_reply_markup(self.chat.id, old_id, reply_markup=None)
 
-    async def post(self, drafts: list[Draft]) -> bool:
+    async def post(self, drafts: list[Draft], reply_to: int | None = None) -> bool:
         """Send a text that may need more than one message. Return False if a part was refused."""
-        _, is_complete = await self._send_all(drafts)
+        _, is_complete = await self._send_all(drafts, reply_to)
         return is_complete
 
-    async def _send_all(self, drafts: list[Draft]) -> tuple[list[int], bool]:
+    async def _send_all(
+        self, drafts: list[Draft], reply_to: int | None = None
+    ) -> tuple[list[int], bool]:
         """Return the IDs of the messages with buttons, and whether everything was sent."""
         ids = []
         for draft in drafts:
             buttons = InlineKeyboardMarkup.from_column(draft.buttons) if draft.buttons else None
-            message = await self._send(draft.text, draft.tags, buttons)
+            message = await self._send(draft.text, draft.tags, buttons, reply_to)
             if message is None:
-                message = await self._send(draft.text, draft.tags, buttons)
+                message = await self._send(draft.text, draft.tags, buttons, reply_to)
             if message is None:
                 return ids, False
             if buttons:
@@ -232,7 +259,7 @@ class Speaker:
     async def say(
         self, person: Person | None, english: str, buttons: InlineKeyboardMarkup | None = None
     ) -> bool:
-        """Tag a person and tell them something in their language. None means any flatmate."""
+        """Tell a person something in their language. None means any flatmate."""
         if person is None:
             return await self.announce(f"Flatmates, {english}", buttons)
         words = await put_in_words(self.chat_model, english, person.language)
@@ -241,29 +268,119 @@ class Speaker:
     async def tell(
         self, person: Person, words: str, buttons: InlineKeyboardMarkup | None = None
     ) -> bool:
-        """Tag a person and send exactly these words. Return False if Telegram refused them.
+        """Send exactly these words. A flatmate is tagged in the group.
 
-        Messages about money use this in English, so that no model can change an amount.
+        Return False if Telegram refused it, so that it must be tried again. Messages about money
+        use this in English, so that no model can change an amount.
         """
         text = f"{person.name}, {words}"
-        tags = [tag_person(person.telegram_user_id, person.name)]
-        is_sent = await self._send(text, tags, buttons) is not None
         if isinstance(person, Cook):
-            await self._send_voice(text, person.language)
-        return is_sent
+            return await self._write_to_cook(person, text, buttons)
+        tags = [tag_person(person.telegram_user_id, person.name)]
+        return await self._send(text, tags, buttons) is not None
 
     async def answer(self, person: Person, text: str, message_id: int) -> bool:
         """Reply to a question with exactly these words. The cook can also listen to them."""
-        is_sent = await self._send(text, reply_to=message_id) or await self._send(
-            text, reply_to=message_id
-        )
         if isinstance(person, Cook):
-            await self._send_voice(text, person.language)
-        return is_sent is not None
+            return await self._write_to_cook(person, text, reply_to=message_id)
+        return await self.post([Draft(text)], reply_to=message_id)
 
-    async def announce(self, text: str, buttons: InlineKeyboardMarkup | None = None) -> bool:
+    async def answer_later(self, person: Person) -> None:
+        """Telegram refused an answer. So save that, and the timer tells the person about it."""
+        async with get_session_factory().begin() as session:
+            cooks, text = CookRepository(session), NOT_ANSWERED.format(name=person.name)
+            if isinstance(person, Cook):
+                cooks.tell_privately(
+                    person.household_id, person.telegram_user_id, person.language, text
+                )
+            else:
+                cooks.tell_group(person.household_id, text)
+
+    async def _write_to_cook(
+        self,
+        cook: Cook,
+        text: str,
+        buttons: InlineKeyboardMarkup | None = None,
+        reply_to: int | None = None,
+    ) -> bool:
+        """Write to the private chat. Return False if this must be tried again."""
+        async with get_session_factory()() as session:
+            cook = await session.get(Cook, cook.id)
+        if not cook.is_reachable:
+            return True  # the group knows it, and the open questions come again later
+        try:
+            await self._write_privately(cook.telegram_user_id, text, buttons, reply_to)
+        except TelegramError as error:
+            logger.warning("Telegram refused a private message: %s", type(error).__name__)
+            if is_blocked(error):
+                await self._say_cook_is_unreachable(cook)
+                return True
+            self.was_refused = True
+            return False
+        await self._send_voice(cook.telegram_user_id, text, cook.language)
+        return True
+
+    async def _write_privately(
+        self,
+        telegram_user_id: int,
+        text: str,
+        buttons: InlineKeyboardMarkup | None = None,
+        reply_to: int | None = None,
+    ) -> None:
+        await self.bot.send_message(
+            telegram_user_id,
+            text,
+            reply_markup=buttons,
+            link_preview_options=NO_PREVIEW,
+            reply_parameters=_reply_to(reply_to),
+        )
+
+    async def _say_cook_is_unreachable(self, cook: Cook) -> None:
+        async with get_session_factory().begin() as session:
+            (await session.get(Cook, cook.id)).is_reachable = False
+            text = CANNOT_REACH_COOK.format(name=cook.name)
+            CookRepository(session).tell_group(cook.household_id, text)
+        await self.post_news(cook.household_id)
+
+    async def post_news(self, household_id: int) -> None:
+        """Send what the group, the cook or a person with an invite link has not heard yet."""
+        async with get_session_factory()() as session:
+            list_news = await CookRepository(session).list_news(household_id)
+        refused: set[int | None] = set()  # the news for one chat stay in their order
+        for news in list_news:
+            if news.telegram_user_id in refused:
+                continue
+            if await self._send_news(news):
+                async with get_session_factory().begin() as session:
+                    await session.execute(delete(News).where(News.id == news.id))
+            else:
+                refused.add(news.telegram_user_id)
+
+    async def _send_news(self, news: News) -> bool:
+        """Return False if this must be tried again."""
+        if news.telegram_user_id is None:
+            return await self.announce(news.text)
+        async with get_session_factory()() as session:
+            cook = await CookRepository(session).find_by_user(news.telegram_user_id)
+        words = await put_in_words(self.chat_model, news.text, news.language)
+        if cook and cook.household_id == news.household_id:
+            return await self._write_to_cook(cook, words)
+        try:
+            await self._write_privately(news.telegram_user_id, words)
+        except TelegramError as error:
+            logger.warning("Telegram refused a private message: %s", type(error).__name__)
+            self.was_refused = not is_blocked(error)
+            return is_blocked(error)
+        return True
+
+    async def announce(
+        self,
+        text: str,
+        buttons: InlineKeyboardMarkup | None = None,
+        tags: list[MessageEntity] | None = None,
+    ) -> bool:
         """Tell the whole group something. Return False if Telegram refused it."""
-        return await self._send(text, buttons=buttons) is not None
+        return await self._send(text, tags, buttons) is not None
 
     async def _send(
         self,
@@ -272,25 +389,28 @@ class Speaker:
         buttons: InlineKeyboardMarkup | None = None,
         reply_to: int | None = None,
     ) -> Message | None:
-        # The message that it replies to can be deleted in the meantime.
-        reply = ReplyParameters(reply_to, allow_sending_without_reply=True) if reply_to else None
         with continue_after_refusal():
             return await self.chat.send_message(
                 text,
                 entities=tags,
                 reply_markup=buttons,
                 link_preview_options=NO_PREVIEW,
-                reply_parameters=reply,
+                reply_parameters=_reply_to(reply_to),
             )
         self.was_refused = True
         return None
 
-    async def _send_voice(self, text: str, language: str) -> None:
+    async def _send_voice(self, chat_id: int, text: str, language: str) -> None:
         try:
             voice = await self.sarvam.speak(text, language)
-            await self.chat.send_voice(voice, filename="saarthi.ogg")
+            await self.bot.send_voice(chat_id, voice, filename="saarthi.ogg")
         except (SarvamUnavailable, TelegramError) as error:
             logger.warning("No voice note was sent: %s", type(error).__name__)
+
+
+def _reply_to(message_id: int | None) -> ReplyParameters | None:
+    # The message that it replies to can be deleted in the meantime.
+    return ReplyParameters(message_id, allow_sending_without_reply=True) if message_id else None
 
 
 def _with_owner(item: CartItem) -> str:

@@ -13,14 +13,21 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from saarthi.agent.graph import is_cut_off
 from saarthi.agent.run import tracing_off
+from saarthi.db.models import Cook
+from saarthi.grocery_list import Person
 from saarthi.sarvam import UnusableAnswer, sarvam_call
 from saarthi.sarvam.client import CALL_SECONDS
 
 MAX_LENGTH = 1800  # like the other messages that the model writes
 
-INSTRUCTIONS = """\
+IN_THE_GROUP = """\
 You are Saarthi, the grocery helper in the Telegram group of a shared flat in India. Somebody has \
-tagged you or replied to you. Write the answer to their message.
+tagged you or replied to you. Write the answer to their message."""
+WITH_THE_COOK = """\
+You are Saarthi, the grocery helper of a shared flat in India. The flat's cook writes to you in a \
+private chat. Write the answer to their message."""
+INSTRUCTIONS = """\
+{situation}
 
 - Use the language and the script of the message. Write plain text without any formatting, at most \
 60 words. Be friendly and direct.
@@ -39,11 +46,12 @@ Facts about the flat:
 {facts}"""
 
 
-async def write_answer(chat_model: BaseChatModel, facts: str, asker: str, question: str) -> str:
+async def write_answer(chat_model: BaseChatModel, facts: str, asker: Person, question: str) -> str:
     """Raise SarvamUnavailable if Sarvam does not answer, or UnusableAnswer if it is not usable."""
+    situation = WITH_THE_COOK if isinstance(asker, Cook) else IN_THE_GROUP
     messages = [
-        SystemMessage(INSTRUCTIONS.format(facts=facts)),
-        HumanMessage(f"Sender: {asker}\nMessage: {question}"),
+        SystemMessage(INSTRUCTIONS.format(situation=situation, facts=facts)),
+        HumanMessage(f"Sender: {asker.name}\nMessage: {question}"),
     ]
     with tracing_off():
         async with sarvam_call(CALL_SECONDS):
@@ -61,32 +69,40 @@ def _without_formatting(text: str) -> str:
 
 # --- Checking amounts of money ---
 
-_NUMBER = r"\d+(?:,\d+)*(?:\.\d+)?"
+_NUMBER = r"(?>\d+(?:,\d+)*(?:\.\d+)?)"
 _LARGE = (
-    r"(?P<large>k(?![a-z])|hundred|thousand|lakh|lac|crore|million|sau(?![a-z])|hazaa?r"
-    r"|सौ|हज़ार|हजार|लाख|करोड़)"
+    r"(?P<large>(?:k|l|m|mn|cr)(?![a-z])|hundred|thousand|lakh|lac|crore|million|sau(?![a-z])"
+    r"|hazaa?r|सौ|हज़ार|हजार|लाख|करोड़)"
 )
-# How rupees are written before or after a number, in the languages that people use here. For most
-# languages it is only the start of the word, because its end can change.
-_WORDS = (
-    r"rs(?![a-z])|inr(?![a-z])|rup(?:ee|a[iy]|iy|y)|bucks|रुप|रूप|रु(?![\u0900-\u0963])|টাকা|টকা|ৰুপ|রুপ"
-    r"|ரூ|రూ|ರೂ|രൂ|રૂ|ਰੁਪ|ਰੁ(?![\u0a00-\u0a7f])|ଟଙ୍କା|روپ"
+# How rupees are written in the languages that people use here. Some names start in the same way,
+# such as Rupesh and Rupinder, so these must not match.
+_RUPEES = (
+    r"(?:[₹৳௹૱]|(?<![^\W\d_])(?:rs(?![a-z])|inr(?![a-z])|bucks(?![a-z])"
+    r"|r(?:u|oo)p(?:ees?|e|(?:a[iy]+|i?y+)(?:a+|e+|o|on)?)(?![a-z])"
+    r"|र[ुू]प(?:[एयै]|िय)|रु(?![\u0900-\u0963])|টাকা|টকা|[রৰ]ুপ(?:ৈ|িয)"
+    r"|ரூ(?:பாய|(?![\u0b80-\u0be5]))|రూ(?:పాయ|(?![\u0c00-\u0c65]))"
+    r"|ರೂ(?:ಪಾಯ|(?![\u0c80-\u0ce5]))|രൂ(?:പ(?![\u0d00-\u0d65])|(?![\u0d00-\u0d65]))"
+    r"|ર[ુૂ](?:પિય|(?![\u0a80-\u0ae5]))|ਰੁ(?:ਪ[ਏਈੈ]|ਪਿਆ|(?![\u0a00-\u0a65]))|ଟଙ୍କା|روپ[ےیئ]))"
 )
 _PAISE = r"(?P<paise>pais[ae]|पैस)"
+# In "₹105 or 500", both numbers are money. In "₹540 - 28 Dec" and "₹20 + 2 packets", one is not.
+_NOT_MONEY = (
+    r"(?!\s*(?:x|kg|g|ml|l|packets?|packs?|pieces?|items?|people|days?"
+    r"|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)(?![a-z]))"
+)
+_MORE = rf"(?P<more>(?:\s*(?:[-–—/+]|to|or)\s*{_NUMBER}{_NOT_MONEY})*)"
 
 
 def _compile(pattern: str) -> re.Pattern[str]:
     return re.compile(unicodedata.normalize("NFKC", pattern), re.IGNORECASE)
 
 
+_CURRENCY = _compile(_RUPEES)
 _AMOUNTS = (
+    _compile(rf"{_RUPEES}[\s.:]*(?P<number>{_NUMBER}){_MORE}(?:\s*{_LARGE})?"),
     _compile(
-        rf"(?:₹|{_WORDS})[\s.:]*(?P<number>{_NUMBER})"
-        rf"(?:\s*[-–—]\s*(?P<until>{_NUMBER}))?(?:\s*{_LARGE})?"
-    ),
-    _compile(
-        rf"(?P<number>{_NUMBER})[\s-]*(?:{_LARGE}[\s-]*)?"
-        rf"(?:/-|₹(?!\s*\d)|{_WORDS}|{_PAISE})"
+        rf"(?P<number>{_NUMBER}){_MORE}[\s-]*(?:{_LARGE}[\s-]*)?"
+        rf"(?:/[-=]|(?!₹\s*\d){_RUPEES}|{_PAISE})"
     ),
 )
 _WRITTEN_BY_CODE = re.compile(rf"₹({_NUMBER})")  # see format_rupees()
@@ -96,21 +112,27 @@ def has_only_known_amounts(answer: str, facts: str, question: str) -> bool:
     """Check that every amount of money in the answer is in the facts or in the question."""
     known = {_to_number(number) for number in _WRITTEN_BY_CODE.findall(facts)}
     known |= {_to_number(number) for number in re.findall(_NUMBER, _simplify(question))}
-    return _find_amounts(answer) <= known
+    return _find_amounts(_simplify(answer)) <= known | {Decimal(0)}
 
 
 def _find_amounts(text: str) -> set[Decimal | None]:
-    """Return every amount in rupees. None stands for one like "2 lakh", which is never known."""
+    """Return every amount in rupees. None stands for one that code cannot read.
+
+    That is one like "2 lakh", and a ₹ or a word for rupees without a number next to it.
+    """
     amounts: set[Decimal | None] = set()
+    with_number: set[int] = set()  # the places in the text that belong to an amount
     for pattern in _AMOUNTS:
-        for found in pattern.finditer(_simplify(text)):
-            parts = found.groupdict()
-            if parts["large"]:
+        for found in pattern.finditer(text):
+            with_number |= set(range(*found.span()))
+            if found["large"]:
                 amounts.add(None)
                 continue
-            divisor = 100 if parts.get("paise") else 1
-            numbers = [parts["number"], parts.get("until")]
-            amounts |= {_to_number(number) / divisor for number in numbers if number}
+            divisor = 100 if found.groupdict().get("paise") else 1
+            numbers = [found["number"], *re.findall(_NUMBER, found["more"])]
+            amounts |= {_to_number(number) / divisor for number in numbers}
+    if any(found.start() not in with_number for found in _CURRENCY.finditer(text)):
+        amounts.add(None)
     return amounts
 
 

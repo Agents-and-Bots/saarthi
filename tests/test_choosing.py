@@ -86,8 +86,7 @@ def test_pack_sizes(text: str, sizes: dict[str, int]) -> None:
 
 def _wish(name: str, amount: str | None = None, people: int = 4, *brands: Any) -> Wish:
     quantity, unit = amount.split() if amount else (None, None)
-    canonical_name = normalize_item_name(name)
-    return Wish(name, canonical_name, quantity and Decimal(quantity), unit, people, brands)
+    return Wish(normalize_item_name(name), quantity and Decimal(quantity), unit, people, brands)
 
 
 def _product(name: str, pack_size: str, rupees: int, available: int = 9) -> Product:

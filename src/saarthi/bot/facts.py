@@ -2,6 +2,9 @@
 
 Everything here is something that the group can already see. There are no logins, links, phone
 numbers or full addresses, so the model that reads it cannot tell them to anybody.
+
+The cook gets other facts, which are built without any money and without the address. So the model
+cannot tell the cook what it does not know.
 """
 
 from dataclasses import dataclass, field
@@ -10,13 +13,14 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi import clock
+from saarthi.agent.prompt import quote_name
 from saarthi.bot.buyer import describe_buyer
 from saarthi.bot.drafts import Draft, Line, Section, write_drafts
 from saarthi.bot.list_message import describe_question
 from saarthi.bot.lists import EMPTY_STOCK, describe_staple, describe_stock
-from saarthi.bot.settling import describe_money
-from saarthi.bot.split_message import MAX_NAME_LENGTH, describe_shares
-from saarthi.bot.telegram_tools import that_fit
+from saarthi.bot.settling import RECENT_ORDERS, describe_money
+from saarthi.bot.split_message import describe_shares
+from saarthi.bot.telegram_tools import WriteName, that_fit
 from saarthi.buyers import is_expired
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
@@ -26,20 +30,25 @@ from saarthi.db.models import (
     CartStage,
     Cook,
     Household,
+    Member,
     Order,
+    OrderItem,
     OrderStage,
     Ownership,
     ShopAccount,
 )
+from saarthi.db.money_repository import MoneyRepository
 from saarthi.db.order_repository import OrderRepository
 from saarthi.db.repository import HouseholdRepository
 from saarthi.domain.amounts import describe_amount
 from saarthi.grocery_list import GroceryList, Person, is_ready
 from saarthi.money import format_rupees
 from saarthi.permissions import Role
+from saarthi.settling import suggest_payments
 from saarthi.shops import Shop
 
 MAX_SECTION_LENGTH = 1500  # so that the facts of a large flat stay readable for the model
+MAX_LENGTH_OF_NAMES = 120
 RUPEE = "₹"
 AMOUNTS_FROM_CODE = (
     "I am not sure about the amounts in my answer, so here is exactly what I have saved."
@@ -51,7 +60,7 @@ HOW_TO = Section(
         Line(f"- {line}")
         for line in (
             'Add an item: write or say it, for example "add 2 packets coffee" or "shampoo for me".',
-            'Remove an item: write "remove the milk". The cook can only remove their own requests.',
+            'Remove an item: write "remove the milk".',
             'Say who an item is for: write "the bread is mine", or tap Not mine under the list.',
             "Order: only the buyer can tap Place order or Cancel under the cart, and then pays the "
             "shop.",
@@ -71,7 +80,9 @@ HOW_TO = Section(
             "remove <name>.",
             "/brands Amul, Tata saves a flatmate's own preferred brands.",
             "/leave lets a flatmate leave the flat, after everything is approved and settled.",
-            "/cook adds the cook. The admin sends it as a reply to the cook's message.",
+            "/cook makes a link that works once and for 24 hours. Forward it to the cook. They "
+            "open it, and then ask for groceries in a private chat with Saarthi. The admin adds "
+            "the first cook. Any flatmate can suggest a new one, and then all must approve.",
         )
     ],
 )
@@ -83,59 +94,134 @@ CANNOT = Section(
         Line("- Remember earlier questions. Every message must say what it is about."),
     ],
 )
+HOW_TO_FOR_COOK = Section(
+    Line("What the cook can do in this private chat, with a text or a voice note:"),
+    [
+        Line("- Ask for an item, or say that it is finished. Saarthi tells the flatmates."),
+        Line("- Remove an item that they asked for themselves, for example: remove the milk."),
+        Line("- Answer if something that was bought recently was found or is still needed."),
+        Line("- Ask what is on the list, what was ordered, and what is at home."),
+        Line("- /stock shows what is at home or on the way. /start changes the language."),
+    ],
+)
+CANNOT_FOR_COOK = Section(
+    Line("What Saarthi cannot do or say here:"),
+    [
+        Line("- Anything about prices, costs, money or the address. Flatmates can answer that."),
+        Line("- Order. One of the flatmates orders and pays."),
+        Line("- Set reminders, call people or look at photos."),
+        Line("- Remember earlier questions. Every message must say what it is about."),
+    ],
+)
 ORDER_STATES = {
     OrderStage.PAYMENT_PENDING: "waits for the buyer's payment",
     OrderStage.NEEDS_CHECKING: "the shop gave no clear answer, so Saarthi keeps asking it",
     OrderStage.PAYMENT_FAILED: "was not paid, so the buyer can tap Try again or Stop",
 }
+PLACED_STATES = {
+    OrderStage.PLACED: "on the way",
+    OrderStage.DELIVERED: "delivered",
+    OrderStage.CANCELLED: "cancelled by the shop later, so nobody got these items",
+}
 
 
 @dataclass
 class Facts:
-    sections: list[Section]
-    money: list[Section]  # those of the sections that /balance shows too
-    # Names that people or shops wrote. Only code may write an amount of money.
-    names: set[str] = field(default_factory=set)
-
-    @property
-    def text(self) -> str:
-        text = "\n\n".join(section.plain for section in self.sections)
-        for name in self.names:
-            if RUPEE in name:
-                for shown in (name, name[:MAX_NAME_LENGTH]):  # a split makes long names shorter
-                    text = text.replace(shown, shown.replace(RUPEE, ""))
-        return text
+    text: str  # for the model
+    money: list[Section] = field(default_factory=list)  # for people, empty for the cook
 
     def write_amounts(self) -> list[Draft]:
         """Return messages with everything about money, for when the model got an amount wrong."""
-        about_money = [one for one in self.sections if one in self.money or RUPEE in one.plain]
-        return write_drafts([Section(Line(AMOUNTS_FROM_CODE)), *about_money])
+        return write_drafts([Section(Line(AMOUNTS_FROM_CODE)), *self.money])
+
+
+def _write(name: str) -> str:
+    """Write a name that people or a shop chose. Only code may write an amount of money."""
+    return quote_name(name.replace(RUPEE, ""), MAX_LENGTH_OF_NAMES)
 
 
 async def collect_facts(
     session: AsyncSession, household: Household, asker: Person, shop: Shop
 ) -> Facts:
+    if isinstance(asker, Cook):
+        return Facts(await _collect_for_cook(session, household, asker, shop))
     repo = HouseholdRepository(session)
     grocery_list = await GroceryList.load(session, household, asker)
-    items = [*grocery_list.items, *grocery_list.shown_extra_items]
     staples = await repo.list_staples(household.id)
-    stock = await describe_stock(repo, household)
-    money = [_shorten(section) for section in await describe_money(session, household)]
+    for_people = await _describe_all_money(session, household, grocery_list, str)
+    balances = await describe_money(session, household)  # these say it if nobody owes anything
     sections = [
         await _describe_people(repo, household, asker),
         _describe_shop(shop),
-        Section(Line("The buyer:"), _lines(await describe_buyer(session, household, shop))),
+        Section(Line("The buyer:"), _lines(await describe_buyer(session, household, shop, _write))),
         await _describe_accounts(session, household, shop),
-        _describe_list(grocery_list.cart, items),
-        *await _describe_open_orders(session, household),
-        *await _describe_waiting_splits(session, household),
-        *money,
+        *await _describe_all_money(session, household, grocery_list, _write),
+        *await _describe_goods(session, household),
+        Section(Line("Regular items:"), _lines([describe_staple(one, _write) for one in staples])),
+    ]
+    text = _join([*map(_shorten, sections), HOW_TO, CANNOT])
+    money = [one for one in for_people if one in balances or RUPEE in one.plain]
+    return Facts(text, [_shorten(section) for section in money])
+
+
+async def _describe_all_money(
+    session: AsyncSession, household: Household, grocery_list: GroceryList, write: WriteName
+) -> list[Section]:
+    items = [*grocery_list.items, *grocery_list.shown_extra_items]
+    return [
+        _describe_list(grocery_list.cart, items, write),
+        *await _describe_open_orders(session, household, write),
+        *await _describe_waiting_splits(session, household, write),
+        *await describe_money(session, household, write),
+        *await _describe_suggestion(session, household, write),
+    ]
+
+
+async def _describe_goods(session: AsyncSession, household: Household) -> list[Section]:
+    """Describe the newest orders and the stock, without any money."""
+    placed = await MoneyRepository(session).list_recent_orders(household.id, RECENT_ORDERS)
+    orders = OrderRepository(session)
+    stock = await describe_stock(HouseholdRepository(session), household, _write)
+    return [
+        *[_describe_placed(one, await orders.list_items(one.id), household) for one in placed],
         *(Section(Line(f"In stock. {title}"), _lines(lines)) for title, lines in stock.items()),
         *([] if stock else [Section(Line(EMPTY_STOCK))]),
-        Section(Line("Regular items:"), _lines([describe_staple(one) for one in staples])),
     ]
-    names = await _list_names(repo, household, items)
-    return Facts([*map(_shorten, sections), HOW_TO, CANNOT], money, names)
+
+
+async def _collect_for_cook(
+    session: AsyncSession, household: Household, cook: Cook, shop: Shop
+) -> str:
+    """Collect only what the cook may know: names and items, but no money and no address."""
+    repo = HouseholdRepository(session)
+    items = (await GroceryList.load(session, household, cook)).items
+    staples = [f"- {_write(staple.name)}" for staple in await repo.list_staples(household.id)]
+    being_ordered = _lines(await _list_being_ordered(session, household))
+    title = "The open list. These items are NOT ordered yet:" if items else "The list is empty."
+    ordering = Section(Line("Being ordered right now, but NOT sure yet:"), being_ordered)
+    sections = [
+        await _describe_people(repo, household, cook),
+        Section(Line((await describe_buyer(session, household, shop, _write))[0])),
+        Section(Line(title), _lines([f"- {_describe_wish(item, _write)}" for item in items])),
+        *([ordering] if being_ordered else []),
+        *await _describe_goods(session, household),
+        Section(Line("Regular items:"), _lines(staples)),
+    ]
+    return _join([*map(_shorten, sections), HOW_TO_FOR_COOK, CANNOT_FOR_COOK])
+
+
+async def _list_being_ordered(session: AsyncSession, household: Household) -> list[str]:
+    orders, lines = OrderRepository(session), []
+    for cart in await CartRepository(session).list_unfinished(household.id):
+        tries = await orders.list_for_cart(cart.id) if cart.stage == CartStage.ORDERING else []
+        lines += [
+            f"- {_write(i.name)}" for i in (await orders.list_items(tries[-1].id) if tries else [])
+        ]
+    return list(dict.fromkeys(lines))
+
+
+def _join(sections: list[Section]) -> str:
+    return "\n\n".join(section.plain for section in sections)
 
 
 def _lines(texts: list[str]) -> list[Line]:
@@ -150,19 +236,6 @@ def _shorten(section: Section) -> Section:
     return section
 
 
-async def _list_names(
-    repo: HouseholdRepository, household: Household, items: list[CartItem]
-) -> set[str]:
-    people = await repo.list_everyone(household.id)
-    stock = [item for item, _ in await repo.list_stock(household.id)]
-    names = {person.name for person in people}
-    names |= {name for item in items for name in (item.name, item.product_name, item.pack_size)}
-    names |= {name for item in stock for name in (item.name, item.pack_size, item.ordered_by)}
-    for staple in await repo.list_staples(household.id):
-        names |= {staple.name, staple.preferred_brand}
-    return {name for name in names if name}
-
-
 async def _describe_people(
     repo: HouseholdRepository, household: Household, asker: Person
 ) -> Section:
@@ -171,16 +244,16 @@ async def _describe_people(
     if not isinstance(asker, Cook) and asker.role == Role.ADMIN:
         role = "a flatmate and the Saarthi admin"
     flatmates = [
-        f"{one.name} (admin)" if one.role == Role.ADMIN else one.name
+        _write(one.name) + (" (admin)" if one.role == Role.ADMIN else "")
         for one in await repo.list_flatmates(household.id)
     ]
-    cooks = [cook.name for cook in await repo.list_cooks(household.id)]
+    cook = await repo.cooks.find_of_flat(household.id)
     return Section(
         Line(f"Now it is {now:%A, %d %B %Y, %H:%M}."),
         [
-            Line(f"The sender is {asker.name}, {role}."),
+            Line(f"The sender is {_write(asker.name)}, {role}."),
             Line(f"Flatmates: {', '.join(flatmates) or 'nobody has joined'}."),
-            Line(f"Cook: {', '.join(cooks) or 'nobody'}."),
+            Line(f"Cook: {_write(cook.name) if cook else 'nobody'}."),
         ],
     )
 
@@ -196,7 +269,7 @@ async def _describe_accounts(session: AsyncSession, household: Household, shop: 
     lines = []
     for member in await HouseholdRepository(session).list_flatmates(household.id):
         if account := await buyers.find_account(member.id, shop.key):
-            lines.append(Line(f"- {member.name}: {_describe_account(account)}"))
+            lines.append(Line(f"- {_write(member.name)}: {_describe_account(account)}"))
     title = f"Connected {shop.name} accounts. Orders go to the address in the buyer's account:"
     return Section(Line(title), lines or [Line("- none")])
 
@@ -208,20 +281,21 @@ def _describe_account(account: ShopAccount) -> str:
         return "no address is chosen yet, so they must send /connect"
     if account.flat_address_label is None:
         return "an address is chosen, but Saarthi does not know a short name for it"
-    return f"the chosen address is {account.flat_address_label}"
+    return f"the chosen address is {_write(account.flat_address_label)}"
 
 
-def _describe_list(cart: Cart | None, items: list[CartItem]) -> Section:
+def _describe_list(cart: Cart | None, items: list[CartItem], write: WriteName) -> Section:
     if not items:
         return Section(Line("The open grocery list is empty."))
-    lines = [Line(f"- {_describe_item(item)}") for item in items]
-    return Section(Line(f"The open grocery list. {_describe_total(cart)}"), lines)
+    lines = [Line(f"- {_describe_item(item, write)}") for item in items]
+    title = "The open list. These items are NOT ordered yet, and nobody has paid for them."
+    return Section(Line(f"{title} {_describe_total(cart, write)}"), lines)
 
 
-def _describe_total(cart: Cart) -> str:
+def _describe_total(cart: Cart, write: WriteName) -> str:
     if cart.stage != CartStage.OPEN:
         return "It has no prices yet."
-    buyer = f"Its buyer is {cart.buyer.name}."
+    buyer = f"Its buyer is {write(cart.buyer.name)}."
     if cart.total_paise is None:
         return f"The items cost {format_rupees(cart.items_paise)}, and fees are not known. {buyer}"
     total, fees = format_rupees(cart.total_paise), format_rupees(cart.fees_paise)
@@ -230,19 +304,29 @@ def _describe_total(cart: Cart) -> str:
     return f"The total is {total}, with {fees} of fees{with_discount}. {buyer}"
 
 
-def _describe_item(item: CartItem) -> str:
-    whose = {Ownership.COMMON: "for the whole flat", Ownership.UNKNOWN: "not decided for whom"}
-    who = f"for {item.owner.name}" if item.owner else whose[item.ownership]
-    asked_by = (item.request.cook or item.request.member).name
-    asked = "added by Saarthi to avoid a fee" if item.is_fee_filler else f"asked for by {asked_by}"
-    text = f"{item.name}{describe_amount(item.quantity, item.unit)}: {who}, {asked}"
+def _describe_item(item: CartItem, write: WriteName) -> str:
+    text = _describe_wish(item, write)
     if item.packs:
         price = format_rupees(item.price_paise)
-        text += f", {item.packs} x {item.product_name} ({item.pack_size}), {price}"
-    return text if is_ready(item) else f"{text}, waits for an answer from {describe_question(item)}"
+        product = f"{write(item.product_name)} ({write(item.pack_size)})"
+        text += f", {item.packs} x {product}, {price}"
+    return text
 
 
-async def _describe_open_orders(session: AsyncSession, household: Household) -> list[Section]:
+def _describe_wish(item: CartItem, write: WriteName) -> str:
+    whose = {Ownership.COMMON: "for the whole flat", Ownership.UNKNOWN: "not decided for whom"}
+    who = f"for {write(item.owner.name)}" if item.owner else whose[item.ownership]
+    asked_by = write((item.request.cook or item.request.member).name)
+    asked = "added by Saarthi to avoid a fee" if item.is_fee_filler else f"asked for by {asked_by}"
+    text = f"{write(item.name)}{describe_amount(item.quantity, item.unit)}: {who}, {asked}"
+    if is_ready(item):
+        return text
+    return f"{text}, waits for an answer from {describe_question(item, write)}"
+
+
+async def _describe_open_orders(
+    session: AsyncSession, household: Household, write: WriteName
+) -> list[Section]:
     """Describe the orders that the shop has not confirmed. Payment links are not for the model."""
     orders = OrderRepository(session)
     lines = []
@@ -250,24 +334,66 @@ async def _describe_open_orders(session: AsyncSession, household: Household) -> 
         tries = await orders.list_for_cart(cart.id) if cart.stage == CartStage.ORDERING else []
         if tries and tries[-1].stage in ORDER_STATES:
             items = await orders.list_items(tries[-1].id)
-            names = [item.name.replace(RUPEE, "") for item in items]
+            names = [write(item.name) for item in items]
             lines.append(
                 Line(
-                    f"- {_name_order(tries[-1])}: {ORDER_STATES[tries[-1].stage]}. Items: "
+                    f"- {_name_order(tries[-1], write)}: {ORDER_STATES[tries[-1].stage]}. Items: "
                     f"{', '.join(names)}"
                 )
             )
-    return [Section(Line("Orders that are not placed yet:"), lines)] if lines else []
+    return (
+        [
+            Section(
+                Line(
+                    "Orders that still wait for the payment or the shop. They are NOT placed yet:"
+                ),
+                lines,
+            )
+        ]
+        if lines
+        else []
+    )
 
 
-async def _describe_waiting_splits(session: AsyncSession, household: Household) -> list[Section]:
+async def _describe_waiting_splits(
+    session: AsyncSession, household: Household, write: WriteName
+) -> list[Section]:
     lines = [
-        Line(f"- {_name_order(order)}: {await describe_shares(session, order)}")
+        Line(f"- {_name_order(order, write)}: {await describe_shares(session, order, write)}")
         for order in await OrderRepository(session).list_waiting(household.id)
     ]
     title = "Splits that no flatmate has approved yet. Until then, the next order is not possible:"
     return [Section(Line(title), lines)] if lines else []
 
 
-def _name_order(order: Order) -> str:
-    return f"the order of {order.buyer.name} for {format_rupees(order.total_paise)}"
+async def _describe_suggestion(
+    session: AsyncSession, household: Household, write: WriteName
+) -> list[Section]:
+    """Say who would pay whom now, because the balances alone do not tell it."""
+    people = await HouseholdRepository(session).list_everyone(household.id)
+    names = {person.id: write(person.name) for person in people if isinstance(person, Member)}
+    lines = [
+        Line(
+            f"- {names[one.payer_id]} would pay {names[one.receiver_id]} {format_rupees(one.paise)}"
+        )
+        for one in await suggest_payments(session, household.id)
+    ]
+    title = "Who would pay whom if the flat settled now, with everything that is still open:"
+    return [Section(Line(title), lines)] if lines else []
+
+
+def _describe_placed(order: Order, items: list[OrderItem], household: Household) -> Section:
+    """Describe what was bought, without any money."""
+    day = f"{order.placed_at.astimezone(ZoneInfo(household.timezone)):%d %b}"
+    title = f"Already ordered on {day} by {_write(order.buyer.name)}, {PLACED_STATES[order.stage]}:"
+    return Section(Line(title), [Line(f"- {_describe_ordered(item)}") for item in items])
+
+
+def _describe_ordered(item: OrderItem) -> str:
+    who = f"for {_write(item.owner.name)}" if item.owner else "for the whole flat"
+    product = f"{_write(item.product_name)} ({_write(item.pack_size)})"
+    return f"{_write(item.name)}: {who}, {item.packs} x {product}"
+
+
+def _name_order(order: Order, write: WriteName) -> str:
+    return f"the order of {write(order.buyer.name)} for {format_rupees(order.total_paise)}"

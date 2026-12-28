@@ -2,6 +2,7 @@
 
 from saarthi.bot.buttons import not_mine_button
 from saarthi.bot.drafts import Draft, Line, Section, write_drafts
+from saarthi.bot.telegram_tools import WriteName
 from saarthi.db.models import CartItem, Ownership, RecentCheck
 from saarthi.domain.amounts import describe_amount
 from saarthi.grocery_list import (
@@ -41,13 +42,13 @@ def _line(item: CartItem) -> Line:
     return Line("- ", item.owner, f": {text}", not_mine_button(item))
 
 
-def describe_question(item: CartItem) -> str:
+def describe_question(item: CartItem, write_name: WriteName = str) -> str:
     """Return who must answer what, for an item that is not ready."""
     if waits_for_recent_answer(item):
         person, question = who_answers_recent(item.request), "found it or still needed?"
     else:
         person, question = who_answers_owner(item.request), "common or personal?"
-    return f"{person.name if person else 'any flatmate'}: {question}"
+    return f"{write_name(person.name) if person else 'any flatmate'}: {question}"
 
 
 def describe_purchase(item: CartItem) -> str:

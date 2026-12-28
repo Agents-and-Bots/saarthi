@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi.bot.buttons import split_buttons, split_item_button, split_owner_buttons
 from saarthi.bot.drafts import MAX_BUTTONS, Draft, Line, Section, write_drafts
-from saarthi.bot.telegram_tools import join_short, that_fit
+from saarthi.bot.telegram_tools import WriteName, join_short, that_fit
 from saarthi.db.models import Order, OrderItem, SplitPerson
 from saarthi.db.order_repository import OrderRepository
 from saarthi.money import format_rupees
@@ -63,17 +63,20 @@ def _write_lines(start: str, parts: list[str], separator: str) -> list[Line]:
     return lines
 
 
-async def _list_shares(session: AsyncSession, order: Order) -> list[str]:
+async def _list_shares(
+    session: AsyncSession, order: Order, write_name: WriteName = str
+) -> list[str]:
     paise = await list_current_shares(session, order)
-    return [
-        f"{person.member.name[:MAX_NAME_LENGTH]} {format_rupees(paise[person.member_id])}"
-        for person in await OrderRepository(session).list_split_people(order.id)
-    ]
+    shares = []
+    for person in await OrderRepository(session).list_split_people(order.id):
+        name = write_name(person.member.name[:MAX_NAME_LENGTH])
+        shares.append(f"{name} {format_rupees(paise[person.member_id])}")
+    return shares
 
 
-async def describe_shares(session: AsyncSession, order: Order) -> str:
+async def describe_shares(session: AsyncSession, order: Order, write_name: WriteName = str) -> str:
     """Return what everyone pays: "Aman ₹105 · Bela ₹105 · Charu ₹225"."""
-    return " · ".join(await _list_shares(session, order))
+    return " · ".join(await _list_shares(session, order, write_name))
 
 
 def describe_refund(order: Order, items: list[OrderItem]) -> str:

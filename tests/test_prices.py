@@ -195,7 +195,7 @@ SALT, POHA, GEL = _product("Salt", 28), _product("Poha", 48), _product("Dishwash
 
 
 def _wish(name: str, quantity: int = 1) -> Wish:
-    return Wish(name, normalize_item_name(name), Decimal(quantity), "pack", 1)
+    return Wish(normalize_item_name(name), Decimal(quantity), "pack", 1)
 
 
 ATTA_AND_TOMATO = {1: _wish("Atta"), 2: _wish("Tomato")}
@@ -289,7 +289,7 @@ async def test_two_items_share_the_stock_of_one_product() -> None:
     offer = await make_offer(shop, None, wishes, set(), [])
     assert offer.lines == {1: Line(shop.products[0], 2)}
     assert offer.problems == {2: Problem.NOT_ENOUGH_STOCK}
-    assert shop.searches == [["Milk"]]
+    assert shop.searches == [["milk"]]
 
 
 async def test_nothing_found_is_not_priced() -> None:
@@ -310,12 +310,8 @@ async def _set_staples(*names: str, brand: str | None = None) -> None:
     async with get_session_factory().begin() as session:
         await session.execute(delete(RecurringStaple))
         for name in names:
-            canonical_name = normalize_item_name(name)
-            session.add(
-                RecurringStaple(
-                    household_id=1, name=name, canonical_name=canonical_name, preferred_brand=brand
-                )
-            )
+            name = normalize_item_name(name)
+            session.add(RecurringStaple(household_id=1, name=name, preferred_brand=brand))
 
 
 async def test_products_and_prices_are_saved(home: FakeTelegram) -> None:
@@ -475,7 +471,7 @@ async def test_items_at_home_or_that_spoil_are_not_added(
     await _set_staples("Poha", "Milk", "Dishwash gel")
     await buy_recently("Poha", days=10)  # it lasts 14 days, so it is still at home
     await ask_for(home, DIDI, "atta")
-    assert await _extra_names() == ["Dishwash gel"]
+    assert await _extra_names() == ["dishwash gel"]
 
 
 async def test_used_up_and_personal_stock_do_not_count(
@@ -485,7 +481,7 @@ async def test_used_up_and_personal_stock_do_not_count(
     await buy("Poha", bought_at=datetime(2026, 1, 1, tzinfo=UTC))  # used up long ago
     await buy_recently("Poha", owner=CHARU)
     await ask_for(home, DIDI, "atta")
-    assert await _extra_names() == ["Poha"]
+    assert await _extra_names() == ["poha"]
 
 
 async def test_items_that_someone_mentioned_are_not_added(
@@ -494,7 +490,7 @@ async def test_items_that_someone_mentioned_are_not_added(
     await _set_staples("Poha", "Salt", "Dishwash gel")
     await ask_for(home, DEV, "poha")  # waits for an answer
     await ask_for(home, DIDI, "atta")
-    assert await _extra_names() == ["Salt"]
+    assert await _extra_names() == ["salt"]
 
 
 async def test_extra_item_is_checked_again_after_a_change(
@@ -502,7 +498,7 @@ async def test_extra_item_is_checked_again_after_a_change(
 ) -> None:
     await _set_staples("Dishwash gel")
     await ask_for(home, DIDI, "atta")
-    assert await _extra_names() == ["Dishwash gel"]
+    assert await _extra_names() == ["dishwash gel"]
     await ask_for(home, DIDI, "salt")  # reaches the limit without help
     assert await _extra_names() == []
     [cart] = await rows(Cart)
@@ -531,6 +527,6 @@ async def test_practice_shop_with_the_regular_items_of_a_new_flat(home: FakeTele
     await ask_for(home, DIDI, "atta")
     assert await _extra_names() == []  # 249 rupees is too far below the limit of 430
     await ask_for(home, DIDI, "mustard oil")
-    assert await _extra_names() == ["Salt"]
+    assert await _extra_names() == ["salt"]
     [cart] = await rows(Cart)
     assert (cart.items_paise, cart.fees_paise) == (451_00, 0)

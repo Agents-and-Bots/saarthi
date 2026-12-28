@@ -104,16 +104,13 @@ def add_handlers(app: Application) -> None:
     """Connect the handlers. Telegram updates go to the first one that matches."""
     new_message = filters.UpdateType.MESSAGE
     in_group = new_message & filters.ChatType.GROUPS
+    in_private = new_message & filters.ChatType.PRIVATE
 
     # In a group of its own, so it runs before the handler that does the work.
     app.add_handler(TypeHandler(Update, flat_is_active), group=-1)
 
-    app.add_handler(MessageHandler(new_message & filters.ChatType.PRIVATE, group.private_message))
     app.add_handler(ChatMemberHandler(group.added_to_group, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(in_group & filters.StatusUpdate.MIGRATE, group.group_id_changed))
-    app.add_handler(
-        MessageHandler(in_group & filters.StatusUpdate.NEW_CHAT_MEMBERS, cook.people_entered)
-    )
     app.add_handler(
         MessageHandler(in_group & filters.StatusUpdate.LEFT_CHAT_MEMBER, leaving.person_left)
     )
@@ -131,12 +128,19 @@ def add_handlers(app: Application) -> None:
 
     # Commands are never sent to Sarvam, not even ones Saarthi does not know.
     text = filters.TEXT & ~filters.COMMAND
-    app.add_handler(MessageHandler(in_group & text, requests.text_received))
-    app.add_handler(MessageHandler(in_group & filters.VOICE, requests.voice_received))
+    both = in_group | in_private
+    app.add_handler(MessageHandler(both & text, requests.text_received))
+    app.add_handler(MessageHandler(both & filters.VOICE, requests.voice_received))
+
+    # Only the cook and people with an invite link have a private chat.
+    app.add_handler(CommandHandler("start", cook.private_start, in_private))
+    app.add_handler(CommandHandler("stock", lists.stock_command, in_private))
+    anything_else = in_private & ~filters.StatusUpdate.ALL
+    app.add_handler(MessageHandler(anything_else, cook.private_message))
 
     app.add_handler(CallbackQueryHandler(flatmates.join_tapped, buttons.JOIN_PATTERN))
     app.add_handler(CallbackQueryHandler(flatmates.language_tapped, buttons.LANGUAGE_PATTERN))
-    app.add_handler(CallbackQueryHandler(cook.is_cook_tapped, buttons.IS_COOK_PATTERN))
+    app.add_handler(CallbackQueryHandler(cook.cook_change_tapped, buttons.COOK_CHANGE_PATTERN))
     app.add_handler(CallbackQueryHandler(cook.cook_language_tapped, buttons.COOK_LANGUAGE_PATTERN))
     app.add_handler(CallbackQueryHandler(answers.recent_tapped, buttons.RECENT_PATTERN))
     app.add_handler(CallbackQueryHandler(answers.owner_tapped, buttons.OWNER_PATTERN))

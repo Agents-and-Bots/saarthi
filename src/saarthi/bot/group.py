@@ -1,4 +1,4 @@
-"""Setting up the group: welcome, private chats and a changed group ID."""
+"""Setting up the group: the welcome message and a changed group ID."""
 
 from telegram import Chat, Update
 from telegram.ext import ContextTypes
@@ -10,14 +10,14 @@ from saarthi.db.repository import HouseholdRepository
 
 WELCOME = (
     "Namaste! I am Saarthi, the grocery helper for your flat.\n"
-    "Flatmates, please tap Join. The cook does not need to.\n"
+    "Flatmates, please tap Join. The cook does not join this group: they write to me in a private "
+    "chat, after the admin has sent /cook here.\n"
     "The first group admin who joins will manage the setup.\n"
     "To find grocery requests, I send messages and voice notes from flatmates and the cook to "
-    "Sarvam AI. When one of them tags me or replies to me, I also send facts about the flat, such "
-    "as names, the list and who owes what, so that I can answer."
+    "Sarvam AI. To answer the cook, or a flatmate who tags me or replies to me, I also send facts "
+    "about the flat, such as names, the list and who owes what. The cook never sees money."
 )
 NEEDS_ADMIN = "Please make me a group admin. Until then, I cannot read normal messages here."
-GROUP_ONLY = "Namaste! Saarthi works only in a group. Please add me to your flat's Telegram group."
 
 
 async def added_to_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -41,10 +41,6 @@ async def _set_up_flat(chat: Chat, bot_is_admin: bool) -> None:
         await HouseholdRepository(session).get_or_create_household(chat.id, chat.title or "Flat")
     text = WELCOME if bot_is_admin else f"{WELCOME}\n\n{NEEDS_ADMIN}"
     await chat.send_message(text, reply_markup=join_button())
-
-
-async def private_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(GROUP_ONLY)
 
 
 async def group_id_changed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

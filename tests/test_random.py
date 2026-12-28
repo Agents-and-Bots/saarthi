@@ -14,6 +14,8 @@ from typing import Any
 import pytest
 
 from saarthi import orders, splits
+from saarthi.bot import cook as cook_messages
+from saarthi.bot import requests as request_messages
 from saarthi.bot import settling as settling_messages
 from saarthi.bot import splits as split_buttons
 from saarthi.bot.app import prepare
@@ -23,9 +25,13 @@ from saarthi.db.models import (
     Cart,
     CartItem,
     CartStage,
+    Cook,
+    CookApproval,
+    CookChange,
     InventoryItem,
     LedgerEntry,
     Member,
+    News,
     Order,
     OrderItem,
     OrderShare,
@@ -39,8 +45,8 @@ from saarthi.shops import OrderState, PracticeShop
 from saarthi.shops.practice import Ending
 from tests.conftest import Clock
 from tests.fake_sarvam import add
-from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, FakeTelegram
-from tests.helpers import balances, connect_account, rows
+from tests.fake_telegram import AMAN, BELA, CHARU, COOKS, DEV, FakeTelegram
+from tests.helpers import balances, connect_account, find_code, rows
 from tests.test_orders import CountingShop
 
 STEPS = 100
@@ -64,6 +70,12 @@ STOPS = [
     (settling_messages, "answer_payment"),
     (PracticeShop, "place_order"),
     (PracticeShop, "find_order"),
+    (cook_messages, "ask_for_cook"),
+    (cook_messages, "finish_change"),
+    (cook_messages, "finish_cook_change"),
+    (request_messages, "save_cook_news"),
+    (Speaker, "post_news"),
+    (Speaker, "_write_privately"),
     (Speaker, "tell"),
     (Speaker, "announce"),
     (Speaker, "post"),
@@ -87,6 +99,7 @@ class Life:
         self.yes: set[tuple[int, int, int, int]] = set()
         self.known_orders: set[int] = set()
         self.known_splits: set[int] = set()
+        self.changes_of_cook = 1
         self.corrected: set[int] = set()  # items that were for someone else at some time
         self.kinds: list[tuple[int, Callable[[], Any]]] = [
             (20, self.ask),
@@ -111,16 +124,20 @@ class Life:
             (3, lambda: self.home.write(self.anyone(), "/balance")),
             (4, self.ask_a_question),
             (4, self.come_or_go),
+            (5, self.suggest_a_cook),
+            (10, self.approve_a_cook),
+            (1, lambda: self.tap(self.random.choice(FLATMATES), "cookchange:no:")),
+            (2, self.block_or_unblock),
             (12, self.wait),
         ]
 
     def anyone(self) -> dict[str, Any]:
-        return self.random.choice([*FLATMATES, DIDI])
+        return self.random.choice([*FLATMATES, *COOKS])
 
     async def ask(self) -> None:
         who = self.anyone()
         names = self.random.sample(ITEMS, self.random.randint(1, 3))
-        is_mine = who is not DIDI and self.random.random() < 0.3
+        is_mine = who not in COOKS and self.random.random() < 0.3
         calls = [add(*names, **(MINE if is_mine else {}))]
         # After an open question the model is asked again. Sometimes it then says nothing more.
         self.home.sarvam.will(calls, *[calls] * self.random.randint(0, 1))
@@ -130,18 +147,36 @@ class Life:
     async def ask_a_question(self) -> None:
         """The facts can be written at any time, and asking changes nothing."""
         who = self.anyone()
-        count = len(self.home.sent)
+        count, questions = len(self.home.log), len(self.home.sarvam.model.questions)
         self.home.sarvam.will()  # an earlier message may have been stopped in the middle
         await self.home.ask(who, "who pays?")
-        if self.home.failing or count == len(self.home.sent):
-            return  # Telegram is down, or Saarthi was stopped in the middle
-        said = self.home.last_text
-        if said == "I do not know.":
-            facts = self.home.sarvam.model.questions[-1][0].content
-            assert "Balance now" in facts or "Nobody owes" in facts
+        if len(self.home.sarvam.model.questions) > questions:
+            facts = self.home.sarvam.model.questions[-1][0].content.split("Facts about the")[1]
             assert "https://" not in facts
-        else:
-            assert "Please tap Join first" in said or "is not set up in this group" in said
+            if who in COOKS:
+                assert "₹" not in facts and "Nobody owes" not in facts
+            else:
+                assert "Balance now" in facts or "Nobody owes" in facts
+        elif said := self.home.heard_since(count, who):  # or Telegram is down, or a stop
+            allowed = ("Please tap Join first", "Are you the cook?", "not confirmed yet")
+            assert any(words in said[-1] for words in allowed)
+
+    async def suggest_a_cook(self) -> None:
+        """Somebody sends the link, and one of the two cooks opens it."""
+        await self.home.write(self.random.choice(FLATMATES), "/cook")
+        if any("?start=" in message["text"] for message in self.home.sent):
+            who = self.random.choice(COOKS)
+            await self.home.write(who, f"/start {find_code(self.home)}")
+            await self.home.tap(who, f"cooklang:{(await rows(CookChange))[-1].id}:hi-IN")
+
+    async def approve_a_cook(self) -> None:
+        """Mostly all of them say yes."""
+        for who in self.random.sample(FLATMATES, len(FLATMATES)):
+            if self.random.random() < 0.9:
+                await self.tap(who, "cookchange:yes:")
+
+    async def block_or_unblock(self) -> None:
+        self.home.blocked_by ^= {self.random.choice(COOKS)["id"]}
 
     async def remove(self) -> None:
         name = self.random.choice(ITEMS)
@@ -265,6 +300,21 @@ class Life:
         self._check_that_splits_are_approved_first()
         await self._check_money()
         await self._check_stock()
+        await self._check_cook()
+
+    async def _check_cook(self) -> None:
+        """There is always one cook, and a new one needed the yes of everybody."""
+        [cook] = [cook for cook in await rows(Cook) if cook.is_active]
+        done = [change for change in await rows(CookChange) if change.status == "done"]
+        assert done[-1].telegram_user_id == cook.telegram_user_id
+        if len(done) > self.changes_of_cook:  # it happened in the last step
+            self.changes_of_cook = len(done)
+            said_yes = {
+                approval.member_id
+                for approval in await rows(CookApproval)
+                if approval.cook_change_id == done[-1].id
+            }
+            assert {m.id for m in await rows(Member) if m.is_active} <= said_yes
 
     async def _check_yes(self, order: Order) -> None:
         """Somebody tapped "Place order" under exactly this cart and this total."""
@@ -329,15 +379,15 @@ class Life:
         for order in sorted(self.orders, key=lambda order: str(order.placed_at)):
             for item in self.ordered:
                 if item.order_id == order.id and order.stage in AT_THE_SHOP:
-                    expected[(item.canonical_name, item.owner_member_id)] = order.placed_at
+                    expected[(item.name, item.owner_member_id)] = order.placed_at
         stock = await rows(InventoryItem)
-        assert expected == {(s.canonical_name, s.owner_member_id): s.last_bought_at for s in stock}
+        assert expected == {(s.name, s.owner_member_id): s.last_bought_at for s in stock}
         bought = {item.id: item for item in self.ordered}
         stages = {order.id: order.stage for order in self.orders}
         for one in stock:
             item = bought[one.order_item_id]
-            assert (item.canonical_name, item.owner_member_id) == (
-                one.canonical_name,
+            assert (item.name, item.owner_member_id) == (
+                one.name,
                 one.owner_member_id,
             )
             is_delivered = stages[item.order_id] == "delivered"
@@ -431,9 +481,7 @@ class Life:
     def _keys_of(self, order: Order) -> set[tuple[str, int | None]]:
         """Return what was ordered, for whom the list said it was."""
         return {
-            (item.canonical_name, item.listed_owner_id)
-            for item in self.ordered
-            if item.order_id == order.id
+            (item.name, item.listed_owner_id) for item in self.ordered if item.order_id == order.id
         }
 
     async def check_that_the_group_knows(self) -> None:
@@ -461,6 +509,9 @@ class Life:
                 for item in self._wanted_in(cart):
                     assert any(item.name in text for text in closed)
         assert not any(member.leaving_news for member in await rows(Member))
+        assert await rows(News) == []
+        questions = [one for one in await rows(CookChange) if one.status == "open"]
+        assert all(one.is_posted for one in questions if one.language)
         self._check_double_purchases(texts)
 
     def _check_double_purchases(self, texts: list[str]) -> None:
@@ -470,7 +521,7 @@ class Life:
             for second in bought:
                 if first.id >= second.id:
                     continue
-                corrected = {i.canonical_name for i in self.ordered if i.id in self.corrected}
+                corrected = {i.name for i in self.ordered if i.id in self.corrected}
                 for name, owner_id in self._keys_of(first) & self._keys_of(second):
                     if name in corrected:
                         continue  # the stock had it for someone else, so nobody was asked
@@ -532,7 +583,7 @@ def _data_of(message: dict[str, Any]) -> list[str]:
 
 
 def _key(item: CartItem) -> tuple[str, int | None]:
-    return item.canonical_name, item.owner_member_id
+    return item.name, item.owner_member_id
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -560,4 +611,4 @@ async def test_random_life_of_a_flat(
     await life.settle_everything()
     await life.check()
     problems = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
-    assert [text for text in problems if not text.startswith("BadRequest")] == []
+    assert [text for text in problems if not text.startswith(("BadRequest", "Forbidden"))] == []

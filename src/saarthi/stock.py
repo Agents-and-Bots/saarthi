@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi.db.models import InventoryItem, Order, OrderItem, OrderStage
 from saarthi.db.repository import HouseholdRepository
+from saarthi.pricing.packs import standard_pack
 
 ON_THE_WAY, IN_STOCK = "on_the_way", "in_stock"
 
@@ -21,7 +22,7 @@ ON_THE_WAY, IN_STOCK = "on_the_way", "in_stock"
 async def add_purchase(session: AsyncSession, order: Order, item: OrderItem) -> None:
     repo = HouseholdRepository(session)
     status = IN_STOCK if order.stage == OrderStage.DELIVERED else ON_THE_WAY
-    before = await repo.find_stock(order.household_id, item.canonical_name, item.owner_member_id)
+    before = await repo.find_stock(order.household_id, item.name, item.owner_member_id)
     if before and before.last_bought_at > order.placed_at:
         await _add_below(session, before, order, item, status)
         return
@@ -29,8 +30,8 @@ async def add_purchase(session: AsyncSession, order: Order, item: OrderItem) -> 
     await repo.record_purchase(
         order.household_id,
         name=item.name,
-        quantity=Decimal(item.packs),
-        pack_size=item.pack_size,
+        packs=item.packs,
+        pack=standard_pack(item.pack_size),
         ordered_by=item.requested_by,
         bought_at=order.placed_at,
         expected_days=item.expected_days,
@@ -52,10 +53,11 @@ async def _add_below(
     if newer is None:
         return
     item.stock_before = newer.stock_before
+    pack_amount, pack_unit = standard_pack(item.pack_size)
     newer.stock_before = {
-        "name": item.name,
-        "quantity": str(item.packs),
-        "pack_size": item.pack_size,
+        "packs": item.packs,
+        "pack_amount": str(pack_amount),
+        "pack_unit": pack_unit,
         "ordered_by": item.requested_by,
         "status": status,
         "last_bought_at": order.placed_at.isoformat(),
@@ -98,9 +100,9 @@ async def _find_later_purchase(session: AsyncSession, item: OrderItem) -> OrderI
 
 def _to_json(row: InventoryItem) -> dict[str, Any]:
     return {
-        "name": row.name,
-        "quantity": str(row.quantity),
-        "pack_size": row.pack_size,
+        "packs": row.packs,
+        "pack_amount": str(row.pack_amount),
+        "pack_unit": row.pack_unit,
         "ordered_by": row.ordered_by,
         "status": row.status,
         "last_bought_at": row.last_bought_at.isoformat(),
@@ -110,9 +112,9 @@ def _to_json(row: InventoryItem) -> dict[str, Any]:
 
 
 def _restore(row: InventoryItem, saved: dict[str, Any]) -> None:
-    row.name = saved["name"]
-    row.quantity = Decimal(saved["quantity"])
-    row.pack_size = saved["pack_size"]
+    row.packs = saved["packs"]
+    row.pack_amount = Decimal(saved["pack_amount"])
+    row.pack_unit = saved["pack_unit"]
     row.ordered_by = saved["ordered_by"]
     row.status = saved["status"]
     row.last_bought_at = datetime.fromisoformat(saved["last_bought_at"])

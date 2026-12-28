@@ -29,6 +29,8 @@ from sqlalchemy.types import TypeDecorator
 from saarthi import clock
 from saarthi.languages import DEFAULT_COOK_LANGUAGE, DEFAULT_MEMBER_LANGUAGE
 
+_IS_ACTIVE = text("is_active")
+
 
 class UtcDateTime(TypeDecorator[datetime]):
     """A time that is always saved and read as UTC, because SQLite forgets time zones."""
@@ -49,6 +51,11 @@ class UtcDateTime(TypeDecorator[datetime]):
 
 class Base(DeclarativeBase):
     """Base class for all tables."""
+
+
+def _english_name(rule: str) -> CheckConstraint:
+    """Items are only saved with their standard English name, see is_standard_name()."""
+    return CheckConstraint("name GLOB '*[a-z]*' AND name NOT GLOB '*[^-a-z0-9 ''&.%]*'", name=rule)
 
 
 class Household(Base):
@@ -101,14 +108,98 @@ class Member(Base):
 
 
 class Cook(Base):
+    """Someone who is or was the cook. They write to Saarthi in a private chat.
+
+    Telegram gives a private chat the same number as the person, so there is no separate chat ID.
+    """
+
     __tablename__ = "cooks"
-    __table_args__ = (UniqueConstraint("household_id", "telegram_user_id"),)
+    __table_args__ = (
+        UniqueConstraint("household_id", "telegram_user_id"),
+        Index("one_cook_for_each_flat", "household_id", unique=True, sqlite_where=_IS_ACTIVE),
+        Index("one_flat_for_each_cook", "telegram_user_id", unique=True, sqlite_where=_IS_ACTIVE),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
     telegram_user_id: Mapped[int] = mapped_column(BigInteger)
     name: Mapped[str] = mapped_column(String(128))
     language: Mapped[str] = mapped_column(String(8), default=DEFAULT_COOK_LANGUAGE)
+    is_active: Mapped[bool] = mapped_column(default=True)
+    # False after Telegram refused a private message, because the cook has blocked Saarthi.
+    is_reachable: Mapped[bool] = mapped_column(default=True)
+
+
+class CookChangeStatus(StrEnum):
+    OPEN = "open"
+    DONE = "done"
+    STOPPED = "stopped"
+
+
+class CookChange(Base):
+    """One invite link for a cook, and the flat's answer about the person who opened it."""
+
+    __tablename__ = "cook_changes"
+    __table_args__ = (
+        CheckConstraint("status IN ('open', 'done', 'stopped')", name="cook_change_status"),
+        CheckConstraint("(telegram_user_id IS NULL) = (name IS NULL)", name="cook_change_has_name"),
+        CheckConstraint(
+            "language IS NULL OR telegram_user_id IS NOT NULL", name="language_of_somebody"
+        ),
+        CheckConstraint("status != 'done' OR language IS NOT NULL", name="done_with_somebody"),
+        Index(
+            "one_open_cook_change",
+            "household_id",
+            unique=True,
+            sqlite_where=text("status = 'open'"),
+        ),
+        # Never use an ID again: an old button must not count for a newer change.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    suggested_by_id: Mapped[int] = mapped_column(ForeignKey("members.id"))
+    # The link itself is not saved, so nobody can take it from the database.
+    link_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    link_expires_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    # Who opened the link. Empty until then.
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger)
+    name: Mapped[str | None] = mapped_column(String(128))
+    # What this person chose. The flat is asked only after that.
+    language: Mapped[str | None] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(16), default=CookChangeStatus.OPEN)
+    # The group has seen the question with everyone who must answer now.
+    is_posted: Mapped[bool] = mapped_column(default=False)
+
+    suggested_by: Mapped[Member] = relationship(lazy="joined")
+
+
+class CookApproval(Base):
+    """One flatmate's yes to a new cook."""
+
+    __tablename__ = "cook_approvals"
+    __table_args__ = (UniqueConstraint("cook_change_id", "member_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cook_change_id: Mapped[int] = mapped_column(ForeignKey("cook_changes.id", ondelete="CASCADE"))
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))
+
+
+class News(Base):
+    """A message about the cook that was not sent yet. It is saved together with what it tells.
+
+    So nothing is lost if Saarthi stops, or if Telegram refuses the message. Then it is deleted.
+    """
+
+    __tablename__ = "news"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    # For the private chat with this person. Empty if it is for the group.
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger)
+    language: Mapped[str] = mapped_column(String(8), default=DEFAULT_MEMBER_LANGUAGE)
+    text: Mapped[str] = mapped_column(Text)  # in English, and translated when it is sent
 
 
 class ShopAccount(Base):
@@ -181,21 +272,23 @@ class InventoryItem(Base):
 
     __tablename__ = "inventory_items"
     __table_args__ = (
-        CheckConstraint("quantity > 0", name="positive_quantity"),
+        _english_name("stock_name"),
+        CheckConstraint("packs > 0 AND pack_amount > 0", name="positive_stock"),
+        CheckConstraint("pack_unit IN ('g', 'ml', 'piece', 'pack')", name="stock_unit"),
         CheckConstraint("expected_days > 0", name="positive_expected_days"),
         CheckConstraint("status IN ('on_the_way', 'in_stock')", name="stock_status"),
         # Two rules, because a database never treats two empty owners as equal.
         Index(
             "one_flat_stock_row",
             "household_id",
-            "canonical_name",
+            "name",
             unique=True,
             sqlite_where=text("owner_member_id IS NULL"),
         ),
         Index(
             "one_personal_stock_row",
             "household_id",
-            "canonical_name",
+            "name",
             "owner_member_id",
             unique=True,
             sqlite_where=text("owner_member_id IS NOT NULL"),
@@ -204,11 +297,10 @@ class InventoryItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
-    # For matching, see normalize_item_name().
-    canonical_name: Mapped[str] = mapped_column(String(120))
     name: Mapped[str] = mapped_column(String(120))
-    quantity: Mapped[Decimal] = mapped_column(Numeric(10, 3))  # number of packs
-    pack_size: Mapped[str] = mapped_column(String(40))  # with its unit, such as "500 g"
+    packs: Mapped[int]
+    pack_amount: Mapped[Decimal] = mapped_column(Numeric(10, 3))  # in one pack
+    pack_unit: Mapped[str] = mapped_column(String(8))
     owner_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
     ordered_by: Mapped[str] = mapped_column(String(128))  # name of the flatmate or cook
     status: Mapped[str] = mapped_column(String(16))
@@ -221,11 +313,13 @@ class RecurringStaple(Base):
     """A regular item that does not spoil."""
 
     __tablename__ = "recurring_staples"
-    __table_args__ = (UniqueConstraint("household_id", "canonical_name"),)
+    __table_args__ = (
+        UniqueConstraint("household_id", "name"),
+        _english_name("regular_item_name"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
-    canonical_name: Mapped[str] = mapped_column(String(120))
     name: Mapped[str] = mapped_column(String(120))
     preferred_brand: Mapped[str | None] = mapped_column(String(120))
 
@@ -328,7 +422,6 @@ class Request(Base):
     source: Mapped[str] = mapped_column(String(16))
     member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
     cook_id: Mapped[int | None] = mapped_column(ForeignKey("cooks.id", ondelete="CASCADE"))
-    message_text: Mapped[str] = mapped_column(Text)
     # Counts how often Saarthi asked "common or personal?" about this message. Only buttons with
     # the newest number work, so an old question cannot answer for items it did not show.
     owner_question: Mapped[int] = mapped_column(default=0)
@@ -340,6 +433,7 @@ class Request(Base):
 class CartItem(Base):
     __tablename__ = "cart_items"
     __table_args__ = (
+        _english_name("list_name"),
         CheckConstraint("quantity > 0", name="positive_amount"),
         CheckConstraint("(quantity IS NULL) = (unit IS NULL)", name="amount_with_unit"),
         CheckConstraint(
@@ -360,11 +454,10 @@ class CartItem(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(120))
-    canonical_name: Mapped[str] = mapped_column(String(120))
     quantity: Mapped[Decimal | None] = mapped_column(Numeric(10, 3))
     unit: Mapped[str | None] = mapped_column(String(16))
     recent_check: Mapped[str] = mapped_column(String(16))
-    # What was bought recently and when, such as "Mustard oil (1 x 2 L)", or empty.
+    # What was bought recently and when, such as "mustard oil (1 x 2 l)", or empty.
     recent_purchase: Mapped[str | None] = mapped_column(String(200))
     bought_days_ago: Mapped[int | None]  # empty if it is still being ordered
     # That purchase, if it was made with Saarthi. It tells what buying it twice would cost.
@@ -498,6 +591,7 @@ class OrderItem(Base):
 
     __tablename__ = "order_items"
     __table_args__ = (
+        _english_name("ordered_name"),
         CheckConstraint("ownership IN ('common', 'personal')", name="ordered_item_is_decided"),
         CheckConstraint(
             "(ownership = 'personal') = (owner_member_id IS NOT NULL)", name="ordered_item_owner"
@@ -512,7 +606,6 @@ class OrderItem(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(120))
-    canonical_name: Mapped[str] = mapped_column(String(120))
     ownership: Mapped[str] = mapped_column(String(16))
     owner_member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"))
     owner_name: Mapped[str | None] = mapped_column(String(128))

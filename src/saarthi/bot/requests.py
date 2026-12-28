@@ -1,9 +1,11 @@
-"""Reads normal messages and voice notes from flatmates and the cook.
+"""Reads normal messages and voice notes, from flatmates in the group and from the cook.
 
-Saarthi stays silent if a message has no request. But if somebody tags it, it always answers.
+In the group, Saarthi stays silent if a message has no request. But if somebody tags it, it always
+answers. In the cook's private chat, every message is for Saarthi, so it always answers there.
 """
 
 import logging
+from dataclasses import dataclass
 
 from telegram import Update, Voice
 from telegram.constants import ChatAction
@@ -12,13 +14,15 @@ from telegram.ext import ContextTypes
 
 from saarthi.agent.answering import has_only_known_amounts, write_answer
 from saarthi.agent.run import read_message
-from saarthi.bot.access import require
+from saarthi.agent.wording import put_in_words
+from saarthi.bot.access import Refused, is_private, require_person
+from saarthi.bot.cook_news import save_cook_news
 from saarthi.bot.facts import collect_facts
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.tagging import is_tagged, without_tags
 from saarthi.bot.telegram_tools import that_fit
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import Household
+from saarthi.db.models import Cook, Household
 from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import Person
 from saarthi.permissions import Action
@@ -46,32 +50,37 @@ ONLY_TAGGED = (
     "you can ask me about the list, orders, the buyer, the address, the stock or who owes what. "
     'To add something, write it, for example "add milk".'
 )
+# For the cook, who does not see the list, the address or any money.
+ONLY_TAGGED_FOR_COOK = "tell me what is finished, or ask me what is on the list or at home."
+MAY_HAVE_MISSED = (
+    "I may have missed something in your message. You can ask me what is on the list, and tell me "
+    "again what is missing."
+)
+NO_MONEY_HERE = "I cannot say anything about prices or money here. Please ask one of the flatmates."
+NOT_ANSWERED_NOW = "I could not answer your question. Please try again in a few minutes."
+ANONYMOUS = (
+    "Telegram does not tell me who you are, because you write as an anonymous group admin. "
+    "Please turn that off in the admin settings of the group, and ask me again."
+)
+FORWARDED = "I do not read forwarded messages. Please write or say it yourself."
 
 
 async def text_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not _is_from_a_person(update):
+    sender = await _find_sender(update, context)
+    if sender is None:
         return
-    if not is_tagged(update.message, context.bot):
-        await _read(update, context, update.message.text)
-        return
-    _, person = await _require_person(update)
     if text := without_tags(update.message, context.bot):
-        await _read(update, context, text, must_answer=True)
+        await _read(update, context, sender, text)
     else:
-        await Speaker(update.effective_chat, context).say(person, ONLY_TAGGED)
+        text = ONLY_TAGGED_FOR_COOK if isinstance(sender.person, Cook) else ONLY_TAGGED
+        await _say_fixed(update, sender, text)
 
 
 async def voice_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not _is_from_a_person(update):
+    sender = await _find_sender(update, context)
+    if sender is None:
         return
-    must_answer = is_tagged(update.message, context.bot)
-    if must_answer:
-        await _require_person(update)
-    person, key_terms = await _find_voice_sender(update.effective_chat.id, update.effective_user.id)
-    if person is None:
-        return
-    speaker = Speaker(update.effective_chat, context)
-    voice = update.message.voice
+    person, speaker, voice = sender.person, sender.speaker, update.message.voice
     if voice.file_size is None:
         await speaker.say(person, VOICE_WITHOUT_SIZE)
         return
@@ -80,39 +89,72 @@ async def voice_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     try:
         audio = await _download(voice)
-        text = await speaker.sarvam.transcribe(audio, key_terms) if audio else ""
+        text = (
+            await speaker.sarvam.transcribe(audio, await _list_key_terms(person)) if audio else ""
+        )
     except SarvamUnavailable as error:
-        await _say_sarvam_failed(update, context, error, must_answer)
+        await _say_sarvam_failed(update, context, sender, error)
         return
     if not text:
         await speaker.say(person, VOICE_NOT_CLEAR)
         return
-    await _read(update, context, text, must_answer)
+    await _read(update, context, sender, text)
 
 
-async def _require_person(update: Update) -> tuple[Household, Person]:
-    """Return the flat and who tagged Saarthi. Raise Refused if they have not joined."""
-    async with get_session_factory()() as session:
-        repo, user_id = HouseholdRepository(session), update.effective_user.id
-        household = await require(repo, update.effective_chat.id, user_id, Action.ASK_QUESTIONS)
-        return household, await repo.find_person(household.id, user_id)
+@dataclass
+class _Sender:
+    """Who wrote a message that Saarthi reads."""
+
+    person: Person
+    household: Household
+    speaker: Speaker
+    must_answer: bool  # also if the message has no request
 
 
-def _is_from_a_person(update: Update) -> bool:
-    """Ignore bots, forwarded messages, and people who write in the name of a channel."""
-    user, message = update.effective_user, update.message
-    is_from_elsewhere = message.sender_chat or message.forward_origin or message.via_bot
-    return user is not None and not user.is_bot and not is_from_elsewhere
+async def _find_sender(update: Update, context: ContextTypes.DEFAULT_TYPE) -> _Sender | None:
+    """Return who wrote this message, or None if Saarthi does not read it.
+
+    Raise Refused if the person must hear why: in a private chat, or after tagging Saarthi.
+    """
+    chat_id, user = update.effective_chat.id, update.effective_user
+    if _is_anonymous_admin(update) and is_tagged(update.message, context.bot):
+        raise Refused(ANONYMOUS)
+    if user is None or user.is_bot or update.message.sender_chat:
+        return None
+    is_from_elsewhere = bool(update.message.forward_origin or update.message.via_bot)
+    if is_from_elsewhere and not is_private(chat_id):
+        return None
+    must_answer = is_private(chat_id) or is_tagged(update.message, context.bot)
+    async with get_session_factory().begin() as session:
+        repo = HouseholdRepository(session)
+        if must_answer:
+            household, person = await require_person(repo, chat_id, user.id, Action.ASK_QUESTIONS)
+        else:
+            household = await repo.find_household(chat_id)
+            person = await repo.find_flatmate(household.id, user.id) if household else None
+    if person is None:
+        return None
+    speaker = Speaker.for_flat(context.application, household)
+    if is_from_elsewhere:
+        await speaker.say(person, FORWARDED)
+        return None
+    return _Sender(person, household, speaker, must_answer)
+
+
+def _is_anonymous_admin(update: Update) -> bool:
+    """Telegram then says that the group itself has written the message."""
+    writer = update.message.sender_chat
+    return writer is not None and writer.id == update.effective_chat.id
 
 
 async def _read(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, message: str, must_answer: bool = False
+    update: Update, context: ContextTypes.DEFAULT_TYPE, sender: _Sender, message: str
 ) -> None:
-    """Give a message to the agent, and tell the group what changed after it is saved.
+    """Give a message to the agent, and tell the flat what changed after it is saved.
 
-    With `must_answer`, a message without any request is a question to Saarthi.
+    If it must be answered, a message without any request is a question to Saarthi.
     """
-    chat = update.effective_chat
+    chat, speaker, person = update.effective_chat, sender.speaker, sender.person
 
     async def show_typing() -> None:
         try:
@@ -122,75 +164,98 @@ async def _read(
 
     try:
         result = await read_message(
-            context.bot_data["chat_model"], chat.id, update.effective_user.id, message, show_typing
+            speaker.chat_model, person, message, show_typing, save_cook_news
         )
     except SarvamUnavailable as error:
-        await _say_sarvam_failed(update, context, error, must_answer)
-        return
-    if result is None:
+        await _say_sarvam_failed(update, context, sender, error)
         return
     context.chat_data["sarvam_is_down"] = False
-    speaker = Speaker(chat, context)
-    await speaker.post_update(result.update, result.sender)
+    await speaker.post_update(result.update, person)
     if result.reply:
-        await speaker.tell(result.sender, result.reply)
+        await speaker.tell(person, result.reply)
     refusals = that_fit(result.refusals, MAX_REFUSALS_LENGTH)
     if refusals:
         text = " ".join(refusals)
-        await speaker.say(result.sender, text[0].lower() + text[1:])
+        await speaker.say(person, text[0].lower() + text[1:])
     if result.is_incomplete or len(refusals) < len(result.refusals):
-        await speaker.say(result.sender, LIST_MAY_BE_INCOMPLETE)
-    if must_answer and result.did_nothing:
+        is_cook = isinstance(person, Cook)
+        await speaker.say(person, MAY_HAVE_MISSED if is_cook else LIST_MAY_BE_INCOMPLETE)
+    if sender.must_answer and result.did_nothing:
         await show_typing()
-        await _answer(update, context, message)
+        await _answer(update, context, sender, message)
 
 
-async def _answer(update: Update, context: ContextTypes.DEFAULT_TYPE, question: str) -> None:
+async def _answer(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, sender: _Sender, question: str
+) -> None:
     """Let Sarvam answer with facts about the flat. No database is open while it writes."""
-    speaker = Speaker(update.effective_chat, context)
-    household, person = await _require_person(update)
-    async with get_session_factory().begin() as session:
-        facts = await collect_facts(session, household, person, speaker.shop)
+    speaker, person = sender.speaker, sender.person
     try:
-        answer = await write_answer(speaker.chat_model, facts.text, person.name, question)
-    except SarvamUnavailable as error:
-        await _say_sarvam_failed(update, context, error, must_answer=True)
+        async with get_session_factory().begin() as session:
+            facts = await collect_facts(session, sender.household, person, speaker.shop)
+    except Exception as error:  # somebody who tagged Saarthi always hears something
+        logger.error("The facts for an answer failed: %s", type(error).__name__)
+        await _say_fixed(update, sender, NOT_ANSWERED_NOW)
         return
+    try:
+        answer = await write_answer(speaker.chat_model, facts.text, person, question)
+    except SarvamUnavailable as error:
+        await _say_sarvam_failed(update, context, sender, error)
+        return
+    message_id = update.message.message_id
     if has_only_known_amounts(answer, facts.text, question):
-        await speaker.answer(person, answer, update.message.message_id)
+        is_sent = await speaker.answer(person, answer, message_id)
     else:
         logger.warning("An answer had an amount that is not in the facts")
-        await speaker.post(facts.write_amounts())
+        if isinstance(person, Cook):
+            is_sent = await speaker.say(person, NO_MONEY_HERE)
+        else:
+            is_sent = await speaker.post(facts.write_amounts(), reply_to=message_id)
+    if not is_sent:
+        await speaker.answer_later(person)
+
+
+async def _say_fixed(update: Update, sender: _Sender, english: str) -> None:
+    """Answer with a text that no model wrote, but in the language of the person.
+
+    It is a reply, so in a group with topics it is in the topic of the question.
+    """
+    speaker, person = sender.speaker, sender.person
+    words = await put_in_words(speaker.chat_model, english, person.language)
+    text = f"{person.name}, {words}"
+    if not await speaker.answer(person, text, update.message.message_id):
+        await speaker.answer_later(person)
 
 
 async def _say_sarvam_failed(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
+    sender: _Sender,
     error: SarvamUnavailable,
-    must_answer: bool,
 ) -> None:
-    """Tell the group that a message was not read.
+    """Tell the chat that a message was not read.
 
     An outage is only announced once until Sarvam works again, so that Saarthi does not answer
-    every normal message with an error. But somebody who tagged Saarthi always hears it.
+    every normal message with an error. But the cook, and who tagged Saarthi, always hear it.
     """
+    speaker, person, is_down = sender.speaker, sender.person, not isinstance(error, UnusableAnswer)
     was_down = context.chat_data.get("sarvam_is_down", False)
-    context.chat_data["sarvam_is_down"] = not isinstance(error, UnusableAnswer)
-    if isinstance(error, UnusableAnswer):
-        await update.message.reply_text(NOT_READ)
-    elif must_answer or not was_down:
-        await update.effective_chat.send_message(SARVAM_IS_DOWN)
+    context.chat_data["sarvam_is_down"] = is_down
+    text = SARVAM_IS_DOWN if is_down else NOT_READ
+    if not sender.must_answer:
+        if not (is_down and was_down):
+            await update.message.reply_text(text)
+        return
+    if isinstance(person, Cook) and not is_down:
+        text = await put_in_words(speaker.chat_model, text, person.language)
+    if not await speaker.answer(person, text, update.message.message_id):
+        await speaker.answer_later(person)
 
 
-async def _find_voice_sender(group_id: int, user_id: int) -> tuple[Person | None, list[str]]:
-    """Return who sent a voice note, and names that help Sarvam to understand it."""
+async def _list_key_terms(person: Person) -> list[str]:
+    """Return names that help Sarvam to understand a voice note."""
     async with get_session_factory()() as session:
-        repo = HouseholdRepository(session)
-        household = await repo.find_household(group_id)
-        person = await repo.find_person(household.id, user_id) if household else None
-        if person is None:
-            return None, []
-        return person, await repo.list_key_terms(household.id)
+        return await HouseholdRepository(session).list_key_terms(person.household_id)
 
 
 async def _download(voice: Voice) -> bytes:

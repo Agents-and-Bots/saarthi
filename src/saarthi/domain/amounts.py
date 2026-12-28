@@ -30,6 +30,18 @@ def combine_amounts(
     return second if first_unit == second_unit and second_size > first_size else first
 
 
+def describe_packs(packs: int, amount: Decimal, unit: str) -> str:
+    """Return what is in the stock, such as "2 x 500 g", "1 x 5 kg" or "3 packs"."""
+    if unit == "pack":
+        return "1 pack" if packs == 1 else f"{packs} packs"
+    for large, (base, factor) in _BASE_UNITS.items():
+        if unit == base and factor > 1 and amount >= factor:
+            amount, unit = amount / factor, large
+    if unit == "piece" and amount != 1:
+        unit = "pieces"
+    return f"{packs} x {amount.normalize():f} {unit}"
+
+
 def describe_amount(quantity: Decimal | None, unit: str | None) -> str:
     """Return ", 5 kg" to put after a name, or nothing if there is no amount."""
     return "" if quantity is None else f", {quantity.normalize():f} {unit}"

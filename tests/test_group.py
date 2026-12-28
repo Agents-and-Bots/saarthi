@@ -2,11 +2,12 @@
 
 import pytest
 
-from saarthi.bot.group import GROUP_ONLY, NEEDS_ADMIN
+from saarthi.bot.access import NOT_A_COOK
+from saarthi.bot.group import NEEDS_ADMIN
 from saarthi.db.models import Cart, CartItem, Cook, Household, Member, RecurringStaple
 from tests.fake_sarvam import add
 from tests.fake_telegram import AMAN, BELA, BOT, CHARU, DIDI, GROUP, FakeTelegram, person
-from tests.helpers import ask_for, buy, item_states, rows, rows_in_group
+from tests.helpers import add_cook, ask_for, buy, item_states, rows, rows_in_group
 
 NEW_GROUP = -1000100
 
@@ -58,13 +59,13 @@ async def test_start_twice_keeps_one_flat(flat: FakeTelegram) -> None:
 @pytest.mark.parametrize("text", ["/start", "/stock", "hello"])
 async def test_private_chat_creates_nothing(telegram: FakeTelegram, text: str) -> None:
     await telegram.write(AMAN, text, chat=AMAN["id"])
-    assert [message["text"] for message in telegram.sent] == [GROUP_ONLY]
+    assert [message["text"] for message in telegram.private] == [NOT_A_COOK]
     assert await rows(Household) == []
 
 
 async def test_starting_the_bot_in_private_creates_nothing(telegram: FakeTelegram) -> None:
     await telegram.change_bot_status("kicked", "member", chat=AMAN["id"])
-    assert telegram.sent == []
+    assert telegram.log == []
     assert await rows(Household) == []
 
 
@@ -94,7 +95,7 @@ async def test_group_id_change_keeps_the_flat(flat: FakeTelegram, old_first: boo
     assert household.telegram_group_id == NEW_GROUP
     assert [m.name for m in await rows(Member)] == ["Aman", "Bela"]
     await flat.write(BELA, "/staples", chat=NEW_GROUP)
-    assert "Jaggery" in flat.last_text
+    assert "jaggery" in flat.last_text
 
 
 async def test_group_used_before_the_id_change_is_announced(flat: FakeTelegram) -> None:
@@ -106,7 +107,7 @@ async def test_group_used_before_the_id_change_is_announced(flat: FakeTelegram) 
     await flat.change_bot_status("left", "administrator", chat=NEW_GROUP)
     await flat.tap(BELA, "join", chat=NEW_GROUP)
     await flat.tap(CHARU, "join", chat=NEW_GROUP)
-    await flat.tap(BELA, f"cook:yes:{DIDI['id']}", chat=NEW_GROUP)
+    await add_cook(flat, BELA, DIDI, NEW_GROUP)
 
     await _new_group_message(flat)
     await _old_group_message(flat)
@@ -126,7 +127,7 @@ async def test_group_used_before_the_id_change_is_announced(flat: FakeTelegram) 
 
 async def test_old_group_used_between_the_two_announcements(flat: FakeTelegram) -> None:
     """The empty flat created under the old ID must never replace the real flat."""
-    await flat.tap(AMAN, f"cook:yes:{DIDI['id']}")
+    await add_cook(flat, AMAN, DIDI)
     await flat.write(AMAN, "/staples add Jaggery")
     await flat.write(AMAN, "/staples remove Salt")
     await buy("Rice")
@@ -149,8 +150,8 @@ async def test_old_group_used_between_the_two_announcements(flat: FakeTelegram) 
     assert [c.name for c in await rows(Cook)] == ["Didi"]
     await flat.write(BELA, "/stock", chat=NEW_GROUP)
     common, personal = flat.last_text.split("\n\n")
-    assert "Rice" in common
-    assert "Bela: Milk" in personal
+    assert "rice" in common
+    assert "Bela: milk" in personal
 
 
 async def test_merging_flats_with_different_admins_keeps_the_older_admin(
@@ -161,7 +162,7 @@ async def test_merging_flats_with_different_admins_keeps_the_older_admin(
     await _new_group_message(flat)
     await flat.write(CHARU, "/start")
     await flat.tap(CHARU, "join")
-    await flat.tap(CHARU, f"cook:yes:{DIDI['id']}")
+    await add_cook(flat, CHARU, DIDI)
     assert [m.name for m in await rows(Member) if m.role == "admin"] == ["Aman", "Charu"]
     await _old_group_message(flat)
 

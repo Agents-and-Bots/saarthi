@@ -31,20 +31,25 @@ def _not_wanted(*names: str, **whose: Any) -> tuple[str, dict[str, Any]]:
 
 async def _say(home: FakeTelegram, user: dict[str, Any], message: str, *calls: Any) -> list[str]:
     """Send one message, and return what Saarthi says after it."""
-    count = len(home.sent)
-    home.sarvam.will(list(calls))
-    await home.write(user, message)
-    return home.texts_since(count)
+    return await _say_in_rounds(home, user, message, list(calls))
 
 
 async def _say_in_rounds(
     home: FakeTelegram, user: dict[str, Any], message: str, *rounds: Any
 ) -> list[str]:
     """The same, if Saarthi sends something back to the model. Each round has its own calls."""
-    count = len(home.sent)
+    count, before = len(home.sent), len(home.log)
     home.sarvam.will(*rounds)
     await home.write(user, message)
-    return home.texts_since(count)
+    in_private = home.heard_since(before, user) if user is DIDI else []
+    return in_private + home.texts_since(count)
+
+
+def _removed(user: dict[str, Any], item: str) -> str:
+    """What this person hears after removing an item."""
+    if user is DIDI:
+        return f"[I have removed: {item}.]"
+    return f"{user['first_name']} removed from the list: {item}."
 
 
 async def _on_list() -> list[tuple[str, str]]:
@@ -81,7 +86,7 @@ async def test_cook_can_only_remove_their_own_requests(home: FakeTelegram) -> No
     assert refused == ["Didi, [sorry, you can only remove what you asked for.]"]
     assert ("bread", "common") in await _on_list()
     said, _ = await _say(home, DIDI, "atta mat mangwana", _remove("atta"))
-    assert said == "Didi removed from the list: atta."
+    assert said == "[I have removed: atta.]"
     assert await _on_list() == [("salt", "common"), ("bread", "common")]
 
 
@@ -122,7 +127,7 @@ async def test_removing_twice_says_that_it_is_gone(home: FakeTelegram) -> None:
 
 async def test_everything_that_was_not_done_is_said(home: FakeTelegram) -> None:
     said = await _say(home, DEV, "no milk, no eggs", _not_wanted("milk", "eggs"))
-    assert said == ["Dev, there is no milk on the list. There is no eggs on the list."]
+    assert said == ["Dev, there is no milk on the list. There is no egg on the list."]
 
 
 async def test_very_many_refusals_still_fit_in_telegram(home: FakeTelegram) -> None:
@@ -164,7 +169,7 @@ async def test_model_is_not_sent_to_a_tool_that_it_does_not_have(home: FakeTeleg
 async def test_item_that_is_not_wanted_is_removed(home: FakeTelegram, user: dict[str, Any]) -> None:
     await ask_for(home, DIDI, "atta", "milk")
     said, cart = await _say(home, user, "doodh mat mangwana", _not_wanted("milk"))
-    assert said == f"{user['first_name']} removed from the list: milk."
+    assert said == _removed(user, "milk")
     assert listed(cart, "Common") == ["atta"]
 
 
@@ -241,7 +246,7 @@ async def test_second_removal_is_believed(home: FakeTelegram) -> None:
     seen = len(home.sarvam.model.seen)
     twice = [[_remove("milk"), _remove("eggs")]] * 2
     said = await _say_in_rounds(home, DEV, "no milk and no eggs", *twice)
-    assert said == ["Dev, there is no milk on the list. There is no eggs on the list."]
+    assert said == ["Dev, there is no milk on the list. There is no egg on the list."]
     assert len(home.sarvam.model.seen) == seen + 2  # it was only asked once more
 
 
@@ -249,7 +254,7 @@ async def test_nothing_is_removed_while_one_call_is_sent_back(home: FakeTelegram
     await ask_for(home, DIDI, "atta", "milk")
     both = [_remove("milk"), _remove("eggs")]
     said = await _say_in_rounds(home, DEV, "no milk and no eggs", both, both)
-    assert "Dev, there is no eggs on the list." in said
+    assert "Dev, there is no egg on the list." in said
     assert "Dev removed from the list: milk." in said
     # The model can also forget the milk. Then the group hears that something may be missing.
     await ask_for(home, DIDI, "milk")
@@ -376,7 +381,7 @@ async def test_common_without_a_real_quote_says_nothing(
     await ask_for(home, user, "milk", **FOR_CHARU)
     common = {"ownership": "common", "owner_words": words}
     said = await _say(home, user, "remove the milk", _remove("milk", **common))
-    assert said[0] == f"{user['first_name']} removed from the list: milk (for Charu)."
+    assert said[0] == _removed(user, "milk (for Charu)")
     assert await _on_list() == []
 
 
@@ -388,7 +393,7 @@ async def test_common_that_nobody_said_does_not_lead_to_a_question(
     await ask_for(home, DIDI, "milk")
     guess = {"ownership": "common", "owner_words": "வேண்டாம்"}
     said = await _say(home, user, "பால் வேண்டாம்", _remove("milk", **guess))
-    assert said[0] == f"{user['first_name']} removed from the list: milk."
+    assert said[0] == _removed(user, "milk")
 
 
 async def test_common_that_nobody_said_does_not_choose_the_milk_of_another_person(
@@ -430,7 +435,7 @@ async def test_personal_item_is_not_guessed_next_to_a_similar_one(home: FakeTele
     assert "which one" in question
     assert len(await _on_list()) == 2
     await _say(home, CHARU, "remove the milk", _remove("milk"))  # it is their own
-    assert await _on_list() == [("Amul milk", "common")]
+    assert await _on_list() == [("amul milk", "common")]
 
 
 async def test_other_persons_item_with_only_a_similar_name_is_not_removed(
@@ -593,26 +598,27 @@ async def test_found_and_removed_in_one_message(home: FakeTelegram, remove_first
 
 async def test_extra_item_is_checked_again(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "atta", "mustard oil")
-    assert "Extra item:\n- Salt" in home.last_text
+    assert "Extra item:\n- salt" in home.last_text
     await _say(home, DEV, "remove the oil", _remove("mustard oil"))
     assert "Extra item" not in home.last_text
-    assert ("Salt", "common") not in await _on_list()
+    assert ("salt", "common") not in await _on_list()
 
 
 async def test_removed_item_does_not_come_back_as_the_extra_item(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "atta", "mustard oil", "salt")
     assert "Extra item" not in home.last_text
     await _say(home, DEV, "remove the salt", _remove("salt"))
-    assert "Salt" not in home.last_text
+    assert "salt:" not in home.last_text
 
 
 async def test_extra_item_can_be_removed_by_chat(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "atta", "mustard oil")
     refused = await _say(home, DIDI, "namak mat mangwana", _remove("salt"))
     assert refused == ["Didi, [sorry, you can only remove what you asked for.]"]
-    assert '- "Salt": added by Saarthi to avoid a fee' in home.sarvam.model.seen[-1][0].content
+    # The cook never hears about money, so the model does not know about the fee.
+    assert '- "salt": for the whole flat' in home.sarvam.model.seen[-1][0].content
     said, cart = await _say(home, DEV, "remove the salt", _remove("salt"))
-    assert said == "Dev removed from the list: Salt."
+    assert said == "Dev removed from the list: salt."
     assert "Extra item" not in cart
     await ask_for(home, DIDI, "saffron")
     assert "Extra item" not in home.last_text

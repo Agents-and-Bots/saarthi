@@ -136,13 +136,13 @@ def _make_wish(item: CartItem, flatmates: list[Member], staples: list[RecurringS
     regular = tuple(
         staple.preferred_brand
         for staple in staples
-        if staple.canonical_name == item.canonical_name and staple.preferred_brand
+        if staple.name == item.name and staple.preferred_brand
     )
     if item.owner:
         people, brands = 1, (_brands_of([item.owner]), regular)
     else:
         people, brands = max(1, len(flatmates)), (regular, _brands_of(flatmates))
-    return Wish(item.name, item.canonical_name, item.quantity, item.unit, people, brands)
+    return Wish(item.name, item.quantity, item.unit, people, brands)
 
 
 def _brands_of(people: list[Member]) -> tuple[str, ...]:
@@ -162,7 +162,6 @@ def _missing_regular_items(
     return [
         Wish(
             staple.name,
-            staple.canonical_name,
             Decimal(1),
             "pack",
             people=1,
@@ -223,7 +222,6 @@ def _make_extra(extra: ExtraItem, common_item: CartItem) -> CartItem:
     item = CartItem(
         request=common_item.request,
         name=extra.wish.name,
-        canonical_name=extra.wish.canonical_name,
         recent_check=RecentCheck.CLEAR,
         ownership=Ownership.COMMON,
         is_fee_filler=True,

@@ -6,8 +6,9 @@ from telegram import User
 from saarthi.bot.telegram_tools import clean_name
 from saarthi.db.models import Household, Member
 from saarthi.languages import LANGUAGES
-from tests.fake_telegram import AMAN, BELA, CHARU, DIDI, FakeTelegram, person
-from tests.helpers import rows, rows_in_group
+from saarthi.permissions import COOK_CANNOT_JOIN
+from tests.fake_telegram import AMAN, BELA, CHARU, DIDI, GROUP, FakeTelegram, person
+from tests.helpers import add_cook, rows, rows_in_group
 
 OTHER_GROUP = -200
 JOIN_BUTTON = {"inline_keyboard": [[{"text": "Join", "callback_data": "join"}]]}
@@ -46,9 +47,9 @@ async def test_flatmate_becomes_admin_after_becoming_a_group_admin(telegram: Fak
 
 
 async def test_cook_cannot_join(flat: FakeTelegram) -> None:
-    await flat.tap(AMAN, f"cook:yes:{DIDI['id']}")
-    await flat.tap(DIDI, "join")
-    assert "cook" in flat.last_answer
+    await add_cook(flat, AMAN, DIDI)
+    await flat.tap(DIDI, "join", GROUP)
+    assert flat.last_answer == COOK_CANNOT_JOIN
     assert [m.name for m in await rows(Member)] == ["Aman", "Bela"]
 
 
@@ -101,7 +102,7 @@ async def test_language_buttons_can_be_recovered_without_flooding(telegram: Fake
 
 
 async def test_repeated_join_changes_only_a_message_with_a_join_button(flat: FakeTelegram) -> None:
-    other_button = {"inline_keyboard": [[{"text": "Yes", "callback_data": "cook:yes:50"}]]}
+    other_button = {"inline_keyboard": [[{"text": "Yes", "callback_data": "cookchange:yes:1"}]]}
     await flat.tap(BELA, "join")
     await flat.tap(BELA, "join", reply_markup=other_button)
     assert flat.edits == []
@@ -141,8 +142,9 @@ async def test_language_needs_joining(flat: FakeTelegram) -> None:
 
 @pytest.mark.parametrize(
     "data",
-    ["lang:fr-FR", "lang:hi-IN\n", "lang:", "join:1", "cook:yes:abc", "cook:maybe:50", "x"]
-    + ["cook:yes:99999999999999999999", "cook:yes:५०", "cooklang:50:xx", "cooklang::hi-IN"],
+    ["lang:fr-FR", "lang:hi-IN\n", "lang:", "join:1", "cook:yes:50", "cookchange:yes:abc", "x"]
+    + ["cookchange:maybe:1", "cookchange:yes:५", "cooklang:1:xx", "cooklang::hi-IN"]
+    + ["cookchange:yes:99999999999999999999"],
 )
 async def test_wrong_button_data_changes_nothing(flat: FakeTelegram, data: str) -> None:
     await flat.tap(AMAN, data)

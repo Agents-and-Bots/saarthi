@@ -291,7 +291,8 @@ async def test_priced_cart_that_was_not_sent_is_posted_at_the_start(
     home: FakeTelegram, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _stop_at(monkeypatch, "_send_all", ask_for(home, DIDI, "salt"))
-    assert ((await rows(Cart))[0].stage, home.sent) == ("open", [])
+    assert ((await rows(Cart))[0].stage, home.texts_since(0)) == ("open", [])
+    home.sent.clear()
     await prepare(home.app)
     [message] = home.sent
     assert message["text"].startswith("Practice shop cart: ₹")
@@ -307,8 +308,10 @@ async def test_questions_that_were_not_sent_are_asked_at_the_start(
     await ask_for(home, DIDI, "mustard oil")
     await _stop_at(monkeypatch, "ask_and_post", ask_for(home, DEV, "coffee"))
     home.sent.clear()
+    home.private.clear()
     await prepare(home.app)
-    recent, owner, grocery_list = home.sent
+    [recent] = home.private
+    owner, grocery_list = home.sent
     assert "still needed?" in recent["text"]
     assert owner["text"] == "Dev, is this common (for the whole flat) or personal? coffee"
     assert grocery_list["text"].startswith("Grocery list")

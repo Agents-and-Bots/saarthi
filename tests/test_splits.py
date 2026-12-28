@@ -395,7 +395,7 @@ async def test_cancelled_order_reverses_the_whole_split(
     kinds = [entry.kind for entry in await rows(LedgerEntry)]
     assert kinds == ["order"] * 3 + ["refund"] * 4
     assert "Nobody owes anything for it." in home.last_text
-    await home.write(DIDI, "/balance")
+    await home.write(DEV, "/balance")
     assert "Aman paid ₹540. The shop cancelled it, so nobody pays for it." in home.last_text
 
 

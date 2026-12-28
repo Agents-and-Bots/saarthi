@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, StatementError
 
 from saarthi.db.models import (
@@ -31,10 +31,10 @@ async def _new_flat(repo: HouseholdRepository, group_id: int = -1) -> tuple[Hous
 def _stock_row(household: Household, **changes: Any) -> InventoryItem:
     values: dict[str, Any] = {
         "household_id": household.id,
-        "canonical_name": "milk",
-        "name": "Milk",
-        "quantity": Decimal(1),
-        "pack_size": "1 L",
+        "name": "milk",
+        "packs": 1,
+        "pack_amount": Decimal(1000),
+        "pack_unit": "ml",
         "ordered_by": "Aman",
         "status": "in_stock",
         "last_bought_at": NOW,
@@ -45,9 +45,9 @@ def _stock_row(household: Household, **changes: Any) -> InventoryItem:
 
 async def _buy(repo: HouseholdRepository, household: Household, **changes: Any) -> InventoryItem:
     values: dict[str, Any] = {
-        "name": "Milk",
-        "quantity": Decimal("1.25"),
-        "pack_size": "1 L",
+        "name": "milk",
+        "packs": 2,
+        "pack": (Decimal(500), "ml"),
         "ordered_by": "Aman",
         "bought_at": NOW,
         "expected_days": 2,
@@ -60,15 +60,15 @@ async def test_common_and_personal_stock_do_not_change_each_other(
 ) -> None:
     household, aman = await _new_flat(repo)
     await _buy(repo, household)
-    await _buy(repo, household, owner=aman, quantity=Decimal(3))
-    await _buy(repo, household, name="Doodh", bought_at=NOW + timedelta(days=1), status="in_stock")
+    await _buy(repo, household, owner=aman, packs=3)
+    await _buy(repo, household, packs=4, bought_at=NOW + timedelta(days=1), status="in_stock")
     household_id = household.id
     repo.session.expire_all()  # read the saved values, not the ones in memory
     stock = {owner: item for item, owner in await repo.list_stock(household_id)}
     assert len(stock) == 2
-    assert (stock[None].name, stock[None].quantity) == ("Doodh", Decimal("1.25"))
+    assert (stock[None].name, stock[None].packs) == ("milk", 4)
     assert stock[None].last_bought_at == NOW + timedelta(days=1)
-    assert (stock["Aman"].name, stock["Aman"].quantity) == ("Milk", Decimal(3))
+    assert (stock["Aman"].name, stock["Aman"].packs) == ("milk", 3)
     assert (stock["Aman"].last_bought_at, stock["Aman"].status) == (NOW, "on_the_way")
 
 
@@ -82,8 +82,12 @@ async def test_owner_from_another_flat_is_refused(repo: HouseholdRepository) -> 
 @pytest.mark.parametrize(
     "changes",
     [
-        {"quantity": Decimal(0)},
-        {"quantity": Decimal(-1)},
+        {"packs": 0},
+        {"packs": -1},
+        {"pack_amount": Decimal(0)},
+        {"pack_unit": "kg"},
+        {"name": "Milk"},
+        {"name": "दूध"},
         {"expected_days": 0},
         {"status": "lost"},
         {"owner_member_id": 999},
@@ -138,13 +142,14 @@ async def test_database_refuses_wrong_members(
 
 async def test_database_refuses_repeated_group_cook_and_staple(repo: HouseholdRepository) -> None:
     household, _ = await _new_flat(repo)
-    await repo.set_cook(household.id, 50, "Didi")
+    repo.session.add(Cook(household_id=household.id, telegram_user_id=50, name="Didi"))
     await repo.session.commit()
     household_id = household.id
     for row in (
         Household(telegram_group_id=-1, name="Copy"),
-        Cook(household_id=household_id, telegram_user_id=50, name="Copy"),
-        RecurringStaple(household_id=household_id, canonical_name="salt", name="Copy"),
+        Cook(household_id=household_id, telegram_user_id=50, name="Copy", is_active=False),
+        Cook(household_id=household_id, telegram_user_id=51, name="Second cook"),
+        RecurringStaple(household_id=household_id, name="salt"),
     ):
         repo.session.add(row)
         with pytest.raises(IntegrityError):
@@ -152,13 +157,25 @@ async def test_database_refuses_repeated_group_cook_and_staple(repo: HouseholdRe
         await repo.session.rollback()
 
 
+async def test_a_person_is_the_cook_of_only_one_flat(repo: HouseholdRepository) -> None:
+    household, _ = await _new_flat(repo)
+    other = await repo.get_or_create_household(-2, "Other flat")
+    for one in (household, other):
+        repo.session.add(
+            Cook(household_id=one.id, telegram_user_id=50, name="Didi", is_active=False)
+        )
+    await repo.session.flush()  # they can have been the cook of both
+    for cook in list(await repo.session.scalars(select(Cook))):
+        cook.is_active = True
+    with pytest.raises(IntegrityError):
+        await repo.session.flush()
+
+
 async def test_a_person_is_never_flatmate_and_cook(repo: HouseholdRepository) -> None:
     household, _ = await _new_flat(repo)
-    await repo.set_cook(household.id, 50, "Didi")
+    repo.session.add(Cook(household_id=household.id, telegram_user_id=50, name="Didi"))
     with pytest.raises(ValueError, match="cook"):
         await repo.join_flat(household.id, 50, "Didi", is_group_admin=True)
-    with pytest.raises(ValueError, match="admin"):
-        await repo.set_cook(household.id, 1, "Aman")
 
 
 async def _new_request(repo: HouseholdRepository) -> tuple[Cart, Member, Request]:
@@ -166,7 +183,7 @@ async def _new_request(repo: HouseholdRepository) -> tuple[Cart, Member, Request
     cart = Cart(household_id=household.id, opened_at=NOW)
     repo.session.add(cart)
     await repo.session.flush()
-    request = Request(cart_id=cart.id, source="flatmate", member_id=aman.id, message_text="milk")
+    request = Request(cart_id=cart.id, source="flatmate", member_id=aman.id)
     repo.session.add(request)
     await repo.session.flush()
     return cart, aman, request
@@ -187,9 +204,11 @@ async def test_a_flat_has_one_unfinished_cart(repo: HouseholdRepository, stage: 
 @pytest.mark.parametrize("requesters", ["nobody", "both"])
 async def test_a_request_has_one_requester(repo: HouseholdRepository, requesters: str) -> None:
     cart, aman, _ = await _new_request(repo)
-    cook = await repo.set_cook(cart.household_id, 50, "Didi")
+    cook = Cook(household_id=cart.household_id, telegram_user_id=50, name="Didi")
+    repo.session.add(cook)
+    await repo.session.flush()
     ids = {"member_id": aman.id, "cook_id": cook.id} if requesters == "both" else {}
-    repo.session.add(Request(cart_id=cart.id, source="cook", message_text="milk", **ids))
+    repo.session.add(Request(cart_id=cart.id, source="cook", **ids))
     with pytest.raises(IntegrityError):
         await repo.session.flush()
 
@@ -206,6 +225,12 @@ async def test_a_request_has_one_requester(repo: HouseholdRepository, requesters
         {"unit": "kg"},
         {"recent_check": "maybe"},
         {"request_id": 999},
+        {"name": "दूध"},
+        {"name": "Milk"},
+        {"name": "milk दूध"},
+        {"name": "milk\n"},
+        {"name": "12"},
+        {"name": ""},
     ],
 )
 async def test_database_refuses_wrong_cart_items(
@@ -215,8 +240,7 @@ async def test_database_refuses_wrong_cart_items(
     assert aman.id == 1
     values = {
         "request_id": request.id,
-        "name": "Milk",
-        "canonical_name": "milk",
+        "name": "milk",
         "recent_check": "clear",
         "ownership": "common",
     }

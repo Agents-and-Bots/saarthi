@@ -1,4 +1,4 @@
-"""Matches item names and finds items that were bought recently."""
+"""Gives each item one English name, and finds items that were bought recently."""
 
 import re
 import unicodedata
@@ -12,17 +12,18 @@ from saarthi.domain.schemas import (
     RequestedItem,
 )
 
-# Common Hindi / Hinglish / regional synonyms mapped to canonical English pantry keys
+# Common Hindi, Hinglish and regional names, and the one name that Saarthi saves for each of them.
+# Sarvam translates. This table only makes sure that the same item always gets the same name.
 _SYNONYMS: dict[str, str] = {
     "sarson ka tel": "mustard oil",
     "sarson tel": "mustard oil",
     "tel": "cooking oil",
-    "aata": "whole wheat atta",
-    "atta": "whole wheat atta",
-    "gehu ka atta": "whole wheat atta",
-    "flour": "whole wheat atta",
-    "wheat flour": "whole wheat atta",
-    "whole wheat flour": "whole wheat atta",
+    "aata": "atta",
+    "gehu ka atta": "atta",
+    "whole wheat atta": "atta",
+    "flour": "atta",
+    "wheat flour": "atta",
+    "whole wheat flour": "atta",
     "tamatar": "tomato",
     "tomatoes": "tomato",
     "pyaaz": "onion",
@@ -35,8 +36,7 @@ _SYNONYMS: dict[str, str] = {
     "namak": "salt",
     "chini": "sugar",
     "chawal": "rice",
-    "daal": "toor dal",
-    "dal": "toor dal",
+    "daal": "dal",
     "dahi": "curd",
     "ande": "egg",
     "anda": "egg",
@@ -100,20 +100,80 @@ _SPOILS_SOON = set(
 )
 
 
-def normalize_item_name(raw_name: str) -> str:
-    """Return the name used to match items, so "Eggs" and "ande" are the same item.
+# Words that only look like a plural, and brands.
+_KEEP_THEIR_S = (
+    "fries molasses shoulders lays vicks pampers huggies snickers pringles doritos whiskas"
+)
+# Plurals that the rules in _singular() would get wrong.
+_SINGULARS = {
+    "leaves": "leaf",
+    "loaves": "loaf",
+    "knives": "knife",
+    "shoes": "shoe",
+    "chillies": "chilli",
+    "chilies": "chilli",
+    **{word: word for word in _KEEP_THEIR_S.split()},
+}
 
-    Works for names in any script. A name without letters or numbers becomes empty.
+_STANDARD_NAME = re.compile(r"[a-z0-9 '&.%-]*[a-z][a-z0-9 '&.%-]*")
+
+
+def normalize_item_name(raw_name: str) -> str:
+    """Return the standard name of an item, in small letters and singular.
+
+    So "Eggs" and "ande" are the same item. This is the name that is saved and shown. A name that
+    is not in English stays in its own script, see is_standard_name(). A name without letters or
+    numbers becomes empty.
     """
-    cleaned = plain_words(raw_name)
+    cleaned = _clean(raw_name)
     if cleaned in _SYNONYMS:
         return _SYNONYMS[cleaned]
-    if cleaned.endswith("es") and cleaned[:-2] in _SYNONYMS:
-        return _SYNONYMS[cleaned[:-2]]
-    if cleaned.endswith("s") and len(cleaned) > 3 and not cleaned.endswith("ss"):
-        singular = cleaned[:-1]
-        return _SYNONYMS.get(singular, singular)
-    return cleaned
+    first_words, space, last_word = cleaned.rpartition(" ")
+    name = first_words + space + _singular(last_word)
+    return _SYNONYMS.get(name, name)
+
+
+def is_standard_name(name: str) -> bool:
+    """Check that a name has only English letters, numbers and simple signs."""
+    return _STANDARD_NAME.fullmatch(name) is not None
+
+
+def _clean(text: str) -> str:
+    """Return the words in small letters, with only the signs that belong to a name.
+
+    "Jalapeño" becomes "jalapeno". Kept are the signs in "lay's", "1.5", "2%" and "m & m".
+    """
+    text = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFKD", text))  # accents
+    text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
+    text = "".join(character for character in text if unicodedata.category(character) != "Cf")
+    kept = "".join(
+        character
+        if unicodedata.category(character)[0] in "LMN" or _belongs_to_name(text, position)
+        else " "
+        for position, character in enumerate(text)
+    )
+    return " ".join(kept.replace("&", " & ").split()).strip("& ")
+
+
+def _belongs_to_name(text: str, position: int) -> bool:
+    sign, before, after = text[position], text[:position][-1:], text[position + 1 :][:1]
+    if sign == "'":
+        return before.isalpha() and after.isalpha()
+    if sign == ".":
+        return before.isdigit() and after.isdigit()
+    return sign == "&" or (sign == "%" and before.isdigit())
+
+
+def _singular(word: str) -> str:
+    if word in _SINGULARS:
+        return _SINGULARS[word]
+    if len(word) < 4 or not word.endswith("s") or word.endswith(("ss", "us", "is", "'s")):
+        return word
+    if word.endswith(("ries", "dies")):  # berries and candies, but not cookies
+        return f"{word[:-3]}y"
+    if word.endswith(("oes", "ches", "shes", "sses", "xes")):
+        return word[:-2]
+    return word[:-1]
 
 
 def plain_words(text: str) -> str:
@@ -135,10 +195,7 @@ def item_words(text: str) -> set[str]:
 
 def spoils_soon(name: str) -> bool:
     words = item_words(name) | set(plain_words(name).split())
-    words |= set(normalize_item_name(name).split())
-    # normalize_item_name() leaves "mangoe" from "mangoes", and "berrie" from "berries".
-    words |= {re.sub("ie$", "y", word) for word in words} | {word.rstrip("e") for word in words}
-    return bool(words & _SPOILS_SOON)
+    return bool((words | set(normalize_item_name(name).split())) & _SPOILS_SOON)
 
 
 def names_match(first: str, second: str) -> bool:
@@ -167,10 +224,10 @@ def _find_purchase(name: str, newest_first: list[InventorySnapshot]) -> Inventor
     """Return the purchase with this exact name, or else the newest one with a similar name."""
     key = normalize_item_name(name)
     for item in newest_first:
-        if normalize_item_name(item.canonical_name) == key:
+        if normalize_item_name(item.name) == key:
             return item
     for item in newest_first:
-        if names_match(name, item.canonical_name) or names_match(name, item.display_name):
+        if names_match(name, item.name):
             return item
     return None
 
@@ -211,15 +268,11 @@ def check_recent_inventory(
         duplicates.append(
             DuplicateHit(
                 requested_name=req.name,
-                inventory_display_name=existing.display_name,
+                inventory_name=existing.name,
                 days_since_purchase=elapsed_days,
-                quantity_bought=existing.quantity,
-                unit=existing.unit,
+                amount_bought=existing.amount,
                 order_item_id=existing.order_item_id,
-                message=(
-                    f"{existing.display_name} ({existing.quantity:g} {existing.unit}) "
-                    f"was already delivered {day_label}."
-                ),
+                message=f"{existing.name} ({existing.amount}) was already delivered {day_label}.",
             )
         )
 

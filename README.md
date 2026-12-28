@@ -2,7 +2,7 @@
 
 **A Telegram helper for shared flats: order groceries in any language, avoid buying things twice, pay less, and split the cost fairly.**
 
-Your flatmates, your cook and Saarthi share one Telegram group. The cook sends a text or voice note when something runs out. Saarthi checks whether it was bought recently, compares **Zepto** and **Swiggy Instamart**, and posts the cart in the group. Anyone can add common or personal items. This week's buyer places the order, and Saarthi keeps track of who owes what until you settle on the weekend. Tag Saarthi to ask it a question.
+Your flatmates and Saarthi share one Telegram group. The cook is not in the group: they write to Saarthi in a private chat, and send a text or voice note when something runs out. Saarthi checks whether it was bought recently, compares **Zepto** and **Swiggy Instamart**, and posts the cart in the group. Anyone can add common or personal items. This week's buyer places the order, and Saarthi keeps track of who owes what until you settle on the weekend. Tag Saarthi to ask it a question.
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
@@ -23,7 +23,7 @@ Everything happens in **Telegram chat**. There are no phone calls and no extra a
 ## What It Does
 
 ### 1. The cook asks in chat
-The admin adds the cook to the group using their phone number or Telegram account. The cook then sends text or voice notes in their own language. If an item was bought recently, Saarthi asks the cook to look again before adding it.
+The admin sends `/cook` in the group and forwards the link to the cook. The cook opens it, chooses a language, and the admin confirms them in the group. The cook then sends text or voice notes in their own language. If an item was bought recently, Saarthi asks the cook to look again before adding it.
 
 ### 2. Flatmates order together
 The cart is posted in the group so anyone can add something before it is ordered. Flatmates can also start an order themselves.
@@ -46,7 +46,7 @@ Every Sunday, Saarthi combines all the splits into a few payments and posts who 
 
 ```mermaid
 flowchart TD
-    Cook["Cook sends a text or voice note"] --> Recent{"Bought recently?"}
+    Cook["Cook writes to Saarthi in private"] --> Recent{"Bought recently?"}
     Mate["Flatmate asks in the group"] --> Recent
     Recent -->|"Yes"| Again["Ask them to check again"]
     Again -->|"Still needed"| Owner{"Common or personal?"}
@@ -146,7 +146,7 @@ uv run saarthi all
 
 The tests use a pretend Telegram, a pretend Sarvam, a practice shop and a temporary database. They never contact a real service.
 
-The database is the file `saarthi.db`. There are no database updates yet, so **delete an old `saarthi.db`** after the tables have changed, as they did for approving splits and for the name of the address. Everything saved in it is lost, also what people still owe, so settle first.
+The database is the file `saarthi.db`. There are no database updates yet, so **delete an old `saarthi.db`** after the tables have changed, as they did for the private chat of the cook and for the English item names. Everything saved in it is lost, also what people still owe, so settle first.
 
 ### Choose a Shop
 
@@ -173,7 +173,8 @@ Each flatmate sends `/connect`, signs in on the shop's own page, says in the gro
 2. Start the bot, add it to a Telegram group and make it a group admin.
 3. Tap **Join**. The first Telegram group admin who joins becomes the Saarthi admin.
 4. Send `/connect` to connect a shop account. This week's buyer needs one, because their account is used for the prices.
-5. Ask for groceries by text or voice note (up to 30 seconds), in any supported language.
+5. Send `/cook` and forward the link to the cook. The link works once, for 24 hours. The cook opens it, taps **Start** and chooses a language. Then the admin taps **Yes** in the group.
+6. Ask for groceries by text or voice note (up to 30 seconds), in any supported language.
 
 | Write or say | What Saarthi does |
 | :--- | :--- |
@@ -188,11 +189,17 @@ Each flatmate sends `/connect`, signs in on the shop's own page, says in the gro
 
 Saarthi's questions also have buttons, and each personal item has a **Not mine** button. A list closes after 24 hours.
 
-**Asking Saarthi.** Flatmates and the cook can tag Saarthi and ask it anything. A message with a request is handled as usual. Any other message gets an answer.
+**The cook.** Saarthi knows the cook by their Telegram account, not by a phone number. The cook writes only in the private chat, and does not need to tag Saarthi. Saarthi asks its questions there too, by text and voice note, and then posts in the group what the cook asked for. The private chat never shows prices, payment links, splits, who owes what, or the address. Saarthi does not work for anybody else in a private chat.
+
+**Changing the cook.** Any flatmate can send `/cook` and forward the new link. When the new person has opened it, **every flatmate must tap Approve**, also the one who suggested them. One **No** stops the change. Until everyone has approved, the old cook stays. Only the first cook is confirmed by the admin alone.
+
+**One language in the database.** Each item is saved with one English name, in small letters and singular: *"doodh"* and *"दूध"* are both `milk`. Sarvam translates, and code checks that the name has only English letters, numbers and simple signs. If the name is still not in English the second time, Saarthi asks for another word. The stock has the number of packs and the size of a pack in `g`, `ml` or `piece`. Messages are not saved. Saarthi still answers each person in their own language.
+
+**Asking Saarthi.** Flatmates can tag Saarthi and ask it anything, and the cook can ask in the private chat. A message with a request is handled as usual. Any other message gets an answer.
 
 - For a question about the flat, Sarvam gets facts that code reads from the database: names, the list, the buyer, the short name of the address, stock, orders, splits and who owes what. If the answer is not in them, Saarthi should say that it does not know. For other questions, such as a recipe, Sarvam uses what it knows.
 - While it answers, Saarthi cannot change anything. It only says which button or command to use.
-- Code checks every rupee amount in the answer. If one is not in the facts or in the question, Saarthi sends the saved amounts instead.
+- Code checks every amount in the answer that has a currency, such as *"₹105"*, *"105 rupees"* or *"Rs 105"*. If one is not in the facts or in the question, Saarthi sends the saved amounts instead.
 - Saarthi only knows a short name of the address, such as "Home". A name that could be a real address, for example because it has a number in it, is not saved, not shown and not sent to Sarvam.
 - People who have not joined are asked to tap **Join**. Their question is not sent to Sarvam.
 
@@ -243,10 +250,10 @@ If you ask for the same item again with another amount, the new amount counts. I
 | `/buyer` | Shows this week's buyer and the next turns, with a button to change the buyer | Everyone. Only flatmates can change the buyer. |
 | `/balance` | Shows who owes what, the open payments and the newest orders, and posts the splits that wait for an approval again | Everyone. Only flatmates can approve or change a split, and only the payer and the receiver can tap the buttons of a payment. |
 | `/leave` | Leaves the flat, after everything is approved and settled | Flatmates |
-| `/cook` (as a reply to the cook's message) | Adds the cook | Admin |
+| `/cook` | Makes a link for a new cook, or shows the open question about a new cook again | Admin for the first cook, then every flatmate |
 | `/stock` | Shows common and personal stock | Everyone |
 | `/staples` | Shows the regular items | Everyone |
-| `/staples add <name>`, `/staples remove <name>` | Changes the regular items | Admin |
+| `/staples add <name>`, `/staples remove <name>` | Changes the regular items. The name must be in English letters. | Admin |
 
 ### Project Layout
 
@@ -259,6 +266,7 @@ src/saarthi/
 ├── orders.py         # The steps from the buyer's yes to an order, so that it is never sent twice
 ├── splits.py         # The split of an order: corrections, the approval, refunds and cancelled orders
 ├── settling.py       # Rules of the settlement: who pays whom, and when a debt is settled
+├── cooks.py          # Rules of the cook: the link, and who must approve a new cook
 ├── savings.py        # Counts what the flat saved
 ├── leaving.py        # What must be settled before someone leaves, and what happens then
 ├── stock.py          # Puts ordered items into the stock, moves corrected ones, and takes cancelled ones out
@@ -280,6 +288,8 @@ src/saarthi/
 ├── bot/              # Telegram messages, commands, buttons and the timer
 │   ├── tagging.py    # Finds out if a message tags Saarthi
 │   ├── facts.py      # Collects what Saarthi may say about the flat
+│   ├── cook.py       # The link, the private chat of the cook, and changing the cook
+│   ├── cook_news.py  # Tells the cook and the group what happened
 │   └── ...
 ├── db/               # Tables, database connection, and reading and saving data
 ├── domain/           # Item names, amounts, the recent-order check, and who pays what
@@ -307,15 +317,19 @@ The bot can set up a flat, read requests by text and voice note, ask its questio
 - It understands common pack sizes only. If a size is not clear, the item is shown as not found. If an amount would need more than 20 packs, the cart says that it is too large. An amount in pieces is turned into a weight with rough numbers, such as 100 g for an onion.
 - How long a purchase lasts is a rough guess, from the size of the packs and the number of flatmates.
 - An item cannot be removed once its order waits for payment. Saarthi then says that it is too late.
+- If a name is translated wrongly or in two ways, such as "curd" and "yoghurt", Saarthi takes them for two items. Any flatmate can remove the wrong one.
+- If Saarthi cannot send the cook a private message, for example because they blocked it, it says so once in the group. Its questions wait until the cook writes again.
+- The short messages that open after a tap on a button are always in English, also for the cook.
+- Saarthi does not read a message again after somebody has edited it.
 - When somebody tags Saarthi, it does not know earlier questions and answers, or the text of the message they reply to. So each question must say what it is about.
 - Saarthi does not read photos, or the text under a photo, also not with a tag.
-- Code only checks the rupee amounts in an answer. It does not notice a correct amount next to the wrong name, an amount in words, or a wrong name or date. `/balance`, `/buyer` and `/stock` always show what is saved.
+- Code only checks the rupee amounts in an answer. It does not notice a number without a currency, a correct amount next to the wrong name, an amount in words, or a wrong name or date. `/balance`, `/buyer` and `/stock` always show what is saved.
 - An answer with a price that is not saved, such as *"about ₹300"* for saffron, is not sent either.
 - In a large flat, the facts for an answer are shortened. They then say how many lines are missing.
 - If Telegram refuses the message *"Dev removed from the list: milk"*, it is not sent again. The new list still shows that the milk is gone.
 - If a flatmate's name is part of an item's name, such as *"rose water"* when Rose lives in the flat, Saarthi asks who the item is for, unless somebody wants it for themselves or for another flatmate.
 - A word such as "not" near a flatmate's name also counts if it belongs to something else, as in *"no milk, shampoo for Charu"*. Saarthi then asks who the shampoo is for.
-- One message cannot remove an item and add the same item again, for example *"remove Charu's milk and add milk for me"*. Saarthi then only removes it, and says so.
+- One message cannot remove an item and add the same item again, for example *"remove Charu's milk and add milk for me"*. Saarthi then only removes it. It says that nothing was added only if the message names an owner, or if the removed item belongs to somebody. In the other cases, the new list shows it.
 - Saarthi does not remember its question which item to remove. So the answer must name the item again, such as *"remove Charu's milk"*.
 - It cannot match a name written in two scripts, such as "Charu" and "चारू", so it asks who the item is for, or which item to remove.
 - It trusts the agent about who an item is for, unless the quoted words name another flatmate or have a word such as "not". So a wrong answer about *"for everyone"* or *"for me"* is not noticed by code. The cart and the split show who each item is for, and any flatmate can correct it.

@@ -243,7 +243,6 @@ def _copy(item: CartItem, order_id: int, discount: int, people: int) -> OrderIte
     return OrderItem(
         order_id=order_id,
         name=item.name,
-        canonical_name=item.canonical_name,
         ownership=item.ownership,
         owner=item.owner,
         owner_name=item.owner.name if item.owner else None,
@@ -256,7 +255,7 @@ def _copy(item: CartItem, order_id: int, discount: int, people: int) -> OrderIte
         packs=item.packs,
         price_paise=item.price_paise,
         discount_paise=discount,
-        expected_days=days_it_lasts(item.canonical_name, item.pack_size, item.packs, people),
+        expected_days=days_it_lasts(item.name, item.pack_size, item.packs, people),
     )
 
 
@@ -270,17 +269,14 @@ async def _move_rest(
     """
     await session.flush()
     carts = CartRepository(session)
-    keys = {(copy.canonical_name, copy.listed_owner_id) for copy in ordered}
+    keys = {(copy.name, copy.listed_owner_id) for copy in ordered}
     items = await carts.list_items(cart)
     rest = [
         item
         for item in items
         if is_on_list(item)
         and not item.is_fee_filler
-        and not (
-            item.ownership != Ownership.UNKNOWN
-            and (item.canonical_name, item.owner_member_id) in keys
-        )
+        and not (item.ownership != Ownership.UNKNOWN and (item.name, item.owner_member_id) in keys)
     ]
     if not rest:
         return None
@@ -294,7 +290,6 @@ async def _move_rest(
                 source=request.source,
                 member=request.member,
                 cook=request.cook,
-                message_text=request.message_text,
             )
             for item in staying:
                 item.request = copy

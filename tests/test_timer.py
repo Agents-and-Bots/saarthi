@@ -107,7 +107,10 @@ async def test_flat_with_a_problem_is_not_blocking(home: FakeTelegram, time: Clo
     time.forward(days=7)
     async with home.app.update_processor.alone_in([GROUP]):
         looking = asyncio.create_task(home.tick())
-        await asyncio.sleep(0.2)
+        async with asyncio.timeout(10):
+            while len(home.sent) < 2:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)  # the busy flat would have had its messages by now
         assert [message["chat_id"] for message in home.sent] == [OTHER_GROUP] * 2
         assert not looking.done()
     await looking
@@ -230,7 +233,7 @@ async def test_flat_that_writes_or_taps_is_looked_at_again_at_once(
     if does == "writes":
         await home.write(person(60, "Stranger"), "hello")
     else:
-        await home.tap(DIDI, "an old button")
+        await home.tap(DEV, "an old button")
     for _ in range(2):
         await home.tick()
     assert looks.count(GROUP) == 6  # and it starts to count from one refusal again

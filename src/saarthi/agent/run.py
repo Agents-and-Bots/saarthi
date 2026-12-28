@@ -10,12 +10,14 @@ from dataclasses import dataclass
 from langchain_core.language_models import BaseChatModel
 from langgraph.graph.state import CompiledStateGraph
 from langsmith.run_helpers import tracing_context
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi.agent.graph import MAX_ROUNDS, build_graph
 from saarthi.agent.prompt import choose_tools, first_messages
 from saarthi.agent.tools import Turn
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
+from saarthi.db.models import Household
 from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import GroceryList, ListUpdate, Person
 from saarthi.sarvam import SarvamUnavailable
@@ -44,41 +46,39 @@ class AgentResult:
 async def _nothing() -> None: ...
 
 
+def _save_nothing_more(session: AsyncSession, sender: Person, update: ListUpdate) -> None: ...
+
+
 async def read_message(
     chat_model: BaseChatModel | None,
-    group_id: int,
-    user_id: int,
+    sender: Person,
     message: str,
     on_tool_use: Callable[[], Awaitable[None]] = _nothing,
-) -> AgentResult | None:
+    before_saving: Callable[[AsyncSession, Person, ListUpdate], None] = _save_nothing_more,
+) -> AgentResult:
     """Let the agent read one message. Everything it did is saved at the end, or nothing is.
 
-    Returns None if the sender is not the cook or an active flatmate: then nothing is sent to
-    Sarvam. Raises SarvamUnavailable if Sarvam does not answer, or UnusableAnswer if
-    its answer is not complete.
+    The caller has checked that the sender is the cook or an active flatmate. Raises
+    SarvamUnavailable if Sarvam does not answer, or UnusableAnswer if its answer is not complete.
     """
     async with get_session_factory().begin() as session:
-        household = await HouseholdRepository(session).find_household(group_id)
-        if household is None:
-            return None
         # Closes a list that is too old. Saved separately, because a database that waits for a save
         # stops all other flats, and Sarvam can take long.
-        await CartRepository(session).find_open_cart(household.id)
+        await CartRepository(session).find_open_cart(sender.household_id)
+    if chat_model is None:
+        raise SarvamUnavailable
     async with get_session_factory().begin() as session:
         people = HouseholdRepository(session)
-        sender = await people.find_person(household.id, user_id)
-        if sender is None:
-            return None
-        if chat_model is None:
-            raise SarvamUnavailable
-
+        sender = await session.get(type(sender), sender.id)
+        household = await session.get(Household, sender.household_id)
         grocery_list = await GroceryList.load(session, household, sender)
         flatmates = await people.list_flatmates(household.id)
-        cooks = await people.list_cooks(household.id)
+        cook = await people.cooks.find_of_flat(household.id)
         turn = Turn(message, grocery_list, flatmates, on_tool_use)
         tools = choose_tools(grocery_list)
-        start = first_messages(message, grocery_list, flatmates, cooks, tools)
+        start = first_messages(message, grocery_list, flatmates, cook, tools)
         update = await _run_graph(build_graph(chat_model, tools), start, turn)
+        before_saving(session, sender, update)
 
     return AgentResult(sender, update, turn.reply, turn.refusals, turn.is_incomplete)
 

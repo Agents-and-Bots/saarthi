@@ -9,7 +9,6 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
-from saarthi.agent.answering import INSTRUCTIONS
 from saarthi.sarvam import SarvamUnavailable
 
 Calls = list[tuple[str, dict[str, Any]]]
@@ -39,6 +38,9 @@ def cut_off(*calls: tuple[str, dict[str, Any]]) -> AIMessage:
 
 def _with_ids(calls: Any) -> list[dict[str, Any]]:
     return [{"name": n, "args": a, "id": f"call-{i}"} for i, (n, a) in enumerate(calls)]
+
+
+FACTS = "\n\nFacts about the flat:\n"  # only in the step that answers questions
 
 
 class ScriptedModel(BaseChatModel):
@@ -73,7 +75,7 @@ class ScriptedModel(BaseChatModel):
         elif "tools" in options:
             self.options = options
             answer = self._think(messages)
-        elif messages[0].content.startswith(INSTRUCTIONS[:40]):
+        elif FACTS in messages[0].content:
             assert options["reasoning_effort"] == "none"
             answer = self._answer(messages)
         else:

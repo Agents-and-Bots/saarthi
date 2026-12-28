@@ -6,22 +6,25 @@ everything at the end, or nothing if an error happens.
 
 from collections.abc import Collection
 from datetime import datetime
-from decimal import Decimal
 
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from saarthi.db.cook_repository import CookRepository
 from saarthi.db.models import (
     LIST_STAGES,
     Cart,
     CartItem,
     CartStage,
     Cook,
+    CookApproval,
+    CookChange,
     Household,
     InventoryItem,
     LedgerEntry,
     Member,
+    News,
     Order,
     OrderItem,
     OrderShare,
@@ -33,23 +36,24 @@ from saarthi.db.models import (
     ShopAccount,
     SplitPerson,
 )
-from saarthi.domain.inventory import normalize_item_name
+from saarthi.domain.amounts import Amount
 from saarthi.permissions import Role
 
 # (name, preferred brand)
 STARTER_STAPLES: list[tuple[str, str | None]] = [
-    ("Salt", "Tata"),
-    ("Toor dal", "Tata Sampann"),
-    ("Poha", "Tata Sampann"),
-    ("Tea", None),
-    ("Detergent", "Surf Excel"),
-    ("Dishwash gel", "Vim"),
+    ("salt", "Tata"),
+    ("toor dal", "Tata Sampann"),
+    ("poha", "Tata Sampann"),
+    ("tea", None),
+    ("detergent", "Surf Excel"),
+    ("dishwash gel", "Vim"),
 ]
 
 
 class HouseholdRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+        self.cooks = CookRepository(session)
 
     # --- The flat ---
 
@@ -91,11 +95,7 @@ class HouseholdRepository:
 
     async def _move_new_people(self, from_id: int, to_id: int) -> None:
         """Move people the other flat does not know yet. What it already knows stays as it is."""
-        cooks = await self.session.scalars(select(Cook).where(Cook.household_id == from_id))
-        for cook in cooks.all():
-            if not await self._knows_person(to_id, cook.telegram_user_id):
-                cook.household_id = to_id
-
+        await self._move_cooks(from_id, to_id)
         members = await self.session.scalars(
             select(Member).where(Member.household_id == from_id).order_by(Member.buyer_order)
         )
@@ -103,7 +103,8 @@ class HouseholdRepository:
             if known := await self.find_member(to_id, member.telegram_user_id):
                 await self._give_everything_to(member.id, known.id)
                 continue
-            if await self.find_cook(to_id, member.telegram_user_id):
+            cook = await self.cooks.find_of_flat(to_id)
+            if cook and cook.telegram_user_id == member.telegram_user_id:
                 member.is_active = False
             if await self.find_admin(to_id):
                 member.role = Role.FLATMATE
@@ -133,8 +134,35 @@ class HouseholdRepository:
             LedgerEntry.to_member_id,
             SettlementPayment.from_member_id,
             SettlementPayment.to_member_id,
+            CookChange.suggested_by_id,
+            CookApproval.member_id,
         ):
             await self._replace(column, old_id, new_id)
+
+    async def _move_cooks(self, from_id: int, to_id: int) -> None:
+        """Move the cooks and the open change of the cook. Of two, the other flat's one counts."""
+        for cook in await self.cooks.list_ever(from_id):
+            is_active, cook.is_active = cook.is_active, False
+            await self.session.flush()  # a flat never has two cooks, also not in between
+            known = await self.cooks.find_ever(to_id, cook.telegram_user_id)
+            if known:
+                await self._replace(Request.cook_id, cook.id, known.id)
+            else:
+                cook.household_id = to_id
+            member = await self.find_member(to_id, cook.telegram_user_id)
+            is_flatmate = member is not None and member.is_active
+            if is_active and not is_flatmate and await self.cooks.find_of_flat(to_id) is None:
+                (known or cook).is_active = True
+            await self.session.flush()
+        if await self.cooks.find_open_change(to_id) is None:
+            await self.session.execute(
+                update(CookChange)
+                .where(CookChange.household_id == from_id)
+                .values(household_id=to_id, is_posted=False)
+            )
+        await self.session.execute(
+            update(News).where(News.household_id == from_id).values(household_id=to_id)
+        )
 
     async def _replace(self, column: InstrumentedAttribute, old_id: int, new_id: int) -> None:
         await self.session.execute(
@@ -175,25 +203,15 @@ class HouseholdRepository:
             .values(household_id=to_id)
         )
 
-    async def _knows_person(self, household_id: int, telegram_user_id: int) -> bool:
-        member = await self.find_member(household_id, telegram_user_id)
-        cook = await self.find_cook(household_id, telegram_user_id)
-        return member is not None or cook is not None
-
     # --- People ---
 
     async def find_role(self, household_id: int, telegram_user_id: int) -> Role:
-        if await self.find_cook(household_id, telegram_user_id):
-            return Role.COOK
-        member = await self.find_member(household_id, telegram_user_id)
-        if member is None or not member.is_active:
-            return Role.VISITOR
-        return Role(member.role)
+        """Return the role in the group. The cook is not part of it, so there they are a visitor."""
+        member = await self.find_flatmate(household_id, telegram_user_id)
+        return Role(member.role) if member else Role.VISITOR
 
-    async def find_person(self, household_id: int, telegram_user_id: int) -> Member | Cook | None:
-        """Return the cook or active flatmate with this Telegram ID, or None for anyone else."""
-        if cook := await self.find_cook(household_id, telegram_user_id):
-            return cook
+    async def find_flatmate(self, household_id: int, telegram_user_id: int) -> Member | None:
+        """Return the active flatmate with this Telegram ID, or None for anyone else."""
         member = await self.find_member(household_id, telegram_user_id)
         return member if member and member.is_active else None
 
@@ -219,7 +237,7 @@ class HouseholdRepository:
         members = await self.session.scalars(
             select(Member).where(Member.household_id == household_id).order_by(Member.buyer_order)
         )
-        return [*members, *await self.list_cooks(household_id)]
+        return [*members, *await self.cooks.list_ever(household_id)]
 
     async def list_leaving_news(self, household_id: int) -> list[Member]:
         """Return the people who left without the group having heard about it."""
@@ -229,12 +247,6 @@ class HouseholdRepository:
             .order_by(Member.id)
         )
         return list(members)
-
-    async def list_cooks(self, household_id: int) -> list[Cook]:
-        cooks = await self.session.scalars(
-            select(Cook).where(Cook.household_id == household_id).order_by(Cook.id)
-        )
-        return list(cooks)
 
     async def find_member(self, household_id: int, telegram_user_id: int) -> Member | None:
         return await self.session.scalar(
@@ -248,18 +260,12 @@ class HouseholdRepository:
             select(Member).where(Member.household_id == household_id, Member.role == Role.ADMIN)
         )
 
-    async def find_cook(self, household_id: int, telegram_user_id: int) -> Cook | None:
-        return await self.session.scalar(
-            select(Cook).where(
-                Cook.household_id == household_id, Cook.telegram_user_id == telegram_user_id
-            )
-        )
-
     async def join_flat(
         self, household_id: int, telegram_user_id: int, name: str, is_group_admin: bool
     ) -> Member:
         """Add a flatmate, or bring them back. The first Telegram group admin becomes the admin."""
-        if await self.find_cook(household_id, telegram_user_id):
+        cook = await self.cooks.find_of_flat(household_id)
+        if cook and cook.telegram_user_id == telegram_user_id:
             raise ValueError("The cook cannot join as a flatmate")
         becomes_admin = is_group_admin and await self.find_admin(household_id) is None
         member = await self.find_member(household_id, telegram_user_id)
@@ -284,35 +290,6 @@ class HouseholdRepository:
         )
         return (highest or 0) + 1
 
-    async def set_cook(self, household_id: int, telegram_user_id: int, name: str) -> Cook:
-        """Make this person a cook. They stop being an active flatmate."""
-        member = await self.find_member(household_id, telegram_user_id)
-        if member is not None:
-            if member.role == Role.ADMIN:
-                raise ValueError("The admin cannot be the cook")
-            member.is_active = False
-        cook = await self.find_cook(household_id, telegram_user_id)
-        if cook is None:
-            cook = Cook(household_id=household_id, telegram_user_id=telegram_user_id)
-            self.session.add(cook)
-        cook.name = name
-        await self.session.flush()
-        return cook
-
-    async def remove_cook(self, household_id: int, telegram_user_id: int) -> None:
-        """Remove a cook. The admin takes over their requests, so no item is lost."""
-        cook = await self.find_cook(household_id, telegram_user_id)
-        if cook is None:
-            return
-        if admin := await self.find_admin(household_id):
-            await self.session.execute(
-                update(Request)
-                .where(Request.cook_id == cook.id)
-                .values(cook_id=None, member_id=admin.id)
-            )
-        await self.session.delete(cook)
-        await self.session.flush()
-
     # --- Stock ---
 
     async def list_stock(self, household_id: int) -> list[tuple[InventoryItem, str | None]]:
@@ -330,8 +307,8 @@ class HouseholdRepository:
         household_id: int,
         *,
         name: str,
-        quantity: Decimal,
-        pack_size: str,
+        packs: int,
+        pack: Amount,
         ordered_by: str,
         bought_at: datetime,
         expected_days: int,
@@ -339,20 +316,19 @@ class HouseholdRepository:
         owner: Member | None = None,
         order_item_id: int | None = None,
     ) -> InventoryItem:
-        """Save the latest purchase of an item. Common and personal stock never mix."""
+        """Save the latest purchase of an item, by its standard name.
+
+        Common and personal stock never mix.
+        """
         if owner is not None and owner.household_id != household_id:
             raise ValueError("The owner must live in this flat")
         owner_id = owner.id if owner else None
-        key = normalize_item_name(name)
-        item = await self.find_stock(household_id, key, owner_id)
+        item = await self.find_stock(household_id, name, owner_id)
         if item is None:
-            item = InventoryItem(
-                household_id=household_id, canonical_name=key, owner_member_id=owner_id
-            )
+            item = InventoryItem(household_id=household_id, name=name, owner_member_id=owner_id)
             self.session.add(item)
-        item.name = name
-        item.quantity = quantity
-        item.pack_size = pack_size
+        item.packs = packs
+        item.pack_amount, item.pack_unit = pack
         item.ordered_by = ordered_by
         item.last_bought_at = bought_at
         item.expected_days = expected_days
@@ -362,12 +338,12 @@ class HouseholdRepository:
         return item
 
     async def find_stock(
-        self, household_id: int, canonical_name: str, owner_id: int | None
+        self, household_id: int, name: str, owner_id: int | None
     ) -> InventoryItem | None:
         return await self.session.scalar(
             select(InventoryItem).where(
                 InventoryItem.household_id == household_id,
-                InventoryItem.canonical_name == canonical_name,
+                InventoryItem.name == name,
                 InventoryItem.owner_member_id == owner_id,
             )
         )
@@ -398,21 +374,16 @@ class HouseholdRepository:
         return await self.session.scalar(
             select(RecurringStaple).where(
                 RecurringStaple.household_id == household_id,
-                RecurringStaple.canonical_name == normalize_item_name(name),
+                RecurringStaple.name == name,
             )
         )
 
     async def add_staple(self, household_id: int, name: str, brand: str | None = None) -> bool:
-        """Add a regular item. Return False if it is already on the list."""
+        """Add a regular item by its standard name. Return False if it is already on the list."""
         if await self._find_staple(household_id, name):
             return False
         self.session.add(
-            RecurringStaple(
-                household_id=household_id,
-                canonical_name=normalize_item_name(name),
-                name=name,
-                preferred_brand=brand,
-            )
+            RecurringStaple(household_id=household_id, name=name, preferred_brand=brand)
         )
         await self.session.flush()
         return True

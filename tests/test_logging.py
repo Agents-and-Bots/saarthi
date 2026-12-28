@@ -69,7 +69,7 @@ async def test_refusal_that_cannot_be_sent_is_logged_in_one_line(
     if action == "command":
         await flat.write(BELA, "/staples add Rice")
     else:
-        await flat.tap(BELA, "cook:yes:50")
+        await flat.tap(BELA, "cookchange:yes:50")
     [record] = caplog.records
     assert record.getMessage().startswith("Forbidden in ")
     assert record.exc_info is None

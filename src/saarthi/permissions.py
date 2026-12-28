@@ -14,14 +14,18 @@ class Role(StrEnum):
     ADMIN = "admin"
     FLATMATE = "flatmate"
     COOK = "cook"
-    VISITOR = "visitor"  # in the group, but has not joined the flat
+    VISITOR = (
+        "visitor"  # in the group, but has not joined the flat. Also the cook, if they are there
+    )
 
 
 class Action(StrEnum):
     JOIN = "join"
     SET_OWN_PREFERENCES = "set_own_preferences"
-    SEE_LISTS = "see_lists"
-    MANAGE_COOK = "manage_cook"
+    SEE_LISTS = "see_lists"  # the stock and the regular items
+    SEE_MONEY = "see_money"
+    ADD_FIRST_COOK = "add_first_cook"  # send the link and confirm the person
+    CHANGE_COOK = "change_cook"  # suggest another one, approve or refuse
     MANAGE_STAPLES = "manage_staples"
     ASK_FOR_ITEMS = "ask_for_items"
     ASK_QUESTIONS = "ask_questions"  # by tagging Saarthi
@@ -41,7 +45,8 @@ _ALLOWED: dict[Action, set[Role]] = {
     Action.JOIN: {Role.VISITOR, Role.FLATMATE, Role.ADMIN},
     Action.SET_OWN_PREFERENCES: {Role.FLATMATE, Role.ADMIN},
     Action.SEE_LISTS: set(Role),
-    Action.MANAGE_COOK: {Role.ADMIN},
+    Action.ADD_FIRST_COOK: {Role.ADMIN},
+    Action.CHANGE_COOK: {Role.FLATMATE, Role.ADMIN},
     Action.MANAGE_STAPLES: {Role.ADMIN},
     Action.ASK_FOR_ITEMS: {Role.COOK, Role.FLATMATE, Role.ADMIN},
     Action.ASK_QUESTIONS: {Role.COOK, Role.FLATMATE, Role.ADMIN},
@@ -52,8 +57,9 @@ _ALLOWED: dict[Action, set[Role]] = {
     Action.CHANGE_BUYER: {Role.FLATMATE, Role.ADMIN},
     Action.CHECK_SPLIT: {Role.FLATMATE, Role.ADMIN},
     Action.SETTLE_NOW: {Role.FLATMATE, Role.ADMIN},
-    # A late refund can also be for someone who has left or is the cook now.
-    Action.ANSWER_PAYMENT: set(Role),
+    # A late refund can also be for someone who has left. Payments are only in the group.
+    Action.ANSWER_PAYMENT: {Role.VISITOR, Role.FLATMATE, Role.ADMIN},
+    Action.SEE_MONEY: {Role.VISITOR, Role.FLATMATE, Role.ADMIN},
     Action.LEAVE: {Role.FLATMATE, Role.ADMIN},
     Action.ORDER: {Role.FLATMATE, Role.ADMIN},
 }
@@ -63,15 +69,20 @@ _ADMIN_ONLY = (
     "The admin is the first Telegram group admin who taps Join."
 )
 
+COOK_CANNOT_JOIN = "Sorry, you are the cook here, so you cannot join as a flatmate."
+_ONLY_IN_GROUP = "Sorry, this is only for flatmates, in the flat's group."
+
 _REFUSALS: dict[Action, str] = {
-    Action.JOIN: "Sorry, you are the cook here, so you cannot join as a flatmate.",
+    Action.JOIN: COOK_CANNOT_JOIN,
     Action.SET_OWN_PREFERENCES: "Sorry, this is only for flatmates who have tapped Join.",
-    Action.MANAGE_COOK: _ADMIN_ONLY,
+    Action.SEE_MONEY: _ONLY_IN_GROUP,
+    Action.ANSWER_PAYMENT: _ONLY_IN_GROUP,
+    Action.ADD_FIRST_COOK: "Sorry, only the Saarthi admin can add the first cook.",
+    Action.CHANGE_COOK: "Sorry, only flatmates who have tapped Join can suggest or approve a cook.",
     Action.MANAGE_STAPLES: _ADMIN_ONLY,
     Action.ASK_FOR_ITEMS: "Sorry, this is only for the cook and flatmates who have tapped Join.",
     Action.ASK_QUESTIONS: (
-        "I can only answer flatmates and the cook. Please tap Join first. "
-        "Send /start to see the button."
+        "I can only answer flatmates here. Please tap Join first. Send /start to see the button."
     ),
     Action.MARK_ITEMS: "Sorry, only flatmates can say who an item is for.",
     Action.REMOVE_ITEMS_OF_OTHERS: "Sorry, you can only remove what you asked for.",

@@ -1,7 +1,8 @@
 """Small helpers around the Telegram library, shared by all handlers."""
 
 import logging
-from collections.abc import Iterator
+import re
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 from telegram import (
@@ -12,9 +13,12 @@ from telegram import (
     MessageEntity,
     User,
 )
-from telegram.error import BadRequest, TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 
 logger = logging.getLogger(__name__)
+
+# Changes a name before it is put into a text. People see names as they are, so they use str.
+WriteName = Callable[[str], str]
 
 NOT_FOUND_IN_GROUP = (
     "Telegram did not confirm that this person is in the group, so nothing changed. "
@@ -23,8 +27,12 @@ NOT_FOUND_IN_GROUP = (
 
 
 def clean_name(user: User) -> str:
-    """Return the person's Telegram name on one line. Deleted accounts have no name."""
-    return " ".join((user.full_name or "").split())[:128] or "Someone"
+    """Return the person's Telegram name on one line. Deleted accounts have no name.
+
+    Marks that turn the writing direction around could change how the rest of a message looks.
+    """
+    name = re.sub(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", user.full_name or "")
+    return " ".join(name.split())[:128] or "Someone"
 
 
 async def look_up_person(bot: Bot, chat_id: int, user_id: int) -> ChatMember | None:
@@ -109,6 +117,11 @@ def continue_after_refusal() -> Iterator[None]:
         yield
     except TelegramError as error:
         logger.warning("Telegram refused a message or its answer: %s", type(error).__name__)
+
+
+def is_blocked(error: TelegramError) -> bool:
+    """Check if Telegram will refuse every message to this person until they write again."""
+    return isinstance(error, Forbidden) or "chat not found" in error.message.lower()
 
 
 def telegram_length(text: str) -> int:

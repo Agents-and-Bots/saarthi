@@ -4,18 +4,21 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from saarthi.domain.amounts import describe_packs
 from saarthi.domain.inventory import (
     check_recent_inventory,
+    is_standard_name,
     names_match,
     normalize_item_name,
     spoils_soon,
 )
 from saarthi.domain.schemas import InventorySnapshot, RequestedItem
+from saarthi.pricing.packs import standard_pack
 
 
 def test_normalize_regional_synonyms() -> None:
     assert normalize_item_name("Sarson ka tel") == "mustard oil"
-    assert normalize_item_name("Aata") == "whole wheat atta"
+    assert normalize_item_name("Aata") == "atta"
     assert normalize_item_name("Tamatar") == "tomato"
 
 
@@ -23,22 +26,16 @@ def test_catches_recently_bought_duplicate_and_keeps_needed_items() -> None:
     now = datetime(2026, 12, 27, 17, 0, tzinfo=UTC)
     inventory = [
         InventorySnapshot(
-            canonical_name="mustard oil",
-            display_name="Fortune Mustard Oil",
-            quantity=2.0,
-            unit="L",
+            name="fortune mustard oil",
+            amount="2 x 1 l",
             last_purchased_at=now - timedelta(days=3),
             estimated_days_supply=14,
-            ordered_by="Aryan",
         ),
         InventorySnapshot(
-            canonical_name="tomato",
-            display_name="Fresh Tomatoes",
-            quantity=1.0,
-            unit="kg",
+            name="fresh tomato",
+            amount="1 x 1 kg",
             last_purchased_at=now - timedelta(days=6),
             estimated_days_supply=4,
-            ordered_by="Medhansh",
         ),
     ]
 
@@ -53,14 +50,14 @@ def test_catches_recently_bought_duplicate_and_keeps_needed_items() -> None:
     assert [item.name for item in result.needed_items] == ["atta", "tamatar"]
     assert len(result.duplicate_hits) == 1
     hit = result.duplicate_hits[0]
-    assert hit.inventory_display_name == "Fortune Mustard Oil"
+    assert hit.inventory_name == "fortune mustard oil"
+    assert hit.amount_bought == "2 x 1 l"
     assert hit.days_since_purchase == 3
 
 
 def _bought(name: str, days: int) -> InventorySnapshot:
     return InventorySnapshot(
-        canonical_name=normalize_item_name(name),
-        display_name=name,
+        name=normalize_item_name(name),
         last_purchased_at=datetime.now(UTC) - timedelta(days=days),
         estimated_days_supply=14,
     )
@@ -68,7 +65,7 @@ def _bought(name: str, days: int) -> InventorySnapshot:
 
 @pytest.mark.parametrize("name", ["atta", "Aata", "flour", "Wheat flour", "whole wheat flour"])
 def test_wheat_flour_and_atta_are_the_same_item(name: str) -> None:
-    assert normalize_item_name(name) == "whole wheat atta"
+    assert normalize_item_name(name) == "atta"
 
 
 @pytest.mark.parametrize("name", ["matar", "मटर", "hara matar", "Green Peas", "peas"])
@@ -132,10 +129,10 @@ def test_hindi_and_english_names_are_the_same_item(name: str, same_as: str) -> N
     ("name", "stock", "found"),
     [
         # (name, bought days ago, lasts days)
-        ("milk", [("Milk", 3, 14), ("Milk chocolate", 1, 2)], "Milk"),
-        ("rice", [("Rice", 5, 30), ("Rice noodles", 4, 6)], "Rice"),
-        ("milk", [("Milk", 6, 14), ("Coconut milk", 1, 14)], "Milk"),
-        ("milk", [("Milk", 9, 14), ("Amul milk", 1, 14)], "Amul milk"),
+        ("milk", [("Milk", 3, 14), ("Milk chocolate", 1, 2)], "milk"),
+        ("rice", [("Rice", 5, 30), ("Rice noodles", 4, 6)], "rice"),
+        ("milk", [("Milk", 6, 14), ("Coconut milk", 1, 14)], "milk"),
+        ("milk", [("Milk", 9, 14), ("Amul milk", 1, 14)], "amul milk"),
         ("milk", [("Milk", 9, 14), ("Milk chocolate", 1, 2)], None),
     ],
 )
@@ -147,7 +144,7 @@ def test_recent_purchases_with_the_exact_name_count_first(
         for bought, days, lasts in stock
     ]
     hits = check_recent_inventory([RequestedItem(name=name)], inventory).duplicate_hits
-    assert [hit.inventory_display_name for hit in hits] == ([found] if found else [])
+    assert [hit.inventory_name for hit in hits] == ([found] if found else [])
 
 
 def test_newest_matching_purchase_counts() -> None:
@@ -173,3 +170,53 @@ def test_items_that_spoil_soon(name: str) -> None:
 )
 def test_items_that_keep(name: str) -> None:
     assert not spoils_soon(name)
+
+
+@pytest.mark.parametrize(
+    ("said", "saved"),
+    [
+        ("Tomatoes", "tomato"),
+        ("Strawberries", "strawberry"),
+        ("Cookies", "cookie"),
+        ("Green Chillies", "green chilli"),
+        ("Bay leaves", "bay leaf"),
+        ("Dishes", "dish"),
+        ("Hummus", "hummus"),
+        ("Amul Milk", "amul milk"),
+        ("Lay\u2019s", "lay's"),
+        ("Mac & Cheese", "mac & cheese"),
+        ("2% Milk, 1.5 l", "2% milk 1.5 l"),
+        ("Jalapeño", "jalapeno"),
+        ("Coca-Cola", "coca cola"),
+        ("Daal", "dal"),
+        ("Toor Dal", "toor dal"),
+    ],
+)
+def test_standard_name(said: str, saved: str) -> None:
+    assert normalize_item_name(said) == saved == normalize_item_name(saved)
+    assert is_standard_name(saved)
+
+
+@pytest.mark.parametrize("name", ["दूध", "दूध milk", "молоко", "12", "", "Milk", "milk\n", "mílk"])
+def test_other_names_are_not_standard(name: str) -> None:
+    assert not is_standard_name(name)
+
+
+@pytest.mark.parametrize(
+    ("text", "pack", "shown"),
+    [
+        ("1 kg", (1000, "g"), "2 x 1 kg"),
+        ("1000 gm", (1000, "g"), "2 x 1 kg"),
+        ("500 g", (500, "g"), "2 x 500 g"),
+        ("1.5 L", (1500, "ml"), "2 x 1.5 l"),
+        ("6 pcs", (6, "piece"), "2 x 6 pieces"),
+        ("1 pc (400 g - 600 g)", (400, "g"), "2 x 400 g"),
+        ("1 pack", (1, "pack"), "2 packs"),
+        ("one big bag", (1, "pack"), "2 packs"),
+        ("", (1, "pack"), "2 packs"),
+        ("99999999999 kg", (1, "pack"), "2 packs"),
+    ],
+)
+def test_pack_in_the_stock(text: str, pack: tuple[int, str], shown: str) -> None:
+    assert standard_pack(text) == pack
+    assert describe_packs(2, *standard_pack(text)) == shown

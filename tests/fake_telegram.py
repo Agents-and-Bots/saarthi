@@ -1,10 +1,13 @@
 """A pretend Telegram server.
 
+Everybody writes in the group if a test does not say where, but a cook in their private chat.
+
 The tests use the real bot application and the real handlers. Only the network is replaced: this
 class answers the bot's requests from memory and remembers what the bot sent.
 """
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,12 +36,16 @@ BELA = person(2, "Bela")
 CHARU = person(3, "Charu")
 DEV = person(4, "Dev")
 DIDI = person(50, "Didi")
+SUNITA = person(51, "Sunita")
+COOKS = (DIDI, SUNITA)
 OTHER_BOT = person(70, "Music Bot", is_bot=True)
 
 
 class FakeTelegram(BaseRequest):
     def __init__(self) -> None:
-        self.sent: list[dict[str, Any]] = []  # new messages
+        self.sent: list[dict[str, Any]] = []  # new messages in groups
+        self.private: list[dict[str, Any]] = []  # new messages in private chats
+        self.log: list[dict[str, Any]] = []  # both, in their order
         self.edits: list[dict[str, Any]] = []
         self.with_buttons: list[dict[str, Any]] = []  # all messages and edits so far
         self.answers: list[dict[str, Any]] = []  # notes shown after a tap
@@ -51,6 +58,7 @@ class FakeTelegram(BaseRequest):
         self.failing: set[str] = set()  # names of methods that Telegram refuses
         self.refused_words = ""  # messages with these words are refused
         self.failure_status = 400
+        self.blocked_by: set[int] = set()  # IDs of people who blocked the bot
         self.app: Application = None  # set by start()
         self._last_id = 0
 
@@ -70,28 +78,32 @@ class FakeTelegram(BaseRequest):
 
     # --- Things people do ---
 
-    async def write(self, user: dict[str, Any], text: str, chat: int = GROUP, **extra: Any) -> None:
+    async def write(
+        self, user: dict[str, Any], text: str, chat: int | None = None, **extra: Any
+    ) -> None:
         entities = []
         if text.startswith("/"):
             length = len(text.split()[0])
             entities = [{"type": "bot_command", "offset": 0, "length": length}]
         await self.message(user, chat, text=text, entities=entities, **extra)
 
-    async def ask(self, user: dict[str, Any], question: str, chat: int = GROUP) -> None:
+    async def ask(self, user: dict[str, Any], question: str, chat: int | None = None) -> None:
         """Tag Saarthi in a message."""
         tag = "@saarthi_test_bot"
         entities = [{"type": "mention", "offset": 0, "length": len(tag)}]
         await self.message(user, chat, text=f"{tag} {question}", entities=entities)
 
-    async def edit(self, user: dict[str, Any], text: str, chat: int = GROUP) -> None:
+    async def edit(self, user: dict[str, Any], text: str, chat: int | None = None) -> None:
         """Change an old message."""
         message = self._message(user, chat, text=text, edit_date=NOW)
         await self._receive({"edited_message": message})
 
-    async def message(self, user: dict[str, Any], chat: int = GROUP, **content: Any) -> None:
+    async def message(self, user: dict[str, Any], chat: int | None = None, **content: Any) -> None:
         await self._receive({"message": self._message(user, chat, **content)})
 
-    async def speak(self, user: dict[str, Any], text: str, chat: int = GROUP, **extra: Any) -> None:
+    async def speak(
+        self, user: dict[str, Any], text: str, chat: int | None = None, **extra: Any
+    ) -> None:
         """Send a voice note. The pretend Sarvam hears the text."""
         self.sarvam.heard = text
         voice = {"file_id": "v", "file_unique_id": "v", "duration": 5, "file_size": 9000} | extra
@@ -100,28 +112,30 @@ class FakeTelegram(BaseRequest):
     async def tap_label(self, user: dict[str, Any], label: str, nth: int = -1) -> None:
         """Tap a button that the bot really sent. By default the newest one with this start."""
         found = [
-            (button["callback_data"], message["reply_markup"])
+            (button["callback_data"], message)
             for message in self.with_buttons
             for row in message.get("reply_markup", {}).get("inline_keyboard", [])
             for button in row
             if button["text"].startswith(label)
         ]
-        data, markup = found[nth]
-        await self.tap(user, data, reply_markup=markup)
+        data, message = found[nth]
+        await self.tap(user, data, message["chat_id"], reply_markup=message["reply_markup"])
 
-    async def tap(self, user: dict[str, Any], data: str, chat: int = GROUP, **message: Any) -> None:
+    async def tap(
+        self, user: dict[str, Any], data: str, chat: int | None = None, **message: Any
+    ) -> None:
         query = {
             "id": str(self._next_id()),
             "from": user,
             "chat_instance": "x",
             "data": data,
-            "message": self._message(BOT, chat, text="buttons") | message,
+            "message": self._message(BOT, chat or chat_of(user), text="buttons") | message,
         }
         await self._receive({"callback_query": query})
 
-    async def change_bot_status(self, old: str, new: str, chat: int = GROUP) -> None:
+    async def change_bot_status(self, old: str, new: str, chat: int | None = None) -> None:
         change = {
-            "chat": _chat(chat),
+            "chat": _chat(chat or GROUP),
             "from": AMAN,
             "date": NOW,
             "old_chat_member": _chat_member(BOT, old),
@@ -137,7 +151,8 @@ class FakeTelegram(BaseRequest):
         update = Update.de_json({"update_id": self._next_id(), **content}, self.app.bot)
         await self.app.update_processor.process_update(update, self.app.process_update(update))
 
-    def _message(self, user: dict[str, Any], chat: int, **content: Any) -> dict[str, Any]:
+    def _message(self, user: dict[str, Any], chat: int | None, **content: Any) -> dict[str, Any]:
+        chat = chat or chat_of(user)
         base = {"message_id": self._next_id(), "date": NOW, "chat": _chat(chat), "from": user}
         return base | content
 
@@ -148,7 +163,20 @@ class FakeTelegram(BaseRequest):
     # --- What the bot said ---
 
     def texts_since(self, count: int) -> list[str]:
+        """Return the newest texts in the group, without the lines about what the cook has said.
+
+        Those lines are tested in test_cook.py, and all_texts_since() has them too.
+        """
+        return [text for text in self.all_texts_since(count) if " (cook) " not in text]
+
+    def all_texts_since(self, count: int) -> list[str]:
         return [message["text"] for message in self.sent[count:]]
+
+    def heard_since(self, count: int, user: dict[str, Any]) -> list[str]:
+        """Return the texts after this place in the log, in the chat where this person writes."""
+        chat = chat_of(user)
+        texts = [message["text"] for message in self.log[count:] if message["chat_id"] == chat]
+        return [text for text in texts if " (cook) " not in text]
 
     @property
     def last_labels(self) -> list[str]:
@@ -198,7 +226,10 @@ class FakeTelegram(BaseRequest):
             return _refuse("Test failure", self.failure_status)
         if name == "sendMessage":
             _check_message(values)
-            self.sent.append(values)
+            if values["chat_id"] in self.blocked_by:
+                return _refuse("Forbidden: bot was blocked by the user", 403)
+            self.log.append(values)
+            (self.private if values["chat_id"] > 0 else self.sent).append(values)
             self.with_buttons.append(values)
             return _reply(self._message(BOT, values["chat_id"], text=values["text"]))
         if name == "sendVoice":
@@ -222,6 +253,11 @@ class FakeTelegram(BaseRequest):
             self.answers.append(values)
             return _reply(True)
         raise AssertionError(f"The bot used an unexpected Telegram method: {name}")
+
+
+def chat_of(user: dict[str, Any]) -> int:
+    """Return where this person normally writes."""
+    return user["id"] if user in COOKS else GROUP
 
 
 def _chat(chat_id: int) -> dict[str, Any]:
@@ -255,6 +291,8 @@ def _check_message(values: dict[str, Any]) -> None:
         assert units[start:end].decode("utf-16-le") == tag["user"]["first_name"]
     assert 0 < len(values["text"].encode("utf-16-le")) // 2 <= 4096
     assert "parse_mode" not in values
+    if values["chat_id"] > 0:  # a private chat never has money or links
+        assert not re.search(r"₹|://|\brs\b|rupee", values["text"], re.IGNORECASE)
     _check_buttons(values)
 
 

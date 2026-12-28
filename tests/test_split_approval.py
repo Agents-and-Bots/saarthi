@@ -841,7 +841,7 @@ async def test_settle_now_says_that_a_split_waits(
 
 async def test_balance_shows_a_waiting_split(waiting: FakeTelegram) -> None:
     count = len(waiting.sent)
-    await waiting.write(DIDI, "/balance")
+    await waiting.write(DEV, "/balance")
     balance, split = waiting.texts_since(count)
     assert balance == (
         "Nobody owes anything.\n\nNewest orders\n- 28 Dec: Aman paid ₹540. "
@@ -850,7 +850,7 @@ async def test_balance_shows_a_waiting_split(waiting: FakeTelegram) -> None:
     assert split.endswith(QUESTION)
     await approve(waiting)
     count = len(waiting.sent)
-    await waiting.write(DIDI, "/balance")
+    await waiting.write(DEV, "/balance")
     [balance] = waiting.texts_since(count)
     assert "ot approved" not in balance and "Not counted" not in balance
 
@@ -887,12 +887,6 @@ async def test_everyone_can_leave_after_the_approval(
     await approve(home)
     await home.write(DEV, "/leave")
     assert not (await rows(Member))[3].is_active
-
-
-async def test_nobody_becomes_the_cook_with_a_waiting_split(waiting: FakeTelegram) -> None:
-    await waiting.tap(AMAN, f"cook:yes:{BELA['id']}")
-    assert "Bela is part of a split that waits for approval" in waiting.last_answer
-    assert (await rows(Member))[1].is_active
 
 
 # --- Nothing is lost ---
@@ -1052,7 +1046,7 @@ async def test_split_with_very_many_items_is_shown_completely(
         session.add(order)
         await session.flush()
         for name in names:
-            item = OrderItem(order_id=order.id, name=name, canonical_name=name, ownership="common")
+            item = OrderItem(order_id=order.id, name=name, ownership="common")
             item.requested_by, item.product_id, item.product_name = "Didi", name, name
             item.pack_size, item.packs, item.price_paise = "1 kg", 1, 100
             item.discount_paise, item.expected_days = 0, 3

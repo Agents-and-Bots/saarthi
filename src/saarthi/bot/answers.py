@@ -10,8 +10,9 @@ from contextlib import asynccontextmanager
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from saarthi.bot.access import Refused, require
+from saarthi.bot.access import Refused, require_person
 from saarthi.bot.buttons import owner_name_buttons
+from saarthi.bot.cook_news import save_cook_news
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.telegram_tools import (
     answer_tap,
@@ -35,24 +36,26 @@ async def _open_list(
     update: Update, action: Action
 ) -> AsyncIterator[tuple[GroceryList, HouseholdRepository]]:
     """Load the open list for the person who tapped. Changes are saved at the end."""
-    group_id, user_id = update.effective_chat.id, update.effective_user.id
+    chat_id, user_id = update.effective_chat.id, update.effective_user.id
     async with get_session_factory().begin() as session:
-        household = await require(HouseholdRepository(session), group_id, user_id, action)
+        repo = HouseholdRepository(session)
+        household, person = await require_person(repo, chat_id, user_id, action)
         # Saved separately, so a list that is too old stays closed even if the tap is refused.
         await CartRepository(session).find_open_cart(household.id)
     async with get_session_factory().begin() as session:
         repo = HouseholdRepository(session)
-        person = await repo.find_person(household.id, user_id)
+        person = await session.get(type(person), person.id)
         yield await GroceryList.load(session, household, person), repo
 
 
 async def recent_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle "found it" or "still needed" for one item."""
     answer, item_id = context.match.group(1), int(context.match.group(2))
-    async with _open_list(update, Action.ASK_FOR_ITEMS) as (grocery_list, _):
+    async with _open_list(update, Action.ASK_FOR_ITEMS) as (grocery_list, repo):
         item = grocery_list.find_item(item_id)
         await grocery_list.answer_recent(item, still_needed=answer == "needed")
         result = await grocery_list.finish()
+        save_cook_news(repo.session, grocery_list.person, result, is_tap=True)
     await _show_result(update, context, grocery_list, result, item_id)
 
 
@@ -115,7 +118,7 @@ async def try_again_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             raise Refused(NOTHING_TO_TRY)
     with continue_after_refusal():
         await answer_tap(update.callback_query, "Trying again.")
-    await Speaker(update.effective_chat, context).post_cart(cart.id)
+    await Speaker.for_flat(context.application, grocery_list.household).post_cart(cart.id)
 
 
 async def _show_result(
@@ -125,9 +128,10 @@ async def _show_result(
     result: ListUpdate,
     answered_id: int | None = None,
 ) -> None:
-    """Tell the group. Only the buttons for this item disappear, or all of them without an ID."""
+    """Tell the flat. Only the buttons for this item disappear, or all of them without an ID."""
     query = update.callback_query
     with continue_after_refusal():
         await answer_tap(query, "Saved.")
     await replace_buttons(query, buttons_without(query, answered_id) if answered_id else None)
-    await Speaker(update.effective_chat, context).post_update(result, grocery_list.person)
+    speaker = Speaker.for_flat(context.application, grocery_list.household)
+    await speaker.post_update(result, grocery_list.person)

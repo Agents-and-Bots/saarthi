@@ -17,10 +17,10 @@ from saarthi.agent.run import read_message
 from saarthi.agent.wording import put_in_words
 from saarthi.bot.requests import NOT_READ, SARVAM_IS_DOWN
 from saarthi.config import Settings
-from saarthi.db.models import CartItem
+from saarthi.db.models import CartItem, Cook
 from saarthi.sarvam import SarvamClient, SarvamUnavailable
 from tests.fake_sarvam import add
-from tests.fake_telegram import DIDI, GROUP, FakeTelegram
+from tests.fake_telegram import DEV, DIDI, FakeTelegram
 from tests.helpers import rows
 
 KEY = "test-key-123"
@@ -34,6 +34,10 @@ def _connect(answer: Answer) -> SarvamClient:
     network = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     client._client = AsyncSarvamAI(api_subscription_key=KEY, httpx_client=network)
     return client
+
+
+async def _didi() -> Cook:
+    return (await rows(Cook))[0]
 
 
 def _connect_model(answer: Answer) -> Any:
@@ -71,7 +75,7 @@ async def test_the_whole_agent_works_with_the_real_chat_package(home: FakeTelegr
         requests.append(request)
         return answers.pop(0)
 
-    result = await read_message(_connect_model(answer), GROUP, DIDI["id"], "atta khatam")
+    result = await read_message(_connect_model(answer), await _didi(), "atta khatam")
     assert [item.name for item in result.update.items] == ["atta"]
     assert len(await rows(CartItem)) == 1
 
@@ -126,7 +130,7 @@ async def test_only_outages_are_announced_once(
     monkeypatch.setattr("sarvamai.core.http_client._retry_timeout", lambda **_: 0)
     home.app.bot_data["chat_model"] = _connect_model(lambda _: answer())
     for _ in range(2):
-        await home.write(DIDI, "atta khatam")
+        await home.write(DEV, "atta khatam")
     expected = [SARVAM_IS_DOWN] if is_outage else [NOT_READ, NOT_READ]
     assert [message["text"] for message in home.sent] == expected
 
@@ -138,7 +142,7 @@ def _raise(error: Exception) -> httpx.Response:
 async def test_arguments_that_are_not_an_object_count_as_a_failure(home: FakeTelegram) -> None:
     model = _connect_model(lambda _: _chat_answer(("add_items", "null")))
     with pytest.raises(SarvamUnavailable):
-        await read_message(model, GROUP, DIDI["id"], "atta khatam")
+        await read_message(model, await _didi(), "atta khatam")
 
 
 @pytest.mark.parametrize(
@@ -155,7 +159,7 @@ async def test_incomplete_answers_are_a_failure(
     home: FakeTelegram, answer: Callable[[], httpx.Response]
 ) -> None:
     with pytest.raises(SarvamUnavailable):
-        await read_message(_connect_model(lambda _: answer()), GROUP, DIDI["id"], "atta khatam")
+        await read_message(_connect_model(lambda _: answer()), await _didi(), "atta khatam")
     assert await rows(CartItem) == []
 
 

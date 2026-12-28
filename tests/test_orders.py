@@ -34,7 +34,7 @@ from tests.helpers import approve, ask_for, connect_account, item_states, listed
 
 FOR_CHARU = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
 PLACED = (  # atta 249, mustard oil 174 and salt 28
-    "Order placed. Aman paid ₹451.\n- Common: atta, mustard oil, Salt\n\n"
+    "Order placed. Aman paid ₹451.\n- Common: atta, mustard oil, salt\n\n"
     "Aman ₹112.75 · Bela ₹112.75 · Charu ₹112.75 · Dev ₹112.75\n\n"
     "Is this split right? Nobody owes anything until a flatmate approves it."
 )
@@ -113,8 +113,11 @@ async def test_order_from_yes_to_delivery(
     await home.tick()
     assert home.last_text == PLACED
     assert await _stages() == (["ordered"], ["placed"])
-    assert set(await _stock()) == {"atta", "mustard oil", "Salt"}
+    assert set(await _stock()) == {"atta", "mustard oil", "salt"}
     assert all(status == "on_the_way" for status, _ in (await _stock()).values())
+    packs = {i.name: (i.packs, i.pack_amount, i.pack_unit) for i in await rows(InventoryItem)}
+    assert packs["atta"] == (1, 5000, "g")
+    assert packs["mustard oil"] == (1, 1000, "ml")
     time.forward(minutes=11)
     await home.tick()
     assert home.last_text == "The order for ₹451 was delivered."
@@ -1103,7 +1106,8 @@ async def test_new_item_of_a_second_try_that_fails_is_kept(
     shop.set_state(shop.placed[1], OrderState.PLACED)
     count = len(home.sent)
     await home.tick()
-    placed, warning, question, grocery_list = home.texts_since(count)
+    placed, warning, grocery_list = home.texts_since(count)
+    question = home.private[-1]["text"]
     assert placed.startswith("Order placed.")
     assert warning.startswith("Aman, these items were paid twice: atta, mustard oil")
     assert "poha (1 x" in question and "still needed?" in question
@@ -1347,7 +1351,8 @@ async def test_item_that_is_being_paid_leads_to_a_question(
     await home.tap_label(AMAN, "Place order")
     count = len(home.sent)
     await ask_for(home, DIDI, "atta")
-    question, _ = home.texts_since(count)
+    assert len(home.texts_since(count)) == 1
+    question = home.private[-1]["text"]
     assert "atta (1 x 5 kg) is being ordered right now. Could you please look again?" in question
     atta = (await rows(CartItem))[-1]
     await home.tap(DIDI, f"recent:needed:{atta.id}")
@@ -1409,7 +1414,8 @@ async def test_list_that_is_opened_again_after_its_item_was_bought(
     await home.tick()
     count = len(home.sent)
     await home.tap(AMAN, "order:again:1")
-    question, cart = home.texts_since(count)
+    [cart] = home.texts_since(count)
+    question = home.private[-1]["text"]
     assert "atta (1 x 5 kg) was bought less than a day ago" in question
     assert "mustard oil: 1 x" in cart
     assert "atta: 1 x" not in cart
@@ -1470,7 +1476,7 @@ async def test_double_payment_is_seen_together_with_the_delivery(
     for _ in range(3):
         await home.tick()
     [warning] = _warnings(home)
-    assert warning.startswith("Aman, these items were paid twice: atta, mustard oil, Salt.")
+    assert warning.startswith("Aman, these items were paid twice: atta, mustard oil, salt.")
 
 
 @pytest.mark.parametrize("refused", ["Order placed", "paid twice"])

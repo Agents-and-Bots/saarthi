@@ -12,6 +12,7 @@ from saarthi.bot.access import Refused, require
 from saarthi.bot.accounts import STILL_PAYING, stop_sign_in
 from saarthi.bot.buttons import join_button, settle_now_button
 from saarthi.bot.buyer import announce_buyer
+from saarthi.bot.cook import finish_cook_change
 from saarthi.bot.ordering import tell_news
 from saarthi.bot.speaking import Speaker
 from saarthi.db.database import get_session_factory
@@ -89,6 +90,7 @@ async def _tell_group(
     await stop_sign_in(speaker, member)
     await tell_who_left(speaker, household.id)
     await announce_buyer(speaker, household.id)
+    await finish_cook_change(speaker, household.id)
     await speaker.ask_and_post(list_update)
 
 
