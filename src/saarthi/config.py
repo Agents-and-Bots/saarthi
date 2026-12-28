@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     shop: Literal["practice", "zepto"] = "practice"
     shop_login_key: str = ""
 
+    # Swiggy Instamart MCP (queried alongside Zepto; falls back to Zepto on error/timeout)
+    swiggy_mcp_enabled: bool = True
+    swiggy_mcp_url: str = "https://mcp.swiggy.com/im"
+    swiggy_mcp_token: str = ""
+    swiggy_timeout_seconds: float = 10.0
+
     # Database & HTTP Server
     database_url: str = "sqlite+aiosqlite:///./saarthi.db"
     api_host: str = "127.0.0.1"

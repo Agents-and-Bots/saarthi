@@ -98,6 +98,7 @@ class Speaker:
         self.chat_model: BaseChatModel | None = context.bot_data["chat_model"]
         self.sarvam: SarvamClient = context.bot_data["sarvam"]
         self.shop: Shop = context.bot_data["shop"]
+        self.comparison_shop: Shop | None = context.bot_data.get("comparison_shop")
         self.bot = context.bot
         self.sign_ins: dict[int, asyncio.Task] = context.bot_data.setdefault("sign_ins", {})
         self.was_refused = False  # by Telegram, for any message
@@ -167,7 +168,7 @@ class Speaker:
     async def post_cart(self, cart_id: int) -> None:
         """Get prices for everything that is ready, and post the cart or the list."""
         try:
-            view = await reprice(self.shop, self.chat_model, cart_id)
+            view = await reprice(self.shop, self.chat_model, cart_id, self.comparison_shop)
             if view is None:
                 return
             has_prices = view.cart.stage == CartStage.OPEN
