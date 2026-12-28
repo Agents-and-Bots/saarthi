@@ -56,7 +56,7 @@ If the admin is also this week's buyer, they have both sets of permissions.
 
 ## Setting Up the Flat
 
-1. **Add Saarthi to the group.** A flatmate adds the bot and makes it a group admin, so it can read requests. This also lets Saarthi post in the group.
+1. **Add Saarthi to the group.** A flatmate adds the bot and makes it a group admin, so it can read requests. This also lets Saarthi post in the group. Until it is an admin, Telegram hides normal messages and tags from it. Saarthi then says so in a separate message, repeats it after every command, and confirms when it has become an admin.
 2. **Flatmates join.** Each person taps **Join** in the group. They choose a language and any preferred brands.
 3. **Connect shop accounts.** Each flatmate taps **Connect** in the group, signs in on the shop's own page and confirms the connected account. They also choose the flat's delivery address.
 4. **Add the cook.** The admin sends `/cook` and forwards the one-time link to the cook. The cook taps **Start** and chooses a language. Saarthi asks *"Is this your cook?"* in the group, and the admin confirms.

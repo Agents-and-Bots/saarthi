@@ -55,6 +55,8 @@ class FakeTelegram(BaseRequest):
         self.sarvam = FakeSarvam()
         self.shop: Shop = PracticeShop()
         self.people: dict[tuple[int, int], dict[str, Any]] = {}
+        self.reads_everything = False  # True if privacy mode is off. Then call bot.get_me().
+        self.set_status(BOT, "administrator")
         self.failing: set[str] = set()  # names of methods that Telegram refuses
         self.refused_words = ""  # messages with these words are refused
         self.failure_status = 400
@@ -218,7 +220,7 @@ class FakeTelegram(BaseRequest):
         if name in self.failing:
             return _refuse("Test failure", self.failure_status)
         if name == "getMe":
-            return _reply(BOT)
+            return _reply(BOT | {"can_read_all_group_messages": self.reads_everything})
         if name == "getChatMember":
             found = self.people.get((values["chat_id"], values["user_id"]))
             return _reply(found) if found else _refuse("Bad Request: user not found")

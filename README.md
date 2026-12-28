@@ -170,7 +170,7 @@ Each flatmate sends `/connect`, signs in on the shop's own page, says in the gro
 ### Try It in a Group
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token in `.env`. Put your Sarvam API key there too.
-2. Start the bot, add it to a Telegram group and make it a group admin.
+2. Start the bot, add it to a Telegram group and make it a group admin: open the group's settings, tap **Administrators**, and add Saarthi. Before that, Telegram hides normal messages and tags from it. Saarthi says so after every command, and tells you when it can read the messages.
 3. Tap **Join**. The first Telegram group admin who joins becomes the Saarthi admin.
 4. Send `/connect` to connect a shop account. This week's buyer needs one, because their account is used for the prices.
 5. Send `/cook` and forward the link to the cook. The link works once, for 24 hours. The cook opens it, taps **Start** and chooses a language. Then the admin taps **Yes** in the group.

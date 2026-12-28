@@ -3,7 +3,8 @@
 import pytest
 
 from saarthi.bot.access import NOT_A_COOK
-from saarthi.bot.group import NEEDS_ADMIN
+from saarthi.bot.group import CAN_READ_NOW, NEEDS_ADMIN, WELCOME
+from saarthi.bot.lists import EMPTY_STOCK
 from saarthi.db.models import Cart, CartItem, Cook, Household, Member, RecurringStaple
 from tests.fake_sarvam import add
 from tests.fake_telegram import AMAN, BELA, BOT, CHARU, DIDI, GROUP, FakeTelegram, person
@@ -17,7 +18,7 @@ async def test_being_added_creates_the_flat_and_welcomes(telegram: FakeTelegram)
     [household] = await rows(Household)
     assert household.telegram_group_id == GROUP
     assert household.timezone == "Asia/Kolkata"
-    assert NEEDS_ADMIN not in telegram.last_text
+    assert telegram.texts_since(0) == [WELCOME]
     [[button]] = telegram.sent[-1]["reply_markup"]["inline_keyboard"]
     assert button["callback_data"] == "join"
 
@@ -29,11 +30,100 @@ async def test_welcome_says_that_messages_go_to_sarvam(telegram: FakeTelegram) -
 
 async def test_being_added_without_admin_rights_asks_for_them(telegram: FakeTelegram) -> None:
     await telegram.change_bot_status("left", "member")
-    assert NEEDS_ADMIN in telegram.last_text
+    assert telegram.texts_since(0) == [WELCOME, NEEDS_ADMIN]
+
+
+async def _turn_off_privacy_mode(telegram: FakeTelegram) -> None:
+    telegram.reads_everything = True
+    await telegram.app.bot.get_me()
 
 
 @pytest.mark.parametrize(
-    ("old", "new"), [("member", "administrator"), ("administrator", "left"), ("member", "kicked")]
+    ("old", "new", "said"),
+    [("member", "administrator", CAN_READ_NOW), ("administrator", "member", NEEDS_ADMIN)],
+)
+async def test_changed_admin_right_is_said_once(
+    telegram: FakeTelegram, old: str, new: str, said: str
+) -> None:
+    await telegram.change_bot_status(old, new)
+    await telegram.change_bot_status(new, new)  # another right has changed
+    assert telegram.texts_since(0) == [said]
+    await telegram.change_bot_status(new, old)
+    await telegram.change_bot_status(old, new)
+    assert telegram.texts_since(2) == [said]
+
+
+async def test_bot_without_privacy_mode_needs_no_admin_right(telegram: FakeTelegram) -> None:
+    await _turn_off_privacy_mode(telegram)
+    telegram.set_status(BOT, "member")
+    await telegram.change_bot_status("left", "member")
+    await telegram.change_bot_status("member", "administrator")
+    await telegram.change_bot_status("administrator", "member")
+    await telegram.write(AMAN, "/start")
+    assert telegram.texts_since(0) == [WELCOME, WELCOME]
+
+
+async def test_refused_messages_about_the_admin_right(telegram: FakeTelegram) -> None:
+    telegram.set_status(BOT, "member")
+    telegram.refused_words = "group admin. Please open"
+    await telegram.change_bot_status("left", "member")
+    await telegram.write(AMAN, "/stock")
+    assert telegram.texts_since(0) == [WELCOME, EMPTY_STOCK]
+    telegram.refused_words = ""
+    await telegram.write(AMAN, "/stock")
+    assert telegram.texts_since(2) == [EMPTY_STOCK, NEEDS_ADMIN]
+
+
+COMMANDS = ["/brands Amul", "/cook", "/connect", "/disconnect", "/buyer", "/balance", "/stock"]
+COMMANDS += ["/start", "/staples", "/staples add दूध", "/leave"]
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+async def test_warning_comes_after_every_command(flat: FakeTelegram, command: str) -> None:
+    flat.set_status(BOT, "member")
+    for user in (person(60, "Stranger"), AMAN):  # also after a refusal
+        count = len(flat.sent)
+        await flat.write(user, command)
+        texts = flat.texts_since(count)
+        assert len(texts) > 1
+        assert texts[-1] == NEEDS_ADMIN and texts.count(NEEDS_ADMIN) == 1
+
+
+async def test_no_warning_after_anything_else(flat: FakeTelegram) -> None:
+    flat.set_status(BOT, "member")
+    count = len(flat.sent)
+    await flat.tap(CHARU, "join")
+    await flat.write(BELA, "/stock@another_bot")
+    await flat.write(BELA, "/unknown")
+    await flat.write(BELA, "hello")
+    assert NEEDS_ADMIN not in flat.texts_since(count)
+
+
+@pytest.mark.parametrize("status", ["left", "kicked", None])
+async def test_no_warning_if_telegram_cannot_be_asked(
+    flat: FakeTelegram, status: str | None
+) -> None:
+    if status:
+        flat.set_status(BOT, status)
+    else:
+        flat.set_status(BOT, "member")
+        flat.failing.add("getChatMember")
+    count = len(flat.sent)
+    await flat.write(BELA, "/stock")
+    assert flat.texts_since(count) == [EMPTY_STOCK]
+
+
+async def test_private_commands_have_no_warning(home: FakeTelegram) -> None:
+    for group in (GROUP, DIDI["id"]):
+        home.set_status(BOT, "member", group)
+    for command in ("/start", "/stock"):
+        await home.write(DIDI, command)
+    assert len(home.private) == 2
+    assert not any("group admin" in message["text"] for message in home.log)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"), [("member", "member"), ("administrator", "left"), ("member", "kicked")]
 )
 async def test_other_bot_status_changes_do_nothing(
     telegram: FakeTelegram, old: str, new: str
@@ -47,7 +137,7 @@ async def test_other_bot_status_changes_do_nothing(
 async def test_start_command_checks_bot_rights(telegram: FakeTelegram, status: str) -> None:
     telegram.set_status(BOT, status)
     await telegram.write(BELA, "/start")
-    assert (NEEDS_ADMIN in telegram.last_text) == (status == "member")
+    assert telegram.texts_since(0) == [WELCOME, *[NEEDS_ADMIN] * (status == "member")]
 
 
 async def test_start_twice_keeps_one_flat(flat: FakeTelegram) -> None:

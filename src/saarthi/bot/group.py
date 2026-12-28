@@ -1,12 +1,21 @@
-"""Setting up the group: the welcome message and a changed group ID."""
+"""Setting up the group: the welcome message, the bot's own rights, and a changed group ID.
 
-from telegram import Chat, Update
+Telegram hides normal messages and tags from a bot that is not a group admin, unless its owner has
+turned off "privacy mode". Commands and button taps still arrive.
+"""
+
+import logging
+
+from telegram import Bot, Chat, Update
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from saarthi.bot.buttons import join_button
 from saarthi.bot.telegram_tools import is_group_admin, is_in_group, look_up_person
 from saarthi.db.database import get_session_factory
 from saarthi.db.repository import HouseholdRepository
+
+logger = logging.getLogger(__name__)
 
 WELCOME = (
     "Namaste! I am Saarthi, the grocery helper for your flat.\n"
@@ -17,30 +26,65 @@ WELCOME = (
     "Sarvam AI. To answer the cook, or a flatmate who tags me or replies to me, I also send facts "
     "about the flat, such as names, the list and who owes what. The cook never sees money."
 )
-NEEDS_ADMIN = "Please make me a group admin. Until then, I cannot read normal messages here."
+NEEDS_ADMIN = (
+    "I cannot read normal messages or tags here, because I am not a group admin. "
+    "Please open the group's settings, tap Administrators, and add Saarthi."
+)
+CAN_READ_NOW = (
+    "Thank you! I am a group admin now, so I can read the messages here. "
+    "I have not seen the earlier ones, so please send your requests again."
+)
 
 
-async def added_to_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Telegram reports every change to the bot's own membership. Only being added matters."""
+async def bot_status_changed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The bot was added to a group or removed, or its rights have changed."""
     change = update.my_chat_member
     if change.chat.type not in (Chat.GROUP, Chat.SUPERGROUP):
         return
-    if is_in_group(change.old_chat_member) or not is_in_group(change.new_chat_member):
+    if not is_in_group(change.new_chat_member):
         return
-    await _set_up_flat(change.chat, bot_is_admin=is_group_admin(change.new_chat_member))
+    was_there = is_in_group(change.old_chat_member)
+    was_admin, is_admin = map(is_group_admin, (change.old_chat_member, change.new_chat_member))
+    if not was_there:
+        await _set_up_flat(change.chat)
+    if not _needs_admin_right(context.bot):
+        return
+    if not is_admin and (was_admin or not was_there):
+        await _tell(change.chat, NEEDS_ADMIN)
+    elif is_admin and was_there and not was_admin:
+        await _tell(change.chat, CAN_READ_NOW)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _set_up_flat(update.effective_chat)
+
+
+async def warn_if_not_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs after every command in a group, because a command is all that the bot can see then."""
+    if not _needs_admin_right(context.bot):
+        return
     chat = update.effective_chat
     bot_member = await look_up_person(context.bot, chat.id, context.bot.id)
-    await _set_up_flat(chat, bot_is_admin=is_group_admin(bot_member))
+    if is_in_group(bot_member) and not is_group_admin(bot_member):
+        await _tell(chat, NEEDS_ADMIN)
 
 
-async def _set_up_flat(chat: Chat, bot_is_admin: bool) -> None:
+def _needs_admin_right(bot: Bot) -> bool:
+    """Without privacy mode, the bot can read everything anyway. Telegram said so at the start."""
+    return not bot.can_read_all_group_messages
+
+
+async def _tell(chat: Chat, text: str) -> None:
+    try:
+        await chat.send_message(text)
+    except TelegramError as error:  # the next command says it again
+        logger.warning("A message about the bot's rights failed: %s", type(error).__name__)
+
+
+async def _set_up_flat(chat: Chat) -> None:
     async with get_session_factory().begin() as session:
         await HouseholdRepository(session).get_or_create_household(chat.id, chat.title or "Flat")
-    text = WELCOME if bot_is_admin else f"{WELCOME}\n\n{NEEDS_ADMIN}"
-    await chat.send_message(text, reply_markup=join_button())
+    await chat.send_message(WELCOME, reply_markup=join_button())
 
 
 async def group_id_changed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

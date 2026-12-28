@@ -109,22 +109,28 @@ def add_handlers(app: Application) -> None:
     # In a group of its own, so it runs before the handler that does the work.
     app.add_handler(TypeHandler(Update, flat_is_active), group=-1)
 
-    app.add_handler(ChatMemberHandler(group.added_to_group, ChatMemberHandler.MY_CHAT_MEMBER))
+    app.add_handler(ChatMemberHandler(group.bot_status_changed, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(in_group & filters.StatusUpdate.MIGRATE, group.group_id_changed))
     app.add_handler(
         MessageHandler(in_group & filters.StatusUpdate.LEFT_CHAT_MEMBER, leaving.person_left)
     )
 
-    app.add_handler(CommandHandler("start", group.start_command, in_group))
-    app.add_handler(CommandHandler("brands", flatmates.brands_command, in_group))
-    app.add_handler(CommandHandler("cook", cook.cook_command, in_group))
-    app.add_handler(CommandHandler("connect", accounts.connect, in_group))
-    app.add_handler(CommandHandler("disconnect", accounts.disconnect_command, in_group))
-    app.add_handler(CommandHandler("buyer", buyer.buyer_command, in_group))
-    app.add_handler(CommandHandler("balance", settling.balance_command, in_group))
-    app.add_handler(CommandHandler("leave", leaving.leave_command, in_group))
-    app.add_handler(CommandHandler("stock", lists.stock_command, in_group))
-    app.add_handler(CommandHandler("staples", lists.staples_command, in_group))
+    commands = {
+        "start": group.start_command,
+        "brands": flatmates.brands_command,
+        "cook": cook.cook_command,
+        "connect": accounts.connect,
+        "disconnect": accounts.disconnect_command,
+        "buyer": buyer.buyer_command,
+        "balance": settling.balance_command,
+        "leave": leaving.leave_command,
+        "stock": lists.stock_command,
+        "staples": lists.staples_command,
+    }
+    for name, command in commands.items():
+        app.add_handler(CommandHandler(name, command, in_group))
+    # Also in a group of its own, so it runs after the command, even if that was refused.
+    app.add_handler(CommandHandler(list(commands), group.warn_if_not_admin, in_group), group=1)
 
     # Commands are never sent to Sarvam, not even ones Saarthi does not know.
     text = filters.TEXT & ~filters.COMMAND
