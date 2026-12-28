@@ -10,19 +10,20 @@ Saarthi solves these in Telegram chat. It checks recent orders, compares **Zepto
 
 **Flatmates** join in the Telegram group. Saarthi learns how many people live in the flat, which brands they prefer and which language each person uses.
 
-**The cook** joins the same group:
+**The cook** is not in the group. The cook has a private chat with Saarthi:
 
-1. The admin adds the cook using their phone number or Telegram account. If Telegram does not allow this, the admin sends the cook the group's invite link.
-2. Saarthi sees the new person and asks: *"Is this the cook?"*
-3. The admin taps **Yes** and chooses the cook's language.
+1. The admin sends `/cook` in the group. Saarthi posts a one-time link.
+2. The admin forwards the link to the cook, for example on WhatsApp.
+3. The cook opens it, taps **Start** and chooses a language.
+4. Saarthi asks in the group: *"Sunita opened the link. Is this your cook?"* The admin taps **Yes**.
 
-If the cook was already in the group, the admin replies to one of the cook's messages with `/cook`. A person is either a flatmate or the cook, never both.
+**To change the cook**, any flatmate sends `/cook`. The new person opens the link in the same way, and then **every flatmate must approve**. Until then, the old cook stays. The full rules are in [Adding and changing the cook](architecture.md#adding-and-changing-the-cook).
 
-The cook needs a Telegram account.
+A person is either a flatmate or the cook, never both. The cook needs a Telegram account.
 
 **Shared stock** is updated after every order placed through Saarthi. For each item, it stores:
 
-- the name, pack size and quantity;
+- the name, pack size and quantity, always in [standard English](architecture.md#one-language-in-the-database);
 - when it was bought and who ordered it;
 - whether it is on the way or already in the flat;
 - how long it should last for this number of flatmates;
@@ -34,7 +35,7 @@ Personal items are kept apart from flat stock. Charu's own milk does not stop th
 
 ## 2. The Cook Asks in Chat
 
-The cook sends a **text or voice note** in the group whenever something is running low. There is no fixed time.
+The cook sends a **text or voice note** in the private chat with Saarthi whenever something is running low. There is no fixed time.
 
 1. **Saarthi understands the message** in the cook's language and makes a list of items.
 2. **Saarthi checks recent orders.** If something was bought recently, it asks the cook to look again:
@@ -42,7 +43,7 @@ The cook sends a **text or voice note** in the group whenever something is runni
 3. **The cook answers.**
    - If they found it, the item is removed.
    - If it is really finished, the item stays, and the cart shows that the cook checked.
-4. **The confirmed list moves on** to the price comparison, and then Saarthi posts the cart.
+4. **The confirmed list moves on** to the price comparison. Saarthi says in the group what the cook asked for, and posts the cart there. The cook does not see prices.
 
 Saarthi replies with text and a voice note, so the cook can read or listen. Items from the cook are **common**, unless the cook names a flatmate.
 
@@ -111,7 +112,7 @@ The flat has four flatmates: Aman, Bela, Charu and Dev. Walkthrough A is a separ
 
 ### Walkthrough A: The cook asks, and a repeat purchase is avoided
 
-1. **5:00 PM, flat group (Hindi):**
+1. **5:00 PM, the cook's private chat (Hindi):**
    > **Cook (voice note):** *"Sarson ka tel, atta aur tamatar khatam ho gaye hain."*
    >
    > **Saarthi:** *"Didi, 2 litre sarson ka tel 3 din pehle hi aaya tha. Upar wale shelf mein check kar lijiye. Kya phir bhi chahiye?"*

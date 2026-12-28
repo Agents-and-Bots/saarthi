@@ -1,18 +1,18 @@
 # Roles, Telegram Experience & Savings
 
-Saarthi should make shared groceries easy for everyone. The flatmates, the cook and Saarthi share one **Telegram group**. Nobody needs another app or a private chat, and there are no phone calls.
+Saarthi should make shared groceries easy for everyone. The flatmates and Saarthi share one **Telegram group**. The cook has a **private chat** with Saarthi and is not in the group. Nobody needs another app, and there are no phone calls.
 
 ---
 
 ## How Saarthi Behaves in Chat
 
-- **One shared place:** everyone can see what was ordered, who it was for, how much was saved and who owes what.
+- **One shared place for flatmates:** all flatmates can see what was ordered, who it was for, how much was saved and who owes what.
 - **Any supported language:** everyone can type or send voice notes in the language they prefer.
 - **Short messages:** each cart or summary should fit on one phone screen.
 - **Buttons for simple answers:** common or personal, place order, change buyer, approve a split, I paid, received.
 - **One question for several items:** Saarthi does not send a separate message for each unclear item.
 - **Tag the right person:** when Saarthi needs an answer from one person, it tags them. Only that person's tap counts.
-- **Silent, unless it is needed:** Saarthi does not answer normal chat. If someone tags it or replies to its message, it always answers.
+- **Silent, unless it is needed:** Saarthi does not answer normal chat in the group. If someone tags it or replies to its message, it always answers. In the cook's private chat, it answers every message.
 - **No secrets in chat:** passwords and one-time codes are typed only on the shop's own page.
 
 ---
@@ -24,7 +24,7 @@ Saarthi should make shared groceries easy for everyone. The flatmates, the cook 
 | **Flatmate** | Anyone who has joined the flat on Saarthi. |
 | **Admin** | A flatmate who also manages the setup. This is the first person to join who is also an admin of the Telegram group. |
 | **This week's buyer** | The flatmate whose shop accounts are used and who pays the shop. This role changes every week. |
-| **Cook** | Requests groceries in the group. Can see the costs, but cannot place orders or change the buyer. |
+| **Cook** | Requests groceries in a private chat with Saarthi. Is not in the group, does not see the costs, and cannot place orders or change the buyer. |
 
 The admin and the buyer are also flatmates, so they can do everything a flatmate can.
 
@@ -42,9 +42,11 @@ The admin and the buyer are also flatmates, so they can do everything a flatmate
 | Change the buyer | Yes | Yes | Yes | No |
 | Approve or correct a split | Yes | Yes | Yes | No |
 | Connect their own Zepto and Swiggy accounts | Yes | Yes | Yes | No |
-| See stock, savings, splits and settlements | Yes | Yes | Yes | Yes |
-| Tag Saarthi and ask it something | Yes | Yes | Yes | Yes |
-| Add the cook and manage the regular items list | No | Yes | No | No |
+| See the stock | Yes | Yes | Yes | Yes |
+| See savings, splits and settlements | Yes | Yes | Yes | No |
+| Ask Saarthi something | Yes | Yes | Yes | Yes, but not about money |
+| Add the first cook and manage the regular items list | No | Yes | No | No |
+| Suggest a new cook, and approve or refuse one | Yes | Yes | Yes | No |
 
 *\*The cook can say that an item is for a certain flatmate. That person is tagged in the group and can correct it.*
 
@@ -57,7 +59,7 @@ If the admin is also this week's buyer, they have both sets of permissions.
 1. **Add Saarthi to the group.** A flatmate adds the bot and makes it a group admin, so it can read requests. This also lets Saarthi post in the group.
 2. **Flatmates join.** Each person taps **Join** in the group. They choose a language and any preferred brands.
 3. **Connect shop accounts.** Each flatmate taps **Connect** in the group, signs in on the shop's own page and confirms the connected account. They also choose the flat's delivery address.
-4. **Add the cook.** The admin adds the cook to the group using their phone number or Telegram account, or sends the group's invite link. Saarthi asks *"Is this the cook?"*, and the admin confirms and chooses the cook's language. If the cook was already in the group, the admin replies to one of the cook's messages with `/cook`.
+4. **Add the cook.** The admin sends `/cook` and forwards the one-time link to the cook. The cook taps **Start** and chooses a language. Saarthi asks *"Is this your cook?"* in the group, and the admin confirms.
 5. **Check the buyer order and regular items.** Saarthi shows who buys in which week, and a starter list of regular items that will not spoil.
 
 A flatmate without a connected shop account can still order and share costs, but cannot be the buyer. Saarthi skips their turn and tells the group.
@@ -71,7 +73,7 @@ A flatmate without a connected shop account can still order and share costs, but
 
 **What Saarthi sends:**
 
-1. **Question to the cook (group, text and voice note):**
+1. **Question to the cook (private chat, text and voice note):**
    > Didi, 2 litre sarson ka tel 3 din pehle hi aaya tha. Ek baar check kar lijiye. Kya phir bhi chahiye?
    >
    > `[Mil gaya]` `[Haan, chahiye]`
@@ -128,6 +130,13 @@ A flatmate without a connected shop account can still order and share costs, but
    > **Dev:** *@Saarthi which address is set?*
    >
    > Orders go to **Home**, from Aman's account. To change it, Aman can send `/connect`.
+
+9. **A new cook (group):**
+   > Bela suggested a new cook: **Sunita**, instead of **Didi**. Every flatmate must approve.
+   >
+   > Approved: Bela, Dev. Waiting for: Aman, Charu.
+   >
+   > `[Approve]` `[No]`
 
 ---
 

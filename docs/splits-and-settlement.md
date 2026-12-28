@@ -70,7 +70,7 @@ Money is stored in whole paise. If ₹100 is split between three people, one per
 
 After the shop confirms an order, Saarthi posts the split and asks if it is right. **Nobody owes anything until a flatmate approves it.**
 
-- **Any flatmate** can tap **Approve**, also the buyer. One tap is enough. The cook can see the split but cannot approve it.
+- **Any flatmate** can tap **Approve**, also the buyer. One tap is enough. The cook does not see the split.
 - If an item is marked wrongly, any flatmate taps **Change**, picks the item, and chooses **Common** or a flatmate. Saarthi calculates the split again, posts it, and says who changed what. It then waits for a new approval.
 - An approval counts only for the split that the message shows. If the split has changed since then, the old button does nothing.
 - **Until the split is approved, the next order cannot be placed.** People can still add items to the open cart. If the buyer taps **Place order**, Saarthi shows the waiting split again.

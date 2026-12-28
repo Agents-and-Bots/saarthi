@@ -12,14 +12,54 @@ This document describes the planned design. The money rules are explained with e
 
 ---
 
-## One Group for Everything
+## Two Places to Chat
 
-The cook, all flatmates and Saarthi are in **one Telegram group**. Requests, questions, carts, payment links, splits and settlements are all posted there. Nobody needs a private chat with Saarthi.
+| Place | Who is there | What happens there |
+| :--- | :--- | :--- |
+| **The flat's group** | All flatmates and Saarthi | Requests from flatmates, carts, payment links, splits and settlements |
+| **The cook's private chat** | Only the cook and Saarthi | The cook's requests, and Saarthi's questions to the cook |
 
-- A Telegram bot cannot start a private chat with someone new, but it can write in a group as soon as someone adds it.
+**The cook is never part of the group.** Flatmates do not need a private chat.
+
 - Saarthi saves the group's Telegram ID with the flat. Every message from that group belongs to that flat.
+- Saarthi saves the cook's Telegram ID with the flat. Every private message from the cook belongs to that flat.
 - Telegram tells Saarthi who sent each message and who tapped each button. This is how Saarthi knows the cook, each flatmate and this week's buyer.
-- Because the cook is in the group, **the cook can see prices, splits and settlements**. This is a choice we made to keep things simple.
+- **The cook does not see money or the address:** no prices, payment links, splits, balances or savings.
+- When the cook asks for something, Saarthi says in the group what the cook asked for, and posts the cart there.
+- A private message from anyone who is not a cook gets a fixed text. It is not sent to Sarvam.
+
+### How Saarthi knows the cook
+
+Saarthi recognises the cook by their **Telegram user ID**. This is a number that Telegram gives to every account.
+
+| Possible identity | Why it is, or is not, used |
+| :--- | :--- |
+| **Telegram user ID** | **Used.** It never changes, nobody can choose or copy it, and Telegram sends it with every message. |
+| Username (`@name`) | Not used. Many people have none, and it can be changed or taken over by someone else. |
+| Phone number | Not used. Telegram does not show it to a bot, and a bot cannot find a person by phone number. |
+
+Nobody has to find or type this number. **A one-time invite link** brings it to Saarthi:
+
+1. A flatmate sends `/cook` in the group. Saarthi posts a link that opens its private chat.
+2. The flatmate forwards the link to the cook, for example on WhatsApp.
+3. The cook opens it and taps **Start**. Telegram now tells Saarthi the cook's user ID. This tap is also needed because a bot can never write to a person first.
+4. Saarthi says in the group who opened the link, and the flatmates confirm. Only then is this person the cook.
+
+The link works once and for 24 hours. A new link replaces an unused one. A flatmate of this flat cannot be its cook.
+
+### Adding and changing the cook
+
+| Situation | Who can send `/cook` | Who must confirm the person |
+| :--- | :--- | :--- |
+| The flat has no cook yet | Admin | Admin |
+| **The flat already has a cook** | Any flatmate | **Every flatmate** |
+
+- The question in the group names the old and the new cook and shows who has not answered yet. It has the buttons `[Approve]` and `[No]`.
+- One **No** stops the change. The old cook stays.
+- **The old cook keeps working until the last flatmate has approved.** There is no time limit.
+- Only people who are active flatmates at that moment count. If someone joins, their approval is needed too. If someone leaves, it is not needed any more.
+- After the change, Saarthi tells the group and both cooks. The old cook's messages are not read any more. Items they already asked for stay on the list. An item with an open question to the old cook is left out, and the group is told.
+- A flat has one cook at a time, and a person can be the cook of only one flat.
 
 ---
 
@@ -27,7 +67,10 @@ The cook, all flatmates and Saarthi are in **one Telegram group**. Requests, que
 
 ```mermaid
 flowchart TD
-    People["Cook, flatmates and this week's buyer"] <--> Telegram["One Telegram group for the flat"]
+    People["Flatmates and this week's buyer"] <--> Telegram["Telegram group of the flat"]
+    Cook["Cook"] <--> Private["Private Telegram chat with Saarthi"]
+    Private -->|"voice notes"| Saaras
+    Private -->|"text"| Agent
     Telegram -->|"voice notes"| Saaras["Saaras v4 - speech to text"]
     Telegram -->|"text"| Agent
     Saaras --> Agent
@@ -40,7 +83,7 @@ flowchart TD
 
     Rules -->|"replies"| Telegram
     Rules -->|"replies to the cook"| Bulbul["Bulbul v4 Flash - voice note"]
-    Bulbul --> Telegram
+    Bulbul --> Private
     Rules <--> DB[("Database")]
     Rules <-->|"current buyer's account"| Shops["Zepto now, Swiggy Instamart later"]
 ```
@@ -101,7 +144,7 @@ flowchart TD
 | `answer_recent_check` | Saves "found it" or "still needed" | Only the person who was asked can answer |
 | `mark_item` | Changes who an item is for | Only flatmates can do this, not the cook |
 | `remove_item` | Takes an item off the open list | A flatmate can remove any item. The cook can remove only what they asked for. |
-| `reply` | Asks a short question when a request is unclear | Sends only to this flat's group |
+| `reply` | Asks a short question when a request is unclear | Sends only to the chat where the request was written |
 | `ignore` | Does nothing, because the message is normal chat | – |
 
 **The agent only gets the tools that make sense now.** For example, if no question about a recent order is open, it does not get `answer_recent_check`. For every message it must choose a tool, so a request cannot be lost silently.
@@ -135,7 +178,7 @@ If a check fails, the amount stays empty, or Saarthi asks who the item is for. C
 
 ### Answering when tagged
 
-Normal chat gets no answer. But when someone **tags Saarthi** (`@` and the bot's name) or **replies to one of its messages**, Saarthi always answers.
+Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` and the bot's name) or **replies to one of its messages**, Saarthi always answers.
 
 1. The message goes through the normal steps first. *"@Saarthi add milk"* is a normal request.
 2. If it contains no request and no answer to an open question, Sarvam gets the question again, this time with **facts about the flat**, and writes a short answer in the language of the question.
@@ -145,6 +188,7 @@ Normal chat gets no answer. But when someone **tags Saarthi** (`@` and the bot's
 | The flat: the buyer, the next turns, the chosen address, the list, stock, orders, waiting splits, who owes what, commands | Only from the facts that code reads from the database |
 | Anything else, such as a recipe | What Sarvam knows |
 
+- **In the cook's private chat, no tag is needed.** Every message there is meant for Saarthi, so it always answers. The facts for the cook contain no money and no address.
 - **It can only answer.** In this step the agent has no tools, so it cannot order, pay, approve, or change anything. If someone asks for that, it says which button or command to use. It never says that it did something.
 - **Money comes from code.** Every rupee amount in the answer must be in the facts or in the question. Otherwise Saarthi sends the facts themselves, as plain text.
 - **No guessing about the flat.** If the facts do not contain the answer, Saarthi says that it does not know.
@@ -232,7 +276,7 @@ sequenceDiagram
     Cook->>S: Voice note - mustard oil, atta and tomatoes are finished
     S->>DB: Were any of these bought recently?
     DB-->>S: Mustard oil, 2 L, 3 days ago
-    S->>Cook: Text and voice note in the group - oil came 3 days ago, please check again
+    S->>Cook: Text and voice note in the private chat - oil came 3 days ago, please check again
     Cook->>S: Found it. Only atta and tomatoes
     Note over S: Cook requests are common unless the cook names someone
     S->>Shops: Compare both items using the buyer's accounts
@@ -316,6 +360,8 @@ sequenceDiagram
 erDiagram
     HOUSEHOLDS ||--o{ MEMBERS : has
     HOUSEHOLDS ||--o{ COOKS : has
+    HOUSEHOLDS ||--o{ COOK_CHANGES : asks
+    COOK_CHANGES ||--o{ COOK_APPROVALS : needs
     MEMBERS ||--o{ SHOP_ACCOUNTS : connects
     HOUSEHOLDS ||--o{ BUYER_WEEKS : plans
     BUYER_WEEKS ||--o{ BUYER_CHANGES : records
@@ -337,6 +383,18 @@ erDiagram
         int id PK
         bigint telegram_user_id
         string language
+        bool is_active "one for each flat"
+    }
+    COOK_CHANGES {
+        int id PK
+        string link_hash "the link itself is not saved"
+        datetime link_expires_at
+        bigint telegram_user_id "empty until the link is opened"
+        string status "open, done or stopped"
+    }
+    COOK_APPROVALS {
+        int id PK
+        int member_id FK
     }
     SHOP_ACCOUNTS {
         int id PK
@@ -382,7 +440,6 @@ erDiagram
         int id PK
         string source "cook or flatmate"
         int requested_by_id "cook or member"
-        string message_text
     }
     CART_ITEMS {
         int id PK
@@ -490,6 +547,19 @@ The diagrams show the most important fields, not every field. An empty box means
 - A flat has only one buyer week for each Monday.
 - An order from a shop can be saved only once.
 
+### One language in the database
+
+People write in any language, but **the database stores groceries only in English**. The stock, the lists, the orders and the regular items all follow the same rules:
+
+- **One standard name for each item**, in small English letters and singular: *"doodh"*, *"दूध"* and *"Milk"* are all stored as `milk`. Indian names that shops also use in English stay, such as `atta`, `dal`, `paneer` and `ghee`.
+- Sarvam translates the name. **Code checks it** before saving: only English letters, numbers and simple signs are allowed. If the name is not usable, Sarvam is asked once more. After that, Saarthi asks the person to use another word. It never saves the name in another script.
+- **One name field.** The database does not keep a second name or a translation.
+- **Standard pack sizes in the stock:** a number of packs, and the size of one pack in `g`, `ml` or `piece`. *"1 kg"* and *"1000 gm"* are both `1000 g`. If the shop's text is not clear, the size is one `pack`.
+- **Messages are not saved**, only the items from them.
+- Fixed values, such as `in_stock`, are always the same English words.
+
+Saarthi still answers each person in their own language. The words are translated when it writes the message. Names of people stay as they are written in Telegram, and product names stay as the shop writes them.
+
 ---
 
 ## Design Decisions
@@ -497,7 +567,10 @@ The diagrams show the most important fields, not every field. An empty box means
 | Decision | Reason |
 | :--- | :--- |
 | **Chat only, no phone calls** | It is simpler to build, and every request has a written record. |
-| **One group, no private chats** | One place for everyone and a simpler setup. In return, the cook can see the flat's costs. |
+| **The cook has a private chat** | The cook does not need the flat's group chat, and the flat's costs stay between the flatmates. |
+| **The cook is known by the Telegram user ID** | It never changes and cannot be copied. The invite link brings it, so nobody has to type it. |
+| **Every flatmate approves a new cook** | The cook works in everyone's home and can add items that everyone pays for. |
+| **The database is only in English** | One name for each item makes it easy to find what was already bought. |
 | **An agent with Sarvam as its brain** | People write in many ways and languages. An agent can handle this better than fixed commands. |
 | **LangGraph runs the agent** | The steps are written down clearly, and the fixed checks cannot be skipped. |
 | **Progress is saved only in our database** | An order may wait hours for a person. One record is simpler and safer than two that could disagree. |
@@ -518,14 +591,14 @@ The diagrams show the most important fields, not every field. An empty box means
 
 ## Security, Privacy & Spending Rules
 
-1. **The cook cannot spend money.** The cook can see the group, including prices and splits, but cannot place orders, change the buyer or connect a shop.
+1. **The cook cannot spend money.** The cook cannot place orders, change the buyer or connect a shop, and does not see prices, splits or the address.
 2. **No order without the buyer's yes.** Saarthi checks the Telegram ID of the person who tapped the button, not just the button itself.
 3. **Shop logins are protected.** They are encrypted, never written to logs, and used only while their owner is the buyer.
 4. **No secrets in the group.** Passwords and one-time codes are typed only on the shop's own page, never in chat.
 5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it.
 6. **Saarthi never holds money.** The buyer pays the shop, and flatmates pay each other directly.
 7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group, with the name of the flatmate who approved or corrected a split.
-8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. When somebody tags Saarthi, it also sends the facts about the flat that are needed for the answer, such as names, the list and who owes what. It says so when it joins the group. Forwarded messages and messages from people who have not joined are not sent. Only messages with a grocery request are saved.
+8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. When somebody tags Saarthi, it also sends the facts about the flat that are needed for the answer, such as names, the list and who owes what. It says so when it joins the group and when a cook opens the private chat. Forwarded messages and messages from people who have not joined are not sent. Messages are not saved, only the grocery items from them.
 9. **Outside text is not trusted.** Product names, shop replies and chat messages can never change permissions or rules.
 
 ---
@@ -536,6 +609,7 @@ Checked on 27 December 2026.
 
 | Topic | What we know | What it means for us |
 | :--- | :--- | :--- |
+| **Telegram private chats** | [A bot cannot write to a person first](https://core.telegram.org/bots). [A link can carry a code](https://core.telegram.org/bots/features#deep-linking) of up to 64 characters. | The cook must open the invite link and tap **Start** once. If the cook blocks Saarthi later, the group is told. |
 | **Telegram groups** | By default, [a bot in a group does not see normal messages](https://core.telegram.org/bots/features#privacy-mode). | Make Saarthi a group admin, or turn off privacy mode. |
 | **Swiggy login** | [Access lasts 5 days](https://mcp.swiggy.com/builders/docs/start/authenticate.md). The page is unclear about renewing it. | Check the login when a buyer's turn starts, and again before comparing prices. |
 | **Swiggy permission** | [One page](https://github.com/Swiggy/swiggy-mcp-server-manifest) says outside apps are not allowed. [Another](https://mcp.swiggy.com/builders/) allows testing on your own computer, with approval needed for real use. | **Ask Swiggy before real use.** |
