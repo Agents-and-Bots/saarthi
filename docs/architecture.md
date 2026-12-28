@@ -98,6 +98,7 @@ flowchart TD
 | `add_items` | Adds all items from the message, with amounts and who they are for | Compares every item with recent orders |
 | `answer_recent_check` | Saves "found it" or "still needed" | Only the person who was asked can answer |
 | `mark_item` | Changes who an item is for | Only flatmates can do this, not the cook |
+| `remove_item` | Takes an item off the open list | A flatmate can remove any item. The cook can remove only what they asked for. |
 | `reply` | Asks a short question when a request is unclear | Sends only to this flat's group |
 | `ignore` | Does nothing, because the message is normal chat | – |
 
@@ -106,9 +107,21 @@ flowchart TD
 **The agent must quote the message.** When it gives an amount or says who an item is for, it must copy the exact words that say so. Code checks two things:
 
 1. The words are really in the message.
-2. The words really say who the item is for: exactly one flatmate's name, a word such as "me" or "mine", or a phrase such as "for everyone".
+2. Nothing in the quoted words disagrees with the agent.
+
+| The agent says the item is for | Code accepts it, unless |
+| :--- | :--- |
+| The person who wrote the message | the quoted words name another flatmate |
+| Everyone | the quoted words name a flatmate |
+| Another flatmate | that flatmate's name is **not** in the quoted words, or a second flatmate is named too |
+
+A word such as "not" next to the quoted words also stops the answer, so "not for Charu" never becomes Charu's item.
 
 If a check fails, the amount stays empty, or Saarthi asks who the item is for. Code cannot compare a name written in two different scripts, such as "Charu" and "चारू", so Saarthi asks in that case too.
+
+**There is no list of allowed phrases.** People can say "for everyone" in endless ways, and a list would reject many correct answers. The agent can still be wrong, so people check it twice: the cart shows who each item is for, and a flatmate approves the split.
+
+**Removing is not adding.** "Remove the milk" and "we don't need milk any more" take milk off the list. The agent must never add an item that the person does not want.
 
 **Code searches the shop, not the agent.** When the list is ready, code searches for every item. Sarvam only marks which results really match, and code then chooses the product, the number of packs and the price.
 
@@ -139,7 +152,10 @@ Every order passes the same checks, whether the cook or a flatmate started it. T
 6. **Final yes.** Only the current buyer can place the order.
 7. **Check the price again.** If the total or an item changed, show the new cart and ask again.
 8. **Place the order and pay.** This happens in the buyer's shop account.
-9. **Record the split.** This happens only after the shop confirms the order.
+9. **Show the split.** After the shop confirms the order, code calculates the split and posts it in the group.
+10. **Approve the split.** Any flatmate checks it and taps **Approve**. Only then is it saved, and only then does anyone owe money.
+
+While a split waits for approval, the next order cannot be placed. The group can still add items to the open cart.
 
 ### Order stages
 
@@ -174,7 +190,7 @@ stateDiagram-v2
 - Tapping **Place order** twice still creates only one order.
 - A payment has 15 minutes. If it arrives later, Saarthi still notices it and warns the group if something was paid twice.
 - Items that were not ordered move to a new list, and the group is told. Nothing disappears silently.
-- If the shop cancels a placed order, the split is reversed with new entries.
+- If the shop cancels a placed order, the split is reversed with new entries. A split that was not approved yet is dropped.
 
 ---
 
@@ -208,8 +224,10 @@ sequenceDiagram
     S->>Group: Payment link, with the buyer tagged
     Buyer->>Shops: Pays
     Shops-->>S: Order confirmed
-    S->>DB: Save order, stock, savings and each person's share
-    S->>Group: Order placed. Here is the split
+    S->>DB: Save order, stock and savings
+    S->>Group: Order placed. Is this split right?
+    Group->>S: A flatmate taps Approve
+    S->>DB: Save each person's share
 ```
 
 If the cook looks and still needs the item, it stays in the list. The cart then shows: *"Bought 3 days ago, but the cook checked and it is needed."*
@@ -239,7 +257,8 @@ sequenceDiagram
     Bela->>S: Taps Place order
     S->>Shops: Place the order in Bela's account
     Shops-->>S: Order confirmed after Bela pays
-    S->>Group: Order placed. Here is the split
+    S->>Group: Order placed. Is this split right?
+    Dev->>S: Taps Approve
 ```
 
 ### Flow 3: Weekend settling
@@ -254,7 +273,7 @@ sequenceDiagram
     participant Aman as Aman (is owed)
 
     Clock->>S: Sunday, 10:00
-    S->>DB: Read all unsettled amounts
+    S->>DB: Read all unsettled amounts from approved splits
     S->>S: Combine them into a few payments
     S->>Group: Charu pays Aman 275, Dev pays Aman 110, Dev pays Bela 45
     Charu->>Aman: Pays 275 outside Saarthi, for example by UPI
@@ -362,6 +381,9 @@ erDiagram
         int discount_paise
         int total_paise
         string stage
+        int split_version "goes up with every correction"
+        int split_approved_by_id FK "empty until approved"
+        datetime split_approved_at
     }
     ORDER_ITEMS {
         int id PK
@@ -441,6 +463,7 @@ The diagrams show the most important fields, not every field. An empty box means
 - An item with `ownership = unknown` cannot be part of an order.
 - A personal item must have an owner. A common item must not have one.
 - The shares of an order must add up to exactly the order total.
+- An order has shares and money entries only after its split is approved, and only once.
 - Money entries are never edited or deleted. A refund or correction is a new entry.
 - A flat has only one buyer week for each Monday.
 - An order from a shop can be saved only once.
@@ -462,7 +485,9 @@ The diagrams show the most important fields, not every field. An empty box means
 | **Any flatmate can change the buyer** | A buyer who has not seen the message cannot hand over. Waiting for them would block the order. |
 | **A new buyer means a new comparison** | Prices, coupons and memberships can differ between accounts. |
 | **Each flatmate connects their own accounts** | Nobody shares a password, and nobody can spend from another person's account. |
-| **The split is saved after the shop confirms** | Nobody should owe money for an order that failed. |
+| **The split is saved after the shop confirms and a flatmate approves** | Nobody should owe money for an order that failed, or because the agent misunderstood who an item is for. |
+| **The next order waits for the last approval** | Otherwise nobody would check, and mistakes would collect until Sunday. |
+| **Code looks for contradictions, not for allowed phrases** | A list of phrases can never be complete, and it rejected many correct answers. |
 | **Money entries are only added, never changed** | Flatmates can always see how a balance was reached. |
 | **Personal items are kept apart from flat stock** | Charu's own milk should not stop the flat from ordering common milk. |
 | **Orders go directly through the shop connections** | One less service between the final yes and the order. A simple timer inside Saarthi handles the weekly jobs. |
@@ -477,7 +502,7 @@ The diagrams show the most important fields, not every field. An empty box means
 4. **No secrets in the group.** Passwords and one-time codes are typed only on the shop's own page, never in chat.
 5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it.
 6. **Saarthi never holds money.** The buyer pays the shop, and flatmates pay each other directly.
-7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group.
+7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group, with the name of the flatmate who approved or corrected a split.
 8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. It says so when it joins the group. Forwarded messages and messages from people who have not joined are not sent. Only messages with a grocery request are saved.
 9. **Outside text is not trusted.** Product names, shop replies and chat messages can never change permissions or rules.
 

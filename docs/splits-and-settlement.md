@@ -2,7 +2,7 @@
 
 One flatmate pays the shop for each order. This document explains how Saarthi decides who pays the shop, what each flatmate owes, and how everyone settles on the weekend.
 
-**In short:** common items are split equally, a personal item is paid for by the person it is for, and the flat settles every Sunday.
+**In short:** common items are split equally, a personal item is paid for by the person it is for, a flatmate approves each split, and the flat settles every Sunday.
 
 ---
 
@@ -14,6 +14,8 @@ Every item is one of two types:
 - **Personal:** for one flatmate. Only that person pays.
 
 This check is a **fixed step in the code**. An item without an answer cannot be ordered.
+
+Saarthi trusts what the agent understood, unless the message disagrees with it. The exact rule is in [Agent Design](architecture.md#agent-design). Mistakes can be corrected in the cart, and again [before the split is saved](#approving-the-split).
 
 ```mermaid
 flowchart TD
@@ -64,9 +66,25 @@ An order has ₹400 of common items, a ₹100 personal item and a ₹50 coupon. 
 
 Money is stored in whole paise. If ₹100 is split between three people, one person pays ₹33.34 and the other two pay ₹33.33. The extra paise always start with the buyer, so the shares add up exactly.
 
+### Approving the split
+
+After the shop confirms an order, Saarthi posts the split and asks if it is right. **Nobody owes anything until a flatmate approves it.**
+
+- **Any flatmate** can tap **Approve**, also the buyer. One tap is enough. The cook can see the split but cannot approve it.
+- If an item is marked wrongly, any flatmate taps **Change**, picks the item, and chooses **Common** or a flatmate. Saarthi calculates the split again, posts it, and says who changed what. It then waits for a new approval.
+- An approval counts only for the split that the message shows. If the split has changed since then, the old button does nothing.
+- **Until the split is approved, the next order cannot be placed.** People can still add items to the open cart. If the buyer taps **Place order**, Saarthi shows the waiting split again.
+- After the approval, Saarthi says who approved it, and the split is final.
+- A split still includes the people who were active when the order was placed, even if someone joins or leaves before the approval.
+- If only the buyer has to pay, for example for their own personal order, nobody owes anything. Then no approval is needed.
+
+On Sunday, a split that nobody has approved is **left out** of the settlement, and Saarthi reminds the group. It counts in the next settlement after its approval. Nobody who has a share in it, and not the buyer, can leave the flat before it is approved.
+
 ### Refunds and missing items
 
 A refund goes to the people who paid for that item. Saarthi **adds a refund entry** and never changes the old one. If an order is cancelled, its whole split is reversed in the same way.
+
+If a refund arrives before the split is approved, Saarthi posts the split again with the lower amounts. If the whole order is cancelled before that, there is nothing left to approve.
 
 ---
 
@@ -102,7 +120,7 @@ An order that is already being paid for or has been placed stays with the person
 
 Every **Sunday at 10:00**, Saarthi posts who should pay whom.
 
-1. **Add up** what each flatmate owes and is owed.
+1. **Add up** what each flatmate owes and is owed, from all approved splits.
 2. **Combine the amounts** into a few payments. If Dev owes Bela ₹100 and Bela owes Dev ₹40, Dev simply pays Bela ₹60.
 3. **Post the list** in the group.
 4. **Pay directly**, for example by UPI. Saarthi never holds or moves the money.
@@ -138,6 +156,8 @@ Bela owes Aman ₹105, Charu owes Aman ₹225, and Dev owes Aman ₹105. Dev pay
 ### Order 2: Bela becomes the buyer and pays ₹200
 
 Aman has not seen the message, so a flatmate changes the buyer to Bela. Everything in this order is common and there are no fees. Each person's share is **₹50**.
+
+A flatmate approves both splits.
 
 ### Sunday: settle
 

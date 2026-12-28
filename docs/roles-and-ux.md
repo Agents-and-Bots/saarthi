@@ -9,7 +9,7 @@ Saarthi should make shared groceries easy for everyone. The flatmates, the cook 
 - **One shared place:** everyone can see what was ordered, who it was for, how much was saved and who owes what.
 - **Any supported language:** everyone can type or send voice notes in the language they prefer.
 - **Short messages:** each cart or summary should fit on one phone screen.
-- **Buttons for simple answers:** common or personal, place order, change buyer, I paid, received.
+- **Buttons for simple answers:** common or personal, place order, change buyer, approve a split, I paid, received.
 - **One question for several items:** Saarthi does not send a separate message for each unclear item.
 - **Tag the right person:** when Saarthi needs an answer from one person, it tags them. Only that person's tap counts.
 - **No secrets in chat:** passwords and one-time codes are typed only on the shop's own page.
@@ -35,9 +35,11 @@ The admin and the buyer are also flatmates, so they can do everything a flatmate
 | Answer a recent-order question about their request | Yes | Yes | Yes | Yes |
 | Add items to an open cart | Yes | Yes | Yes | Yes |
 | Mark items as common or personal | Yes | Yes | Yes | No* |
+| Remove an item from the open cart | Yes | Yes | Yes | Only their own request |
 | Remove the extra item added to avoid a fee | Yes | Yes | Yes | No |
 | Give the final yes and pay the shop | No | No | **Yes** | No |
 | Change the buyer | Yes | Yes | Yes | No |
+| Approve or correct a split | Yes | Yes | Yes | No |
 | Connect their own Zepto and Swiggy accounts | Yes | Yes | Yes | No |
 | See stock, savings, splits and settlements | Yes | Yes | Yes | Yes |
 | Add the cook and manage the regular items list | No | Yes | No | No |
@@ -92,7 +94,16 @@ A flatmate without a connected shop account can still order and share costs, but
 
 4. **Order placed (group):**
    > **Order placed. Aman paid ₹540.**
+   > - **Common:** bread, eggs, coffee
+   > - **Personal, Charu:** shampoo
+   >
    > Aman ₹105 · Bela ₹105 · Charu ₹225 · Dev ₹105
+   >
+   > Is this split right? Nobody owes anything until a flatmate approves it.
+   >
+   > `[Approve]` `[Change]`
+
+   After a tap: **Dev approved the split.**
 
 5. **New buyer (group, Monday):**
    > **This week's buyer is Bela.** Orders will use Bela's Zepto and Swiggy accounts.

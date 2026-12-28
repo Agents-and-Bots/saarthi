@@ -96,11 +96,12 @@ The extra item is **common**. Saarthi adds one only when the order already has a
 ## 6. Open Cart, Final Yes and Payment
 
 1. **The cart is posted in the group**, with the total, the savings, and which items are common or personal. Saarthi asks: *"Does anyone want to add something?"*
-2. **Flatmates add items in chat.** New items go through the same checks, and the cart is updated.
+2. **Flatmates add or remove items in chat.** New items go through the same checks. *"Remove the milk"* or *"we don't need milk any more"* takes milk off the list, and Saarthi says who removed it. The cart is updated.
 3. **The buyer gives the final yes** by tapping **Place order**. If the buyer is busy or has not seen the message, any flatmate can [change the buyer](splits-and-settlement.md#if-the-buyer-is-busy).
 4. **Saarthi checks the price once more.** If it changed, the buyer must confirm again.
 5. **The buyer pays the shop.** Any payment link is posted in the group with the buyer tagged.
 6. **After the shop confirms the order**, Saarthi updates the stock and savings, and posts each person's share in the group.
+7. **A flatmate approves the split.** Until then, nobody owes anything and the next order cannot be placed. See [Approving the split](splits-and-settlement.md#approving-the-split).
 
 ---
 
@@ -122,7 +123,7 @@ The flat has four flatmates: Aman, Bela, Charu and Dev. Walkthrough A is a separ
    - **Useful extra item:** dishwash gel for ₹65 brings the items from ₹370 to ₹435. The ₹35 fee is removed, so the total is **₹435**. The flat gets a ₹65 item for ₹30 more.
 3. **5:03 PM, flat group:** Saarthi posts the cart and asks if anyone wants to add something. Nobody does.
 4. **5:10 PM:** Aman, this week's buyer, taps **Place order** and pays using the link in the group.
-5. **5:12 PM, flat group:** the shop confirms the order. Everything is common, so each flatmate's share is **₹108.75**. The flat saved **₹395**: ₹300 of oil not bought twice, ₹60 from the cheaper shop and ₹35 in fees.
+5. **5:12 PM, flat group:** the shop confirms the order. Everything is common, so each flatmate's share is **₹108.75**. Bela taps **Approve**. The flat saved **₹395**: ₹300 of oil not bought twice, ₹60 from the cheaper shop and ₹35 in fees.
 
 ### Walkthrough B: A flatmate orders common and personal items
 
@@ -131,12 +132,12 @@ The flat has four flatmates: Aman, Bela, Charu and Dev. Walkthrough A is a separ
 2. **Saarthi asks:** *"Are bread, eggs and coffee common or personal?"* Dev taps **Common**. The shampoo is already marked as Charu's, and Charu is tagged.
 3. **Price comparison:** Zepto costs ₹540 and Swiggy Instamart costs ₹588. Zepto is ₹48 cheaper. Its ₹20 handling fee cannot be avoided, so no extra item is added.
 4. **Aman places the order and pays ₹540:** ₹400 for common items, ₹120 for the shampoo and ₹20 in fees.
-5. **Saarthi posts the split:** Aman, Bela and Dev each have a share of ₹105. Charu's share is ₹225.
+5. **Saarthi posts the split:** Aman, Bela and Dev each have a share of ₹105. Charu's share is ₹225. Dev taps **Approve**.
 
 ### Walkthrough C: The buyer changes, and the flat settles
 
 1. **Thursday, 7:00 PM:** the cook asks for vegetables and curd. Saarthi posts the cart in the group.
 2. **Aman is travelling** and has not seen the message. Dev taps **Change buyer** and picks Bela.
 3. **Saarthi compares again** with Bela's accounts and posts the new total of ₹200, with no fees.
-4. **Bela places the order and pays.** Each person's share is ₹50.
+4. **Bela places the order and pays.** Each person's share is ₹50, and Charu approves the split.
 5. **Sunday, 10:00 AM:** Saarthi posts the settlement. Charu pays Aman ₹275, Dev pays Aman ₹110, and Dev pays Bela ₹45.
