@@ -2,9 +2,10 @@
 
 
 def format_rupees(paise: int) -> str:
-    """Return an amount such as "₹540", "₹108.75" or "₹1,045"."""
-    rupees, rest = divmod(paise, 100)
-    return f"₹{rupees:,}.{rest:02}" if rest else f"₹{rupees:,}"
+    """Return an amount such as "₹540", "₹108.75", "₹1,045" or "-₹0.50"."""
+    sign = "-" if paise < 0 else ""
+    rupees, rest = divmod(abs(paise), 100)
+    return f"{sign}₹{rupees:,}.{rest:02}" if rest else f"{sign}₹{rupees:,}"
 
 
 def divide_equally(amount: int, people: int) -> list[int]:
@@ -25,6 +26,8 @@ def divide_in_proportion(amount: int, prices: list[int]) -> list[int]:
     """
     total = sum(prices)
     if total == 0:
+        if amount != 0:
+            raise ValueError("Cannot divide a non-zero amount across zero prices")
         return [0] * len(prices)
     parts = [amount * price // total for price in prices]
     lost_most_first = sorted(

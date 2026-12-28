@@ -1,8 +1,11 @@
 """Async SQLAlchemy engine and session management."""
 
+import os
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import event
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -17,11 +20,26 @@ _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
-def _turn_on_foreign_keys(connection: Any, _: Any) -> None:
-    """SQLite ignores foreign keys unless each new connection turns them on."""
+def _configure_sqlite(connection: Any, _: Any) -> None:
+    """Enable SQLite foreign keys, WAL mode, and a busy timeout on each new connection."""
     cursor = connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA busy_timeout=10000")
     cursor.close()
+
+
+def _restrict_sqlite_permissions(database_url: str) -> None:
+    """Restrict local SQLite database files to owner read/write (0o600)."""
+    parsed = make_url(database_url)
+    if not parsed.drivername.startswith("sqlite"):
+        return
+    db_path = parsed.database
+    if not db_path or db_path == ":memory:" or db_path.startswith("file:"):
+        return
+    path = Path(db_path)
+    if path.is_file():
+        os.chmod(path, 0o600)
 
 
 def configure_database(database_url: str | None = None) -> AsyncEngine:
@@ -31,7 +49,8 @@ def configure_database(database_url: str | None = None) -> AsyncEngine:
     # hide_parameters keeps names and Telegram IDs out of database error messages.
     _engine = create_async_engine(url, hide_parameters=True)
     if _engine.dialect.name == "sqlite":
-        event.listen(_engine.sync_engine, "connect", _turn_on_foreign_keys)
+        event.listen(_engine.sync_engine, "connect", _configure_sqlite)
+        _restrict_sqlite_permissions(url)
     _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine
 
@@ -56,3 +75,4 @@ async def init_db(database_url: str | None = None) -> None:
     engine = configure_database(database_url) if database_url else get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    _restrict_sqlite_permissions(str(engine.url))

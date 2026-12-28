@@ -258,17 +258,19 @@ async def test_slow_cart_is_emptied_too(
 
 async def test_two_flats_with_one_account_take_turns(fake: PretendZepto) -> None:
     shop = ZeptoShop(connect=fake.connect)
-    flats = [shop.for_account(Account(InMemoryOAuthStore(), ADDRESS)) for _ in range(4)]
+    store = InMemoryOAuthStore()
+    flats = [shop.for_account(Account(store, ADDRESS)) for _ in range(4)]
     prices = await asyncio.gather(*(flat.price_cart(LINES) for flat in flats))
     assert prices == [EXAMPLE] * 4
 
 
 async def test_flats_with_other_carts_never_mix_them(fake: PretendZepto) -> None:
-    """Without the shared lock, a flat finds the items of another one in the cart."""
+    """Without the per-account lock, a flat sharing an account sees the other's items."""
     fake.delay = 0.001
     shop = ZeptoShop(connect=fake.connect)
+    store = InMemoryOAuthStore()
     carts = [[_line(MILK, 1)], [_line(TOAST, 2)], [_line(GEL, 3)], LINES]
-    flats = [shop.for_account(Account(InMemoryOAuthStore(), ADDRESS)) for _ in carts]
+    flats = [shop.for_account(Account(store, ADDRESS)) for _ in carts]
     prices = await asyncio.gather(
         *(flat.price_cart(cart) for flat, cart in zip(flats, carts, strict=True))
     )
@@ -331,7 +333,7 @@ async def test_problems_after_the_answer_do_not_lose_it(fake: PretendZepto) -> N
     assert answer.payment_link == PAY_LINK
 
 
-OTHER_LINK = "https://other.example.com/x"
+OTHER_LINK = "https://api.razorpay.com/x"
 PICTURE = "https://cdn.example.com/milk.PNG?size=2"
 GOOD_ANSWERS: list[tuple[Any, str]] = [
     ({"orderId": ORDER_ID, "paymentLink": PAY_LINK}, ""),
@@ -400,7 +402,7 @@ def test_only_names_and_types_of_an_answer_are_logged(caplog: pytest.LogCaptureF
     zepto_orders.read_new_order(data, "Secret Street", 252_65)
     assert "orderId: str" in caplog.text
     assert "phone: str" in caplog.text
-    assert "pay.example.com" in caplog.text
+    assert "pay.zeptonow.com" in caplog.text
     for secret in (ORDER_ID, "/abc", "98", "Street"):
         assert secret not in caplog.text
 

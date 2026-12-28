@@ -103,7 +103,7 @@ async def test_connect_with_a_link(flat: FakeTelegram, shop: LinkShop) -> None:
     [message] = flat.sent
     assert message["text"].startswith(f"Bela, please sign in to Practice shop here: {LINK}\n")
     assert "only in a browser on the computer that runs Saarthi" in message["text"]
-    assert "10 minutes" in message["text"]
+    assert "3 minutes" in message["text"]
     assert message["link_preview_options"] == {"is_disabled": True}
     assert flat.last_tagged == ["Bela"]
 
@@ -259,8 +259,11 @@ async def test_account_belongs_to_one_flat(flat: FakeTelegram, shop: LinkShop) -
 # --- Sign-ins that go wrong ---
 
 
-async def test_second_link_stops_the_first(flat: FakeTelegram, shop: LinkShop) -> None:
+async def test_second_link_stops_the_first(
+    flat: FakeTelegram, shop: LinkShop, time: Clock
+) -> None:
     await flat.write(BELA, "/connect")
+    time.forward(seconds=31)
     await flat.write(BELA, "/connect")
     first, second = shop.sign_ins
     assert first.cancelled() and not second.done()
@@ -272,7 +275,7 @@ async def test_second_link_stops_the_first(flat: FakeTelegram, shop: LinkShop) -
 
 
 async def test_sign_in_that_does_not_finish(
-    flat: FakeTelegram, shop: LinkShop, caplog: pytest.LogCaptureFixture
+    flat: FakeTelegram, shop: LinkShop, time: Clock, caplog: pytest.LogCaptureFixture
 ) -> None:
     await flat.write(BELA, "/connect")
     shop.sign_ins[0].set_exception(RuntimeError("secret code"))
@@ -281,6 +284,7 @@ async def test_sign_in_that_does_not_finish(
     assert flat.last_tagged == ["Bela"]
     assert "secret code" not in caplog.text
     shop.error = ShopUnavailable()
+    time.forward(seconds=31)
     await flat.write(BELA, "/connect")
     assert "could not start the sign-in" in flat.last_text
     assert await rows(ShopAccount) == []
@@ -552,6 +556,7 @@ async def test_other_account_waits_until_the_order_is_decided(
     flat: FakeTelegram, shop: LinkShop, time: Clock
 ) -> None:
     await _order_that_waits(flat, shop)
+    time.forward(seconds=31)
     await flat.write(AMAN, "/connect")
     await shop.person_signs_in("77")
     await flat.tap_label(AMAN, "Yes, use it")
@@ -568,10 +573,11 @@ async def test_other_account_waits_until_the_order_is_decided(
 
 
 async def test_same_account_can_sign_in_again_during_the_payment(
-    flat: FakeTelegram, shop: LinkShop
+    flat: FakeTelegram, shop: LinkShop, time: Clock
 ) -> None:
     await _order_that_waits(flat, shop)
     old_id = (await rows(ShopAccount))[0].id
+    time.forward(seconds=31)
     await flat.write(AMAN, "/connect")
     await shop.person_signs_in("42")
     await flat.tap_label(AMAN, "Yes, use it")
@@ -580,11 +586,12 @@ async def test_same_account_can_sign_in_again_during_the_payment(
 
 
 async def test_account_without_a_description_is_not_the_same(
-    flat: FakeTelegram, shop: LinkShop
+    flat: FakeTelegram, shop: LinkShop, time: Clock
 ) -> None:
     await _order_that_waits(flat, shop)
     async with get_session_factory().begin() as session:
         await session.execute(update(ShopAccount).values(description=""))
+    time.forward(seconds=31)
     await flat.write(AMAN, "/connect")
     shop.sign_ins[-1].set_result(SignedIn("login", ""))
     await asyncio.sleep(0.1)
@@ -626,7 +633,9 @@ async def test_address_of_an_account_without_the_yes(flat: FakeTelegram, shop: L
     assert (await rows(ShopAccount))[0].flat_address_id is None
 
 
-async def test_restart_during_a_sign_in(flat: FakeTelegram, shop: LinkShop) -> None:
+async def test_restart_during_a_sign_in(
+    flat: FakeTelegram, shop: LinkShop, time: Clock
+) -> None:
     await flat.write(BELA, "/connect")
     count = len(flat.sent)
     await flat.tick()
@@ -639,6 +648,7 @@ async def test_restart_during_a_sign_in(flat: FakeTelegram, shop: LinkShop) -> N
         "Bela, I was restarted, so your sign-in link does not work any more. "
         "Send /connect to get a new one."
     ]
+    time.forward(seconds=31)
     await flat.write(BELA, "/connect")
     await shop.person_signs_in()
     assert not any(member.is_signing_in for member in await rows(Member))

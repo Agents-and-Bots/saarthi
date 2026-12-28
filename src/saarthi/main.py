@@ -18,7 +18,7 @@ from saarthi.logging_setup import setup_logging
 
 
 def _run_api(settings: Settings) -> None:
-    uvicorn.run(create_app(), host=settings.api_host, port=settings.api_port)
+    uvicorn.run(create_app(), host=settings.api_host, port=settings.api_port, log_config=None)
 
 
 def _run_bot(settings: Settings) -> None:
@@ -28,17 +28,25 @@ def _run_bot(settings: Settings) -> None:
 async def _run_all(settings: Settings) -> None:
     bot = build_telegram_application(settings)
     api_server = uvicorn.Server(
-        uvicorn.Config(create_app(), host=settings.api_host, port=settings.api_port)
+        uvicorn.Config(
+            create_app(), host=settings.api_host, port=settings.api_port, log_config=None
+        )
     )
     async with bot:
         await start_work(bot)
-        await bot.start()
-        await bot.updater.start_polling(allowed_updates=ALLOWED_UPDATES)
+        started = False
+        polling = False
         try:
+            await bot.start()
+            started = True
+            await bot.updater.start_polling(allowed_updates=ALLOWED_UPDATES)
+            polling = True
             await api_server.serve()
         finally:
-            await bot.updater.stop()
-            await bot.stop()
+            if polling:
+                await bot.updater.stop()
+            if started:
+                await bot.stop()
             await stop_work(bot)
 
 
@@ -54,7 +62,12 @@ def cli() -> None:
     )
     mode = parser.parse_args().mode
     settings = get_settings()
-    setup_logging(settings.telegram_bot_token)
+    setup_logging(
+        settings.telegram_bot_token,
+        settings.sarvam_api_key,
+        settings.shop_login_key,
+        settings.swiggy_mcp_token,
+    )
     try:
         if mode == "api":
             _run_api(settings)

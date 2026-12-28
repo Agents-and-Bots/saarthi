@@ -63,14 +63,33 @@ _STATUS_IN_TEXT = re.compile(r"(?im)^\W*payment\s+status\W*:\W*([a-z_]+)\W*$")
 # Not the general names "link" and "url", which can also belong to a picture or a help page.
 _LINK_NAMES = {"paymentlink", "paymenturl", "paymentlinkurl"}
 _MAX_LOGGED_FIELDS = 60
+_MAX_LOGGED_ENTRIES = 1000
+
+# Only Zepto and standard Indian payment gateways may appear as bot-endorsed payment links.
+ZEPTO_PAYMENT_DOMAINS = (
+    "zeptonow.com",
+    "zepto.co.in",
+    "razorpay.com",
+    "juspay.in",
+    "cashfree.com",
+    "payu.in",
+    "billdesk.com",
+    "ccavenue.com",
+    "phonepe.com",
+    "paytm.com",
+    "stripe.com",
+)
 
 # Saarthi asks about an order every minute, so each problem is only logged once.
-_logged: set[tuple[str, str]] = set()
+_logged: dict[tuple[str, str], None] = {}
 
 
 def _log_once(order_id: str, text: str) -> None:
-    if (order_id, text) not in _logged:
-        _logged.add((order_id, text))
+    key = (order_id, text)
+    if key not in _logged:
+        if len(_logged) >= _MAX_LOGGED_ENTRIES:
+            _logged.pop(next(iter(_logged)))
+        _logged[key] = None
         logger.warning(text)
 
 
@@ -106,10 +125,14 @@ def _find_id(data: Any, text: str) -> str | None:
 
 def _find_link(data: Any, text: str) -> str | None:
     fields = [(simple_name(name), value) for name, value in list_fields(data)]
-    found = {value for name, value in fields if name in _LINK_NAMES and is_safe_link(value)}
+    found = {
+        value
+        for name, value in fields
+        if name in _LINK_NAMES and is_safe_link(value, ZEPTO_PAYMENT_DOMAINS)
+    }
     if not found:
         in_text = {link.rstrip(".,;:!") for link in _LINK_IN_TEXT.findall(text)}
-        found = {link for link in in_text if is_safe_link(link)}
+        found = {link for link in in_text if is_safe_link(link, ZEPTO_PAYMENT_DOMAINS)}
     return _only_one(found)
 
 
