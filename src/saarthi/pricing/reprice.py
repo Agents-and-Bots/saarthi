@@ -6,6 +6,8 @@ It reads the list, asks the shop, and then saves, in that order. The shop can ta
 no database transaction is open while Saarthi waits for it.
 """
 
+import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
@@ -15,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi import clock
 from saarthi.buyers import open_account, set_cart_buyer
+from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import (
@@ -34,7 +37,20 @@ from saarthi.domain.inventory import names_match, spoils_soon
 from saarthi.grocery_list import is_on_list, is_ready
 from saarthi.pricing.choosing import Problem, Wish
 from saarthi.pricing.offer import ExtraItem, Offer, make_offer
-from saarthi.shops import Line, Shop
+from saarthi.shops import Line, Shop, ShopUnavailable
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ComparisonResult:
+    """Outcome of querying a secondary shop (e.g. Swiggy Instamart) alongside the primary shop."""
+
+    shop_name: str
+    offer: Offer | None = None
+    unavailable: bool = False
+    found_count: int = 0
+    requested_count: int = 0
 
 
 @dataclass
@@ -49,6 +65,7 @@ class CartView:
     # Why the shop told no fees. This is not saved, because every new cart asks again.
     price_problem: str = ""
     items_in_the_way: int = 0  # that are already in the shop's own cart
+    comparison: ComparisonResult | None = None
 
 
 @dataclass
@@ -61,27 +78,82 @@ class _Task:
     common_ids: set[int]
     regular_items: list[Wish]
     account: ShopAccount | None  # of the buyer
+    comparison_account: ShopAccount | None = None
 
 
-async def reprice(shop: Shop, chat_model: BaseChatModel | None, cart_id: int) -> CartView | None:
+async def reprice(
+    shop: Shop,
+    chat_model: BaseChatModel | None,
+    cart_id: int,
+    comparison_shop: Shop | None = None,
+) -> CartView | None:
     """Return the cart with new prices, or None if it was closed or changed in the meantime.
 
-    The buyer's account is used. A list without any ready item stays as it is. If this fails, for
-    example with ShopUnavailable, the caller must use put_back().
+    The buyer's account is used. When a comparison shop (e.g. Swiggy Instamart) is provided, it is
+    queried concurrently alongside the primary shop; if it fails or times out, the primary shop
+    still completes cleanly and ``view.comparison`` records the fallback notice.
     """
+    comparison_key = comparison_shop.key if comparison_shop else None
     async with get_session_factory().begin() as session:
-        task = await _start(session, cart_id, shop.key)
+        task = await _start(session, cart_id, shop.key, comparison_key)
     if task is None:
         return None
     if not task.wishes:
         return task.view
-    shop = shop.for_account(open_account(task.account))
-    offer = await make_offer(shop, chat_model, task.wishes, task.common_ids, task.regular_items)
+    primary = shop.for_account(open_account(task.account))
+    primary_coro = make_offer(primary, chat_model, task.wishes, task.common_ids, task.regular_items)
+    if comparison_shop is not None:
+        comparison_coro = _try_comparison(
+            comparison_shop,
+            task.comparison_account,
+            chat_model,
+            task.wishes,
+            task.common_ids,
+            task.regular_items,
+        )
+        offer, comparison = await asyncio.gather(primary_coro, comparison_coro)
+    else:
+        offer, comparison = await primary_coro, None
     async with get_session_factory().begin() as session:
         view = await _save(session, cart_id, task.version, offer)
     if view:
         view.is_this_weeks_buyer = task.view.is_this_weeks_buyer
+        view.comparison = comparison
     return view
+
+
+async def _try_comparison(
+    comparison_shop: Shop,
+    saved_account: ShopAccount | None,
+    chat_model: BaseChatModel | None,
+    wishes: dict[int, Wish],
+    common_ids: set[int],
+    regular_items: list[Wish],
+) -> ComparisonResult:
+    """Query the secondary shop without ever failing or stalling the primary cart."""
+    try:
+        account = None
+        if saved_account is not None:
+            try:
+                account = open_account(saved_account)
+            except ShopUnavailable:
+                account = None
+        secondary = comparison_shop.for_account(account)
+        offer = await make_offer(secondary, chat_model, wishes, common_ids, regular_items)
+    except Exception as error:
+        logger.warning("%s comparison failed: %s", comparison_shop.name, type(error).__name__)
+        return ComparisonResult(
+            shop_name=comparison_shop.name,
+            unavailable=True,
+            requested_count=len(wishes),
+        )
+    return ComparisonResult(
+        shop_name=comparison_shop.name,
+        offer=offer,
+        unavailable=False,
+        found_count=len(offer.lines),
+        requested_count=len(wishes),
+    )
 
 
 async def put_back(cart_id: int) -> list[CartItem]:
@@ -104,7 +176,9 @@ def _asked_for(items: list[CartItem]) -> list[CartItem]:
 # --- Reading the list ---
 
 
-async def _start(session: AsyncSession, cart_id: int, shop: str) -> _Task | None:
+async def _start(
+    session: AsyncSession, cart_id: int, shop: str, comparison_shop: str | None = None
+) -> _Task | None:
     carts, people = CartRepository(session), HouseholdRepository(session)
     cart = await carts.find_unfinished(cart_id)
     if cart is None:
@@ -114,10 +188,14 @@ async def _start(session: AsyncSession, cart_id: int, shop: str) -> _Task | None
     flatmates = await people.list_flatmates(cart.household_id)
     staples = await people.list_staples(cart.household_id)
     ready = [item for item in items if is_ready(item)]
-    view, account = CartView(cart, items), None
+    view, account, comparison_account = CartView(cart, items), None, None
     if ready:
         household = await session.get(Household, cart.household_id)
         account, view.is_this_weeks_buyer = await set_cart_buyer(session, household, cart, shop)
+        if comparison_shop and cart.buyer_id is not None:
+            comparison_account = await BuyerRepository(session).find_account(
+                cart.buyer_id, comparison_shop
+            )
         cart.stage = CartStage.COMPARING
         cart.forget_prices()
         cart.version += 1
@@ -132,6 +210,7 @@ async def _start(session: AsyncSession, cart_id: int, shop: str) -> _Task | None
         {item.id for item in ready if item.ownership == Ownership.COMMON},
         regular_items,
         account,
+        comparison_account,
     )
 
 

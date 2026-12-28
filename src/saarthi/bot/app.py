@@ -41,7 +41,7 @@ from saarthi.config import Settings
 from saarthi.db.database import init_db
 from saarthi.logins import read_key_from_keychain, set_login_key
 from saarthi.sarvam import SarvamClient
-from saarthi.shops import make_shop
+from saarthi.shops import make_comparison_shop, make_shop
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,7 @@ def build_telegram_application(settings: Settings) -> Application:
     add_handlers(app)
     _connect_sarvam(app, settings)
     app.bot_data["shop"] = make_shop(settings)
+    app.bot_data["comparison_shop"] = make_comparison_shop(settings)
     if not set_login_key(settings.shop_login_key or read_key_from_keychain()):
         logger.error("SHOP_LOGIN_KEY is missing or not usable. Nobody can connect a shop account.")
     return app

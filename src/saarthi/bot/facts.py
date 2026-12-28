@@ -89,7 +89,7 @@ HOW_TO = Section(
 CANNOT = Section(
     Line("What Saarthi cannot do at all:"),
     [
-        Line("- Compare two shops, move money, set reminders, call people or look at photos."),
+        Line("- Move money, set reminders, call people or look at photos."),
         Line("- Say what a full address, a phone number or a login is. It does not know them."),
         Line("- Remember earlier questions. Every message must say what it is about."),
     ],
