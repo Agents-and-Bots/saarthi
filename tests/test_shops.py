@@ -25,7 +25,6 @@ from saarthi.money import format_rupees
 from saarthi.shops import (
     Account,
     AddressMissing,
-    CartPrice,
     Line,
     LoginExpired,
     PracticeShop,
@@ -34,7 +33,10 @@ from saarthi.shops import (
     ZeptoShop,
     make_shop,
     zepto,
+    zepto_calls,
+    zepto_cart,
     zepto_login,
+    zepto_orders,
 )
 from saarthi.shops.base import clean_shop_text
 from tests.fake_telegram import AMAN, FakeTelegram
@@ -257,14 +259,6 @@ async def test_slow_zepto_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
         await _zepto(fake).search(["milk"])
 
 
-async def test_zepto_does_not_guess_its_fees() -> None:
-    fake = FakeZepto()
-    price = await _zepto(fake).price_cart([Line(Product("v", "s", "Milk", "", 3000, 5), 2)])
-    assert price == CartPrice(6000, None)
-    assert price.total_paise is None
-    assert fake.calls == []
-
-
 @pytest.mark.parametrize("address_id", ["office", "gone", None])
 async def test_zepto_needs_the_flats_address(address_id: str | None) -> None:
     """The office has no usable place, so it cannot be chosen either."""
@@ -324,23 +318,31 @@ async def test_zepto_account_is_described_with_a_first_name(details: Any, descri
     assert await _zepto(fake)._describe(InMemoryOAuthStore()) == description
 
 
-def test_zepto_cannot_order_and_only_uses_reading_tools() -> None:
-    assert not ZeptoShop.can_order
-    assert not hasattr(ZeptoShop, "place_order")
-    code = "".join(inspect.getsource(module) for module in (zepto, zepto_login))
-    assert set(re.findall(r'_call\(\s*session, "(\w+)"', code)) == {
+def test_only_one_line_of_code_orders_from_zepto_and_only_with_the_payment_link() -> None:
+    modules = (zepto, zepto_calls, zepto_cart, zepto_login, zepto_orders)
+    code = "".join(inspect.getsource(module) for module in modules)
+    assert set(re.findall(r'call(?:_for_all)?\(\s*session, "(\w+)"', code)) == {
         ADDRESSES,
+        "check_payment_status",
         "get_location_serviceability",
+        "get_order_detail",
         "get_user_details",
+        "list_order_history",
         SEARCH,
+        "select_saved_address",
+        "update_cart",
+        "view_cart",
     }
-    assert code.count("call_tool(") == 2  # the description of a session, and _call()
-    assert all(scope.endswith(":read") for scope in zepto_login._SETTINGS.scopes)
+    assert code.count("call_tool(") == 2  # the description of a session, and call_for_all()
+    assert set(re.findall(r'"(create_\w+)"', code)) == {"create_online_payment_order"}
+    assert re.findall(r'"confirmOrder": (\w+)', code) == ["False", "True"]
+    assert code.count("create_order(") == 2  # the function, and place_order()
 
 
 # --- A saved Zepto login, and signing in ---
 
 ORIGIN = "https://mcp.zepto.co.in"
+REAL_NETWORK = httpx2.AsyncHTTPTransport.handle_async_request
 TOKEN_ADDRESS = f"{ORIGIN}/token"
 OAUTH_SERVER = {
     "issuer": ORIGIN,
@@ -360,6 +362,8 @@ class ZeptoServer:
         self.tools: list[str] = []
         self.accepts_login = True
         self.refuses_renewal = False
+        self.missing_right = ""
+        self.redirected_calls: list[str] | None = None  # a list if every call is redirected
         self.products: list[dict[str, Any]] = [GOOD]
 
     def answer(self, request: httpx2.Request) -> httpx2.Response:
@@ -382,7 +386,14 @@ class ZeptoServer:
             return httpx2.Response(405)
         if not self.accepts_login or request.headers.get("Authorization") != "Bearer saved-token":
             return httpx2.Response(401, headers={"WWW-Authenticate": "Bearer"})
-        return self._reply(json.loads(request.content))
+        if self.missing_right:
+            reason = f'Bearer error="insufficient_scope", scope="{self.missing_right}"'
+            return httpx2.Response(403, headers={"WWW-Authenticate": reason})
+        message = json.loads(request.content)
+        if self.redirected_calls is not None and message["method"] == "tools/call":
+            self.redirected_calls.append(message["params"]["name"])
+            return httpx2.Response(307, headers={"Location": "/mcp"})
+        return self._reply(message)
 
     def _reply(self, message: dict[str, Any]) -> httpx2.Response:
         if "id" not in message:
@@ -439,7 +450,7 @@ async def _saved_login(**tokens: Any) -> InMemoryOAuthStore:
     login = Tokens(
         authorization_server={"issuer": ORIGIN, "token_endpoint": TOKEN_ADDRESS},
         client={"issuer": ORIGIN, "client_id": "client-1"},
-        **{"access_token": "saved-token"} | tokens,
+        **{"access_token": "saved-token", "scopes": zepto_login._SETTINGS.scopes} | tokens,
     )
     await zepto_login._make_auth(store).set_tokens(login)
     return store
@@ -464,6 +475,45 @@ async def test_without_a_saved_login_nothing_is_sent(server: ZeptoServer) -> Non
     with pytest.raises(LoginExpired):
         await ZeptoShop(Account(InMemoryOAuthStore(), "home-1")).search(["milk"])
     assert server.requests == []
+
+
+@pytest.mark.parametrize("missing", zepto_login.ORDERING_RIGHTS)
+async def test_login_without_a_right_needs_a_new_sign_in(server: ZeptoServer, missing: str) -> None:
+    """Logins from before Saarthi could order can only search."""
+    scopes = [scope for scope in zepto_login._SETTINGS.scopes if scope != missing]
+    login = await _saved_login(scopes=scopes)
+    server.requests.clear()
+    with pytest.raises(LoginExpired):
+        await ZeptoShop(Account(login, "home-1")).search(["milk"])
+    assert server.requests == []
+
+
+async def test_missing_right_that_only_zepto_notices(server: ZeptoServer) -> None:
+    server.missing_right = "tools:write"
+    with pytest.raises(LoginExpired):
+        await ZeptoShop(Account(await _saved_login(), "home-1")).search(["milk"])
+
+
+async def test_redirected_call_is_not_sent_again(server: ZeptoServer) -> None:
+    """The MCP package would send it again, and an order could then be created twice."""
+    server.redirected_calls = []
+    with pytest.raises(ShopUnavailable):
+        await asyncio.wait_for(
+            ZeptoShop(Account(await _saved_login(), "home-1")).search(["milk"]), 5
+        )
+    assert server.redirected_calls == [ADDRESSES]
+
+
+async def test_tests_cannot_reach_the_network(
+    server: ZeptoServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a fake, even a usable login gets nowhere."""
+    with pytest.raises(AssertionError, match="network"):
+        await asyncio.open_connection("mcp.zepto.co.in", 443)
+    login = await _saved_login()
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", REAL_NETWORK)
+    with pytest.raises(ShopUnavailable):
+        await ZeptoShop(Account(login, "home-1")).search(["milk"])
 
 
 async def test_refused_login_does_not_start_a_sign_in(
@@ -529,8 +579,8 @@ async def test_signing_in_to_a_pretend_zepto(server: ZeptoServer) -> None:
     page = re.search(r"(?i)^location: (\S+)", await _open_page(sign_in.link), re.M)[1]
     assert page.startswith(f"{ORIGIN}/authorize?")
     asked = {name: values[0] for name, values in parse_qs(urlsplit(page).query).items()}
-    assert set(asked["scope"].split()) <= set(zepto_login._SETTINGS.scopes)
-    assert all(scope.endswith(":read") for scope in asked["scope"].split())
+    assert set(asked["scope"].split()) == set(zepto_login._SETTINGS.scopes)
+    assert set(zepto_login.ORDERING_RIGHTS) < set(zepto_login._SETTINGS.scopes)
     assert not sign_in.task.done()
 
     await _open_page(f"{asked['redirect_uri']}?code=c&state={asked['state']}&iss={ORIGIN}")

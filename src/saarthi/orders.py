@@ -3,7 +3,8 @@
     cart:   open -> rechecking -> ordering -> ordered
     order:  payment_pending -> placed -> delivered, or cancelled by the shop
             payment_pending -> needs_checking   no clear answer from the shop
-            payment_pending -> payment_failed   then the buyer can open the cart again, or stop
+            payment_pending -> payment_failed   then the buyer can open the cart again, or stop.
+                                                also if the shop was not even asked to order
             payment_failed  -> placed           if the payment only arrived late
 
 "Placed" is saved in one step with the stock and with the people who share the costs. Then the
@@ -11,15 +12,14 @@ split waits for a flatmate's approval, and until then no other cart can be order
 order loses its stock and its split in one step too.
 
 Each step is saved before the next one starts, and only one tap can win a step. The order is saved
-before the shop hears about it, with our own reference. So after a stop at any point, Saarthi looks
-for that reference at the shop. It never sends the same order again.
+before the shop hears about it. So after a stop at any point, Saarthi looks for it at the shop: by
+our own reference, or by its time, total and items. It never sends the same order again.
 
 No database transaction is open while Saarthi waits for the shop.
 """
 
 import asyncio
 import logging
-import re
 import secrets
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -63,12 +63,17 @@ from saarthi.pricing.choosing import days_it_lasts
 from saarthi.savings import add_savings_of_order
 from saarthi.shops import (
     Account,
+    CartPrice,
     Line,
     LoginExpired,
+    NotOrdered,
+    OrderedProduct,
     OrderState,
+    SavedOrder,
     Shop,
     ShopOrder,
     ShopUnavailable,
+    is_safe_link,
 )
 
 logger = logging.getLogger(__name__)
@@ -77,9 +82,8 @@ PAYMENT_TIME = timedelta(minutes=15)
 DELIVERY_TIME = timedelta(days=2)  # after this, one more look is enough
 REFUND_TIME = timedelta(days=14)  # the same for an order that was delivered
 TIME_BETWEEN_REFUND_CHECKS = timedelta(hours=1)
-PLACE_SECONDS = 40
-FIND_SECONDS = 20
-MAX_LINK_LENGTH = 500
+PLACE_SECONDS = 150  # longer than all time limits inside a shop, which know what was asked
+FIND_SECONDS = 30
 MAX_ID_LENGTH = 64
 
 CART_CHANGED = "The cart has changed. Please use the buttons under the newest one."
@@ -319,13 +323,17 @@ async def send_order(shop: Shop, order: Order, lines: list[Line]) -> ListNews | 
     Without a clear answer, the order may exist. So it is looked for, and not sent again.
     """
     shop = await _with_account(shop, order)
+    price = CartPrice(order.items_paise, order.fees_paise, order.discount_paise)
     try:
         async with asyncio.timeout(PLACE_SECONDS):
-            answer = await shop.place_order(order.reference, lines)
+            answer = await shop.place_order(order.reference, lines, price)
+    except NotOrdered:
+        logger.warning("The shop was not asked to order, because something was not right")
+        answer = ShopOrder(OrderState.FAILED)
     except Exception as error:
         logger.warning("The shop did not confirm an order: %s", type(error).__name__)
         return await check_order(shop, order.id)
-    return await _save_answer(order.id, await _check_answer(order, answer))
+    return await _save_answer(order.id, await _check_answer(order, answer, is_new=True))
 
 
 async def check_order(shop: Shop, order_id: int) -> ListNews | None:
@@ -361,7 +369,7 @@ async def _find(shop: Shop, order: Order) -> ShopOrder | None:
     """Return what the shop says about an order, or None if it does not answer."""
     try:
         async with asyncio.timeout(FIND_SECONDS):
-            answer = await shop.find_order(order.reference)
+            answer = await shop.find_order(await _describe(order))
     except LoginExpired:
         await _ask_to_sign_in(order)
         return ShopOrder(OrderState.UNKNOWN)
@@ -369,6 +377,25 @@ async def _find(shop: Shop, order: Order) -> ShopOrder | None:
         logger.warning("The shop did not answer about an order: %s", type(error).__name__)
         return None
     return await _check_answer(order, answer)
+
+
+async def _describe(order: Order) -> SavedOrder:
+    async with get_session_factory()() as session:
+        repo = OrderRepository(session)
+        items = await repo.list_items(order.id)
+        other_ids = await repo.list_other_shop_ids(order)
+    return SavedOrder(
+        order.reference,
+        order.created_at,
+        order.total_paise,
+        tuple(
+            OrderedProduct(item.product_id, item.product_name, item.pack_size, item.packs)
+            for item in items
+        ),
+        order.shop_order_id,
+        is_placed=order.stage in AT_THE_SHOP,
+        other_order_ids=frozenset(other_ids),
+    )
 
 
 async def _ask_to_sign_in(order: Order) -> None:
@@ -385,19 +412,22 @@ async def _ask_to_sign_in(order: Order) -> None:
 # --- 5. Only the shop's answer decides ---
 
 
-async def _check_answer(order: Order, answer: Any) -> ShopOrder:
-    """Return the shop's answer, or UNKNOWN if it does not clearly belong to this order."""
+async def _check_answer(order: Order, answer: Any, *, is_new: bool = False) -> ShopOrder:
+    """Return the shop's answer, or UNKNOWN if it does not clearly belong to this order.
+
+    The answer to a new order can be unclear and still have its ID, which helps to find it later.
+    """
     async with get_session_factory()() as session:
-        if await _is_usable(session, order, answer):
+        has_id = is_new and isinstance(answer, ShopOrder) and answer.shop_order_id is not None
+        is_clear = isinstance(answer, ShopOrder) and answer.state != OrderState.UNKNOWN
+        if (is_clear or has_id) and await _is_usable(session, order, answer):
             return answer
     logger.warning("The shop's answer about an order makes no sense")
     return ShopOrder(OrderState.UNKNOWN)
 
 
 async def _is_usable(session: AsyncSession, order: Order, answer: Any) -> bool:
-    if not isinstance(answer, ShopOrder) or not isinstance(answer.state, OrderState):
-        return False
-    if answer.state == OrderState.UNKNOWN or not _are_amounts(answer.refunds):
+    if not isinstance(answer.state, OrderState) or not _are_amounts(answer.refunds):
         return False
     shop_order_id = answer.shop_order_id
     if shop_order_id is None:
@@ -407,7 +437,7 @@ async def _is_usable(session: AsyncSession, order: Order, answer: Any) -> bool:
         return False
     if order.shop_order_id not in (None, shop_order_id):
         return False
-    return not await OrderRepository(session).is_known(order, shop_order_id)
+    return shop_order_id not in await OrderRepository(session).list_other_shop_ids(order)
 
 
 def _are_amounts(refunds: Any) -> bool:
@@ -417,7 +447,8 @@ def _are_amounts(refunds: Any) -> bool:
 
 
 def _is_clear(answer: ShopOrder | None) -> bool:
-    return answer is not None and answer.state != OrderState.UNKNOWN
+    unclear = (OrderState.UNKNOWN, OrderState.PAYMENT_UNCLEAR)
+    return answer is not None and answer.state not in unclear
 
 
 async def _save_answer(order_id: int, answer: ShopOrder | None) -> ListNews | None:
@@ -463,12 +494,14 @@ def _next_stage(order: Order, state: OrderState | None) -> str:
         return OrderStage.PLACED  # the next check sees that it is already delivered
     if state == OrderState.CANCELLED:
         return OrderStage.CANCELLED  # it was placed and cancelled since the last check
-    if state == OrderState.FAILED or order.stage == OrderStage.PAYMENT_FAILED:
+    has_failed = state in (OrderState.FAILED, OrderState.PAYMENT_REFUSED)
+    if has_failed or order.stage == OrderStage.PAYMENT_FAILED:
         return OrderStage.PAYMENT_FAILED
     is_late = clock.now() - order.created_at >= PAYMENT_TIME
-    if state is None and order.shop_order_id and not is_late:
-        return order.stage  # one missing answer says nothing while the buyer still has time to pay
-    if state in (None, OrderState.UNKNOWN):
+    says_nothing = state in (None, OrderState.PAYMENT_UNCLEAR)
+    if says_nothing and order.shop_order_id and not is_late:
+        return order.stage  # the buyer still has time to pay, so nobody has to worry yet
+    if says_nothing or state == OrderState.UNKNOWN:
         return OrderStage.NEEDS_CHECKING
     if is_late:
         return OrderStage.PAYMENT_FAILED
@@ -502,8 +535,7 @@ def _must_ask_again(
 
 def _safe_link(link: Any) -> str | None:
     """Return a payment link only if it is a normal web address."""
-    is_link = isinstance(link, str) and re.fullmatch(r"https://[\x21-\x7e]+", link)
-    return link if is_link and len(link) <= MAX_LINK_LENGTH else None
+    return link if is_safe_link(link) else None
 
 
 async def _follow_up(session: AsyncSession, order: Order, old_stage: str) -> ListNews | None:

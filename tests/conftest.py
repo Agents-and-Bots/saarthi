@@ -1,8 +1,10 @@
 """Shared test setup: a temporary database and a pretend Telegram."""
 
+import socket
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,6 +23,19 @@ from tests.helpers import ExampleShop, add_cook, connect_account, start_week
 @pytest.fixture(autouse=True)
 def never_read_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(Settings.model_config, "env_file", None)
+
+
+@pytest.fixture(autouse=True)
+def never_use_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that forgets to replace a service gets an error, and reaches only this computer."""
+    find_address = socket.getaddrinfo
+
+    def find_local_address(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host not in (None, "localhost", b"localhost", "127.0.0.1", b"127.0.0.1", "::1", b"::1"):
+            raise AssertionError("A test must not use the network")
+        return find_address(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", find_local_address)
 
 
 @pytest.fixture(autouse=True)

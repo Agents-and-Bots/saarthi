@@ -36,6 +36,7 @@ ADDRESS_PATTERN = re.compile(rf"address:({_ID}):([0-9a-f]{{16}})\Z")
 CHANGE_BUYER_PATTERN = re.compile(r"buyer:change\Z")
 NEW_BUYER_PATTERN = re.compile(rf"buyer:({_ID})\Z")
 CART_PATTERN = re.compile(rf"cart:(place|cancel):({_ID}):([0-9]{{1,9}})\Z")
+EMPTY_CART_PATTERN = re.compile(rf"emptycart:({_ID}):([0-9]{{1,9}})\Z")
 PAYMENT_PATTERN = re.compile(rf"payment:(paid|received|missing):({_ID})\Z")
 SETTLE_NOW_PATTERN = re.compile(r"settle:now\Z")
 _VERSION = "[0-9]{1,9}"
@@ -180,6 +181,11 @@ def cart_buttons(cart: Cart, has_products: bool) -> list[InlineKeyboardButton]:
     place = InlineKeyboardButton("Place order", callback_data=f"cart:place:{which}")
     cancel = InlineKeyboardButton("Cancel", callback_data=f"cart:cancel:{which}")
     return [*([place] if has_products else []), change_buyer_button(), cancel]
+
+
+def empty_cart_button(cart: Cart, shop_name: str) -> InlineKeyboardButton:
+    data = f"emptycart:{cart.id}:{cart.version}"
+    return InlineKeyboardButton(f"Empty the {shop_name} cart", callback_data=data)
 
 
 def order_buttons(order_id: int, can_retry: bool, needs_login: bool) -> InlineKeyboardMarkup | None:

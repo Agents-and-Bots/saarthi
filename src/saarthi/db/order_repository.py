@@ -174,16 +174,16 @@ class OrderRepository:
         bought = {_key(item) for other in others for item in await self.list_items(other.id)}
         return [item.name for item in await self.list_items(order.id) if _key(item) in bought]
 
-    async def is_known(self, order: Order, shop_order_id: str) -> bool:
-        """Check if another order already has this ID from the shop."""
-        other_id = await self.session.scalar(
-            select(Order.id).where(
+    async def list_other_shop_ids(self, order: Order) -> set[str]:
+        """Return the shop's IDs of all other orders, also of other flats."""
+        ids = await self.session.scalars(
+            select(Order.shop_order_id).where(
                 Order.shop == order.shop,
-                Order.shop_order_id == shop_order_id,
+                Order.shop_order_id.is_not(None),
                 Order.id != order.id,
             )
         )
-        return other_id is not None
+        return set(ids)
 
 
 def _key(item: OrderItem) -> tuple[str, int | None]:

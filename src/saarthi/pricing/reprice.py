@@ -46,6 +46,9 @@ class CartView:
     extra: CartItem | None = None
     problems: dict[int, Problem] = field(default_factory=dict)  # by the ID of a missing item
     is_this_weeks_buyer: bool = True  # False if the cart is still from last week
+    # Why the shop told no fees. This is not saved, because every new cart asks again.
+    price_problem: str = ""
+    items_in_the_way: int = 0  # that are already in the shop's own cart
 
 
 @dataclass
@@ -205,7 +208,10 @@ async def _save(session: AsyncSession, cart_id: int, version: int, offer: Offer)
     cart.total_paise = offer.price.total_paise
     cart.saved_fees_paise = offer.extra.saved_fees_paise if offer.extra else 0
     await session.flush()
-    return CartView(cart, items, extra, offer.problems)
+    view = CartView(cart, items, extra, offer.problems)
+    view.price_problem = offer.price.problem
+    view.items_in_the_way = offer.price.items_in_the_way
+    return view
 
 
 def _set_line(item: CartItem, line: Line | None) -> None:

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from mcp.client.oauth import OAuthStore
 
@@ -23,6 +24,10 @@ class LoginExpired(ShopUnavailable):
 
 class AddressMissing(ShopUnavailable):
     """The flat's address is not chosen, or the account does not have it any more."""
+
+
+class NotOrdered(ShopUnavailable):
+    """The shop was never asked to order. So nothing was ordered, and it is safe to try again."""
 
 
 # --- Accounts ---
@@ -103,6 +108,9 @@ class CartPrice:
     items_paise: int
     fees_paise: int | None  # None if the shop does not tell its fees
     discount_paise: int = 0
+    problem: str = ""  # why there are no fees, in a sentence for the group
+    # If something else is already in the shop's own cart, the fees cannot be seen either.
+    items_in_the_way: int = 0
 
     @property
     def total_paise(self) -> int | None:
@@ -120,6 +128,8 @@ class OrderState(StrEnum):
     NOT_FOUND = "not found"
     UNPAID = "unpaid"
     FAILED = "failed"  # it was never placed, and cannot be paid any more
+    PAYMENT_REFUSED = "payment refused"  # but the buyer may pay again with the same link
+    PAYMENT_UNCLEAR = "payment unclear"  # the shop has the order, but its status is not known here
     PLACED = "placed"
     DELIVERED = "delivered"
     CANCELLED = "cancelled"  # by the shop, after it was placed
@@ -136,11 +146,33 @@ class ShopOrder:
     refunds: dict[str, int] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class OrderedProduct:
+    product_id: str
+    name: str
+    pack_size: str
+    packs: int
+
+
+@dataclass(frozen=True)
+class SavedOrder:
+    """What Saarthi has saved about its order, so that the shop can find it."""
+
+    reference: str
+    created_at: datetime  # just before the shop was asked
+    total_paise: int
+    products: tuple[OrderedProduct, ...]
+    shop_order_id: str | None = None  # None if the shop's answer was lost
+    is_placed: bool = False  # the shop has already said that it was paid
+    other_order_ids: frozenset[str] = frozenset()  # of all other orders at this shop
+
+
 class Shop(Protocol):
     key: str  # its name in the database
     name: str
     warning: str  # shown in every cart, or empty
     can_order: bool  # if False, the last two methods do not exist
+    max_extra_tries: int  # how often price_cart() may be asked to find an item that saves a fee
 
     async def start_sign_in(self) -> SignIn:
         """Let a person sign in to their account."""
@@ -157,11 +189,36 @@ class Shop(Protocol):
     async def price_cart(self, lines: list[Line]) -> CartPrice:
         """Return what these products cost together."""
 
-    async def place_order(self, reference: str, lines: list[Line]) -> ShopOrder:
-        """Create an order. An error or no answer can still mean that it was created."""
+    async def empty_cart(self) -> None:
+        """Remove everything from the shop's own cart. Only the buyer may ask for this."""
 
-    async def find_order(self, reference: str) -> ShopOrder:
-        """Look for the order that was created with this reference. This changes nothing."""
+    async def place_order(self, reference: str, lines: list[Line], price: CartPrice) -> ShopOrder:
+        """Create an order, but only if it still costs what the group saw.
+
+        NotOrdered means that there is no order. Any other error, or no answer, can still mean
+        that it was created.
+        """
+
+    async def find_order(self, order: SavedOrder) -> ShopOrder:
+        """Look for an order that Saarthi has saved. This changes nothing."""
+
+
+_LINK = re.compile(r"https://[\x21-\x5b\x5d-\x7e]{1,490}")  # no spaces, and no backslash
+_HOST = re.compile(r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*")  # a name, so not the numbers of an address
+_PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico")
+
+
+def is_safe_link(link: Any) -> bool:
+    """Check that a payment link is a normal web address, and shows the site that it opens."""
+    if not isinstance(link, str) or not _LINK.fullmatch(link):
+        return False
+    try:
+        parts = urlsplit(link)
+        is_normal = parts.port in (None, 443) and "@" not in parts.netloc
+    except ValueError:
+        return False
+    is_picture = parts.path.lower().endswith(_PICTURES)
+    return is_normal and not is_picture and bool(_HOST.fullmatch(parts.hostname or ""))
 
 
 def clean_shop_text(text: Any, max_length: int) -> str:

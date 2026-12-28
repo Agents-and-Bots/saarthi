@@ -114,7 +114,8 @@ async def try_again_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     async with _open_list(update, Action.ASK_FOR_ITEMS) as (grocery_list, _):
         cart = grocery_list.cart
         has_ready_items = any(is_ready(item) for item in grocery_list.items)
-        if cart is None or cart.stage == CartStage.OPEN or not has_ready_items:
+        has_total = cart and cart.stage == CartStage.OPEN and cart.total_paise is not None
+        if cart is None or has_total or not has_ready_items:
             raise Refused(NOTHING_TO_TRY)
     with continue_after_refusal():
         await answer_tap(update.callback_query, "Trying again.")

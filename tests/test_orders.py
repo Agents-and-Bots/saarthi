@@ -24,6 +24,7 @@ from saarthi.shops import (
     OrderState,
     PracticeShop,
     Product,
+    SavedOrder,
     ShopOrder,
     ShopUnavailable,
 )
@@ -54,18 +55,18 @@ class CountingShop(PracticeShop):
             await self.before_search()
         return await super().search(queries)
 
-    async def place_order(self, reference: str, lines: list[Line]) -> ShopOrder:
+    async def place_order(self, reference: str, lines: list[Line], price: CartPrice) -> ShopOrder:
         self.placed.append(reference)
         assert get_engine().pool.checkedout() == 0  # no transaction is open
-        return await super().place_order(reference, lines)
+        return await super().place_order(reference, lines, price)
 
-    async def find_order(self, reference: str) -> ShopOrder:
+    async def find_order(self, order: SavedOrder) -> ShopOrder:
         if self.answers:
             answer = self.answers.pop(0)
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        return await super().find_order(reference)
+        return await super().find_order(order)
 
 
 @pytest.fixture
@@ -713,7 +714,7 @@ async def test_unsafe_payment_link_is_not_posted(
 ) -> None:
     await _open_cart(home)
 
-    async def place_order(reference: str, lines: list[Line]) -> ShopOrder:
+    async def place_order(reference: str, lines: list[Line], price: CartPrice) -> ShopOrder:
         return ShopOrder(OrderState.UNPAID, "order-1", link)
 
     shop.place_order = place_order
@@ -728,8 +729,8 @@ async def test_slow_shop_is_not_waited_for(
     await _open_cart(home)
     normal = shop.place_order
 
-    async def slow(reference: str, lines: list[Line]) -> ShopOrder:
-        answer = await normal(reference, lines)
+    async def slow(reference: str, lines: list[Line], price: CartPrice) -> ShopOrder:
+        answer = await normal(reference, lines, price)
         await asyncio.sleep(60)
         return answer
 

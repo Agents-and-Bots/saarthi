@@ -36,6 +36,14 @@ async def test_request_addresses_are_not_logged(capsys: pytest.CaptureFixture[st
     assert capsys.readouterr().err == ""
 
 
+def test_mcp_package_logs_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+    """It can log a part of a shop's answer, also in an error trace."""
+    setup_logging(TOKEN)
+    for name in ("mcp.client.streamable_http", "client"):
+        logging.getLogger(name).error("Failed to parse: 12 Secret Street")
+    assert capsys.readouterr().err == ""
+
+
 def test_token_is_hidden_in_messages_and_error_traces(capsys: pytest.CaptureFixture[str]) -> None:
     setup_logging(TOKEN)
     try:

@@ -1,4 +1,4 @@
-"""Connections to shops. Only the practice shop can order; Zepto is read-only."""
+"""Connections to shops: the practice shop and Zepto."""
 
 from saarthi.config import Settings
 from saarthi.shops.base import (
@@ -8,13 +8,17 @@ from saarthi.shops.base import (
     CartPrice,
     Line,
     LoginExpired,
+    NotOrdered,
+    OrderedProduct,
     OrderState,
     Product,
+    SavedOrder,
     Shop,
     ShopOrder,
     ShopUnavailable,
     SignedIn,
     SignIn,
+    is_safe_link,
 )
 from saarthi.shops.practice import PracticeShop
 from saarthi.shops.zepto import ZeptoShop
@@ -26,15 +30,19 @@ __all__ = [
     "CartPrice",
     "Line",
     "LoginExpired",
+    "NotOrdered",
     "OrderState",
+    "OrderedProduct",
     "PracticeShop",
     "Product",
+    "SavedOrder",
     "Shop",
     "ShopOrder",
     "ShopUnavailable",
     "SignIn",
     "SignedIn",
     "ZeptoShop",
+    "is_safe_link",
     "make_shop",
 ]
 

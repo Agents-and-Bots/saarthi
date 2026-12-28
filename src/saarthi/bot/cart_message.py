@@ -1,6 +1,12 @@
 """Writes the priced cart. Everything that the total contains is shown."""
 
-from saarthi.bot.buttons import cart_buttons, not_mine_button, remove_extra_button
+from saarthi.bot.buttons import (
+    cart_buttons,
+    empty_cart_button,
+    not_mine_button,
+    remove_extra_button,
+    try_again_button,
+)
 from saarthi.bot.drafts import Draft, Line, Section, write_drafts
 from saarthi.bot.list_message import describe_purchase, describe_question, is_or_was
 from saarthi.db.models import Cart, CartItem, Member, Ownership, RecentCheck
@@ -22,7 +28,8 @@ def write_cart(view: CartView, shop: Shop) -> list[Draft]:
     tries = [write_drafts(_sections(view, shop, length)) for length in PRODUCT_NAME_LENGTHS]
     drafts = next((drafts for drafts in tries if len(drafts) == 1), tries[0])
     # At the end, so that the buttons are always under the last message.
-    drafts[-1].buttons += cart_buttons(view.cart, any(item.packs for item in view.items))
+    can_order = any(item.packs for item in view.items) and not _has_price_problem(view)
+    drafts[-1].buttons += cart_buttons(view.cart, can_order)
     return drafts
 
 
@@ -46,6 +53,8 @@ def _sections(view: CartView, shop: Shop, name_length: int) -> list[Section]:
         sections.append(Section(Line("Extra item:"), [line, Line(_reason(view))]))
     if found:
         sections.append(_fees(view.cart))
+    if _has_price_problem(view):
+        sections.append(Section(_price_problem(view, shop)))
     return [*sections, *_other_items(view, ready, found), Section(Line(_ending(view)))]
 
 
@@ -98,6 +107,25 @@ def _fees(cart: Cart) -> Section:
         fees = format_rupees(cart.fees_paise) if cart.fees_paise else "none"
     discount = [Line(f"Discount: {format_rupees(cart.discount_paise)}")]
     return Section(Line(f"Fees: {fees}"), discount if cart.discount_paise else [])
+
+
+def _has_price_problem(view: CartView) -> bool:
+    return bool(view.price_problem or view.items_in_the_way)
+
+
+def _price_problem(view: CartView, shop: Shop) -> Line:
+    """Say why there is no total, with a button that helps."""
+    if not view.items_in_the_way:
+        text = f"{view.price_problem} So this cart cannot be ordered now."
+        return Line(text, button=try_again_button())
+    count = view.items_in_the_way
+    text = (
+        f", {count} {'item is' if count == 1 else 'items are'} already in the cart that "
+        f"{shop.name} keeps for programs like me. You cannot see that cart in the {shop.name} "
+        "app. I changed nothing, so I cannot see the fees, and this list cannot be ordered now. "
+        f"If nobody needs what is in it, please tap Empty the {shop.name} cart."
+    )
+    return Line("", view.cart.buyer, text, empty_cart_button(view.cart, shop.name))
 
 
 def _other_items(view: CartView, ready: list[CartItem], found: list[CartItem]) -> list[Section]:

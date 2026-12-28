@@ -160,6 +160,7 @@ def add_handlers(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(buyer.change_buyer_tapped, buttons.CHANGE_BUYER_PATTERN))
     app.add_handler(CallbackQueryHandler(buyer.new_buyer_tapped, buttons.NEW_BUYER_PATTERN))
     app.add_handler(CallbackQueryHandler(ordering.cart_tapped, buttons.CART_PATTERN))
+    app.add_handler(CallbackQueryHandler(ordering.empty_cart_tapped, buttons.EMPTY_CART_PATTERN))
     app.add_handler(
         CallbackQueryHandler(ordering.failed_order_tapped, buttons.FAILED_ORDER_PATTERN)
     )

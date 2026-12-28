@@ -6,7 +6,7 @@ Your flatmates and Saarthi share one Telegram group. The cook is not in the grou
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
-> **Status:** Early development. These documents describe the planned design. The code covers the first five build phases: joining and stock, requests in chat, prices with an open cart, the weekly buyer with orders, and splits that a flatmate approves, with the Sunday settlement. **Only the practice shop can order.** With Zepto, Saarthi can sign in and search, but not order. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
+> **Status:** Early development. These documents describe the planned design. The code covers the first five build phases: joining and stock, requests in chat, prices with an open cart, the weekly buyer with orders, and splits that a flatmate approves, with the Sunday settlement. Saarthi can order from a practice shop and from Zepto, but **nobody has placed a real Zepto order with it yet**. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
 
 ---
 
@@ -153,15 +153,22 @@ The database is the file `saarthi.db`. There are no database updates yet, so **d
 | Setting in `.env` | What it does |
 | :--- | :--- |
 | `SHOP=practice` (default) | Uses a practice shop with sample products, simple fees and pretend payments. The cart says that the prices are not real. |
-| `SHOP=zepto` | Searches real Zepto products with the buyer's own login. |
+| `SHOP=zepto` | Uses real Zepto products, prices and **real orders**, with the buyer's own login. |
 
-Zepto is **read-only**: Saarthi searches products, and has no code to change a Zepto cart or to order. If the buyer taps **Place order**, Saarthi says that they can order the list in the Zepto app.
+With Zepto:
+
+- **Only the buyer's tap on Place order creates an order.** Zepto then gives a payment link, Saarthi posts it in the group, and the buyer pays there. Saarthi never pays, and never uses cash on delivery, Zepto Cash or a tip.
+- To see the fees, Saarthi puts the items in a cart at Zepto, reads the total, and takes them out again. This cart is not the one in the Zepto app.
+- If something else is already in that cart, Saarthi changes nothing. It says how many items there are, and the buyer can tap **Empty the Zepto cart**.
+- If the price has changed just before the order, nothing is ordered.
+- **Watch the first real order closely**, also in the Zepto app. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
 
 ### Connect a Shop Account
 
 Each flatmate sends `/connect`, signs in on the shop's own page, says in the group that this is the right account, and chooses the flat's address. The group only sees the first name of the account's owner. The practice shop needs no sign-in.
 
 - **For Zepto, open the sign-in link in a browser on the computer that runs Saarthi.** Zepto sends the browser back to `http://localhost:8787/callback`, and only that computer can receive it. The link works once, for 10 minutes. Only one person can sign in at a time.
+- **A Zepto login from an older version can only search.** Saarthi then asks its owner to tap **Connect** and sign in again, because a login must now also allow carts and orders.
 - Logins are encrypted with `SHOP_LOGIN_KEY`. If you lose the key, everyone must connect again.
 - On a Mac, the key can be in the Keychain instead. Leave `SHOP_LOGIN_KEY` empty, and paste the key when this command asks for it: `security add-generic-password -a saarthi -s saarthi-database-key -w`
 - Without a key, nobody can connect an account.
@@ -293,7 +300,7 @@ src/saarthi/
 │   └── ...
 ├── db/               # Tables, database connection, and reading and saving data
 ├── domain/           # Item names, amounts, the recent-order check, and who pays what
-├── shops/            # The practice shop and Zepto: sign in, search and price a cart
+├── shops/            # The practice shop and Zepto: sign in, search, price a cart and order
 ├── pricing/          # From a list to a priced cart
 │   ├── matching.py   # Sarvam marks which search results are the wanted item
 │   ├── packs.py      # Reads pack sizes such as "2 x 500 g"
@@ -305,14 +312,21 @@ src/saarthi/
 
 ### What the Current Code Does Not Do Yet
 
-The bot can set up a flat, read requests by text and voice note, ask its questions, answer when it is tagged, post one open cart with prices, change the buyer each week, order in the practice shop, split the costs, let a flatmate check each split, and settle on Sunday. These parts are still missing:
+The bot can set up a flat, read requests by text and voice note, ask its questions, answer when it is tagged, post one open cart with prices, change the buyer each week, order in the practice shop or at Zepto, split the costs, let a flatmate check each split, and settle on Sunday. These parts are still missing:
 
-- **It cannot order from Zepto.** Zepto's cart preview and payment have not been tested.
+- **No real Zepto order has been placed yet.** The cart and its total were tested with the real Zepto. But nobody has seen what Zepto answers after an order or after a payment, so that part is a careful guess. If Saarthi does not understand an answer, it says that the order is not clear, asks the buyer to look in the Zepto app, and does not order again. It then writes the names of the fields to its log, but no values.
+- An order only counts as paid if Zepto clearly says that the payment was successful, or that the order was delivered, and if Zepto's total is the same as the saved one. If Zepto uses another word for the payment status, Saarthi waits 15 minutes and then says that the order is not clear. Its cart stays closed. The word is in the log, so that it can be added to the code.
+- If a Zepto payment fails, the buyer can pay again with the same link, or tap **Try again** and get a new one, but not both. Saarthi still asks about the old payment for 24 hours, and warns the group if something was paid twice.
+- Saarthi cannot cancel a Zepto order. The buyer must do that in the Zepto app.
+- If Zepto's answer to an order is lost, Saarthi looks at up to 30 of the newest orders in the account for one with the same time, total and items. If two fit, or if one is only almost the same, it does not choose and keeps the cart closed. If there is no such order, **Try again** comes after 15 minutes. Please look in the Zepto app before you tap it.
+- Some steps with Zepto can take long. Before an order, Saarthi waits up to 1 minute for the cart and the total, and then up to 30 seconds for the answer. In this time it reads no other message of this flat. Another flat that needs the cart waits too, and may have to tap **Try again**.
+- A Zepto refund is only shared if its name and pack size fit exactly one item of the order. Any other refund is only written to the log.
+- With Zepto, Saarthi tries only 2 extra items to avoid a fee, because each try fills the buyer's cart at Zepto for a moment.
+- If Saarthi stops while its items are in the cart at Zepto, they stay there. The next cart then says that the cart is not empty.
 - Zepto only tells the name of an account's owner. So Saarthi cannot tell two Zepto accounts apart if their owners have the same first name.
 - The practice shop forgets its orders when Saarthi stops. An order that was not paid yet then ends after 15 minutes, and the buyer can try again.
 - If the shop never answers about an order, its cart stays closed and Saarthi keeps asking. New requests go to a new list.
 - If Saarthi stops in the second after it sent a message, or if Telegram refuses a part of a longer message, it may send the same text once more. It never orders twice.
-- With Zepto, the fees are not known, because Zepto only shows them in a real cart. So there is no extra item to avoid a fee either.
 - It uses one shop and does not compare prices.
 - It understands common pack sizes only. If a size is not clear, the item is shown as not found. If an amount would need more than 20 packs, the cart says that it is too large. An amount in pieces is turned into a weight with rough numbers, such as 100 g for an onion.
 - How long a purchase lasts is a rough guess, from the size of the packs and the number of flatmates.

@@ -20,6 +20,7 @@ from saarthi.shops.base import (
     Line,
     OrderState,
     Product,
+    SavedOrder,
     ShopOrder,
     ShopUnavailable,
     SignedIn,
@@ -111,6 +112,7 @@ class PracticeShop:
     name = "Practice shop"
     warning = "Practice shop - not real prices"
     can_order = True
+    max_extra_tries = 6  # so that a long list of regular items does not mean many calls
 
     def __init__(self) -> None:
         self._products = [
@@ -174,9 +176,12 @@ class PracticeShop:
         fees = SMALL_CART_FEE if 0 < items < SMALL_CART_LIMIT else 0
         return CartPrice(items, fees, DISCOUNT if items >= DISCOUNT_FROM else 0)
 
+    async def empty_cart(self) -> None:
+        """This shop keeps no cart."""
+
     # --- Orders ---
 
-    async def place_order(self, reference: str, lines: list[Line]) -> ShopOrder:
+    async def place_order(self, reference: str, lines: list[Line], price: CartPrice) -> ShopOrder:
         ending, self.next_order = self.next_order, Ending.PAID
         if ending != Ending.REQUEST_LOST:
             order_id = f"practice-order-{secrets.token_hex(4)}"
@@ -185,18 +190,18 @@ class PracticeShop:
             raise ShopUnavailable
         return ShopOrder(OrderState.UNPAID, order_id, PAYMENT_LINK)
 
-    async def find_order(self, reference: str) -> ShopOrder:
+    async def find_order(self, order: SavedOrder) -> ShopOrder:
         """Return the order. Nobody can really pay here, so asking for it also ends the payment."""
-        order = self.orders.get(reference)
-        if order is None:
+        found = self.orders.get(order.reference)
+        if found is None:
             return ShopOrder(OrderState.NOT_FOUND)
-        if order.state == OrderState.UNPAID and order.ending == Ending.FAILED:
-            order.state = OrderState.FAILED
-        elif order.state == OrderState.UNPAID and order.ending != Ending.NEVER_PAID:
-            order.state, order.paid_at = OrderState.PLACED, clock.now()
-        elif order.state == OrderState.PLACED and _is_delivered(order.paid_at):
-            order.state = OrderState.DELIVERED
-        return ShopOrder(order.state, order.shop_order_id, PAYMENT_LINK, dict(order.refunds))
+        if found.state == OrderState.UNPAID and found.ending == Ending.FAILED:
+            found.state = OrderState.FAILED
+        elif found.state == OrderState.UNPAID and found.ending != Ending.NEVER_PAID:
+            found.state, found.paid_at = OrderState.PLACED, clock.now()
+        elif found.state == OrderState.PLACED and _is_delivered(found.paid_at):
+            found.state = OrderState.DELIVERED
+        return ShopOrder(found.state, found.shop_order_id, PAYMENT_LINK, dict(found.refunds))
 
 
 def _is_delivered(paid_at: datetime | None) -> bool:

@@ -23,7 +23,7 @@ from saarthi.bot.telegram_tools import (
     join_short,
     replace_buttons,
 )
-from saarthi.buyers import get_week, is_expired
+from saarthi.buyers import get_week, is_expired, open_account
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
@@ -100,6 +100,27 @@ async def cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await _place(speaker, household, cart_id, version, buyer)
     else:
         await tell_about_closed_lists(speaker, household.id)
+
+
+async def empty_cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Empty the shop's own cart for the buyer, and get prices again."""
+    cart_id, version = int(context.match.group(1)), int(context.match.group(2))
+    speaker = Speaker(update.effective_chat, context)
+    async with get_session_factory()() as session:
+        household = await _find_flat(session, update)
+        cart = await session.get(Cart, cart_id)
+        buyer = _check_tap(cart, household, version, update.effective_user.id)
+        if cart.total_paise is not None:
+            raise Refused(orders.CART_CHANGED)  # nothing was in the way
+        account = await BuyerRepository(session).find_account(buyer.id, speaker.shop.key)
+    with continue_after_refusal():
+        await answer_tap(update.callback_query, "OK, I will empty it and get new prices.")
+    try:
+        await speaker.shop.for_account(open_account(account)).empty_cart()
+    except ShopUnavailable as error:
+        await speaker.post_without_prices(cart_id, await speaker.explain(cart_id, error))
+        return
+    await speaker.post_cart(cart_id)
 
 
 def _names(items: list[CartItem]) -> str:
@@ -339,13 +360,25 @@ def _describe(order: Order, shop: str) -> str:
             return f"please pay {total} {where}\nI will say here when {shop} confirms the order."
         case OrderStage.NEEDS_CHECKING:
             return (
-                f"{shop} gave no clear answer about the order for {total}. It may exist, so "
-                "please do not order these items again. I keep asking, and will tell you here."
+                f"{shop} gave no clear answer about the order for {total}, or showed another "
+                "total. The order may exist, so "
+                f"please do not order these items again. Please look in the {shop} app if it is "
+                "there. I keep asking, and will tell you here."
+            )
+        case OrderStage.PAYMENT_FAILED if order.may_still_be_paid and not order.shop_order_id:
+            return (
+                f"{shop} did not confirm the order for {total} in time. Please look in the {shop} "
+                "app first. Only if the order is not there, tap Try again."
             )
         case OrderStage.PAYMENT_FAILED if order.may_still_be_paid:
             return (
-                f"{shop} did not confirm the order for {total} in time. "
-                "Please do not use an old payment link any more."
+                f"{shop} did not confirm the order for {total} in time, or the payment did not "
+                "work. If you tap Try again, please do not use the old payment link any more."
+            )
+        case OrderStage.PAYMENT_FAILED if order.shop_order_id is None:
+            return (
+                f"nothing was ordered for {total}. Just before the order, {shop} did not answer, "
+                "or it showed another price or no total. You can try again."
             )
         case OrderStage.PAYMENT_FAILED:
             return f"the payment of {total} did not work, so nothing was ordered."

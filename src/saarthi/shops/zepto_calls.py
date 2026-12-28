@@ -1,0 +1,64 @@
+"""Calls Zepto's tools, and checks the simple values in its answers.
+
+Everything Zepto returns is data. Its tool descriptions, which contain instructions for AI models,
+are never used.
+"""
+
+from collections.abc import Iterator
+from typing import Any, Protocol
+
+from saarthi.shops.base import ShopUnavailable
+
+MAX_ID_LENGTH = 64
+MAX_NAME_LENGTH = 120
+MAX_PACK_SIZE_LENGTH = 40
+
+
+class Session(Protocol):
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any: ...
+
+
+class ToolRefused(ShopUnavailable):
+    """Zepto can be reached, but answered this call with an error."""
+
+
+async def call(session: Session, tool: str, arguments: dict[str, Any]) -> Any:
+    """Return the data of an answer, or its text if it has no data."""
+    data, text = await call_for_all(session, tool, arguments)
+    return text if data is None else data
+
+
+async def call_for_all(
+    session: Session, tool: str, arguments: dict[str, Any]
+) -> tuple[Any | None, str]:
+    """Return both the data and the text of an answer."""
+    result = await session.call_tool(tool, arguments)
+    if result.is_error:
+        raise ToolRefused
+    text = "\n".join(part.text for part in result.content if part.type == "text")
+    return result.structured_content, text
+
+
+def is_count(value: Any) -> bool:
+    return type(value) is int and value >= 0  # True and False are not numbers here
+
+
+def is_id(value: Any) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= MAX_ID_LENGTH
+
+
+def list_fields(data: Any, name: str = "") -> Iterator[tuple[str, Any]]:
+    """Return every single value in an answer with the name of its field, however deep it is."""
+    if isinstance(data, dict):
+        for key, value in data.items():
+            yield from list_fields(value, str(key))
+    elif isinstance(data, list):
+        for value in data:
+            yield from list_fields(value, name)
+    else:
+        yield name, data
+
+
+def simple_name(field_name: str) -> str:
+    """Write the names "orderId", "order_id" and "OrderID" in the same way."""
+    return field_name.lower().replace("_", "").replace("-", "")

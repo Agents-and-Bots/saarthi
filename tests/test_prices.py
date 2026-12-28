@@ -17,7 +17,7 @@ from saarthi.db.models import Cart, CartItem, Member, RecurringStaple
 from saarthi.domain.inventory import normalize_item_name
 from saarthi.pricing.choosing import Problem, Wish
 from saarthi.pricing.matching import INSTRUCTIONS, find_matches
-from saarthi.pricing.offer import MAX_EXTRA_TRIES, make_offer
+from saarthi.pricing.offer import make_offer
 from saarthi.pricing.reprice import CartView, put_back, reprice
 from saarthi.shops import Account, CartPrice, Line, Product, ShopUnavailable
 from tests.fake_sarvam import ScriptedModel, cut_off
@@ -35,6 +35,7 @@ class SmallShop:
     key = "practice"
     name = "Small shop"
     warning = ""
+    max_extra_tries = 6
 
     def __init__(self, products: list[Product], fee: int | None = 35, limit: int = 450) -> None:
         self.products = products
@@ -268,7 +269,7 @@ async def test_only_a_few_extra_items_are_tried() -> None:
     names = [f"Thing {letter}" for letter in "abcdefghijkl"]
     shop = SmallShop([*BASKET, *(_product(name, 5) for name in names)])
     assert (await _offer(shop, *names)).extra is None
-    assert len(shop.priced) == 1 + MAX_EXTRA_TRIES
+    assert len(shop.priced) == 1 + shop.max_extra_tries
 
 
 async def test_product_in_the_cart_is_not_also_the_extra_item() -> None:

@@ -261,6 +261,9 @@ async def _describe_people(
 def _describe_shop(shop: Shop) -> Section:
     can_order = "Saarthi can order there." if shop.can_order else "Saarthi cannot order there yet."
     lines = [Line(can_order)] + ([Line(f"{shop.warning}.")] if shop.warning else [])
+    if shop.can_order:
+        how = "Only the buyer can order, with the button Place order. Then the buyer pays the shop."
+        lines.append(Line(how))
     return Section(Line(f"The shop is {shop.name}."), lines)
 
 

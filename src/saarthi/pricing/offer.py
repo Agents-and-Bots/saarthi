@@ -9,8 +9,6 @@ from saarthi.pricing.choosing import Problem, Wish, choose, find_problem
 from saarthi.pricing.matching import find_matches
 from saarthi.shops import CartPrice, Line, Product, Shop
 
-MAX_EXTRA_TRIES = 6  # so that a long list of regular items does not mean many calls
-
 
 @dataclass(frozen=True)
 class ExtraItem:
@@ -99,7 +97,7 @@ async def _find_extra(
         if line and line.price_paise <= 2 * fees:
             candidates.append((line.price_paise, wish, line))
     candidates.sort(key=lambda candidate: candidate[0])
-    for item_price, wish, line in candidates[:MAX_EXTRA_TRIES]:
+    for item_price, wish, line in candidates[: shop.max_extra_tries]:
         price = await shop.price_cart([*lines.values(), line])
         if price.fees_paise is None:
             return None

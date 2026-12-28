@@ -259,6 +259,16 @@ stateDiagram-v2
 - Items that were not ordered move to a new list, and the group is told. Nothing disappears silently.
 - If the shop cancels a placed order, the split is reversed with new entries. A split that was not approved yet is dropped.
 
+### Ordering from Zepto
+
+- **Only for the buyer's own tap.** Code creates an order in one place, after the buyer has tapped **Place order**. The AI cannot start it.
+- **Only with the online payment link.** Saarthi never uses cash on delivery, Zepto Cash, UPI Reserve Pay or a tip.
+- **The real total.** Saarthi puts the items in the cart that Zepto keeps for connected programs, asks for the preview, and empties the cart again. If Zepto gives no clear total or cannot deliver the items together, the cart says so and cannot be ordered.
+- **Other items are safe.** If that cart already contains something, Saarthi changes nothing and tells the buyer. Only the buyer can tap **Empty the Zepto cart**.
+- **Checked just before the order.** The items, the number of packs, the address and the total in the last preview must be the same as in the group's cart. If not, nothing is ordered.
+- **Asked once.** Zepto accepts no reference number from us. If its answer is lost, Saarthi looks in the order history for exactly one order with the same time, total and items. If it is not sure, it asks the buyer to check the Zepto app, and never orders again by itself.
+- **Placed only when paid.** Zepto must say that the payment was successful. A status that Saarthi does not know never counts as paid.
+
 ---
 
 ## Main Flows
@@ -606,7 +616,7 @@ Saarthi still answers each person in their own language. The words are translate
 
 ## Limits and Open Risks
 
-Checked on 27 December 2026.
+Checked on 28 December 2026.
 
 | Topic | What we know | What it means for us |
 | :--- | :--- | :--- |
@@ -619,13 +629,13 @@ Checked on 27 December 2026.
 | **Swiggy cancellation** | The order page sends users to customer care by phone. | Saarthi cannot cancel a placed order. It shows the buyer what to do. |
 | **Zepto login** | Sign-in and product search work from our own computer. [Zepto's page](https://github.com/zeptonow/mcp) allows `localhost`, but other web addresses need its approval. | Fine for development. **Ask Zepto for approval before real use.** |
 | **Zepto search** | It needs a delivery location before it can search. One request answers at most 5 searches and drops the rest without an error. | Set the flat's address first, and search in groups of 5. |
-| **Zepto fees** | Fees are only shown in the preview of a real cart in the buyer's account. [Zepto says](https://github.com/zeptonow/mcp) this cart is the same one the buyer sees in the app. | Saarthi never overwrites a cart that contains things it did not add. It tells the buyer instead. |
+| **Zepto cart** | Zepto shows its fees only in the preview of a cart. [Zepto says](https://github.com/zeptonow/mcp) this cart is the same as in its app, but [developers report](https://github.com/zeptonow/mcp/issues/147) two separate carts. | The buyer sees the cart in Telegram, not in the Zepto app. See [Ordering from Zepto](#ordering-from-zepto). |
 | **Zepto accounts** | Zepto tells us the account's name, but not its phone number. | Saarthi shows the first name, so the flatmate can check that the right account is connected. |
-| **Zepto preview** | We have not seen a real preview yet. It needs a login that also allows carts and orders. | Until this is tested, Saarthi shows item prices and says that fees are not known. |
-| **Zepto payment** | Its tools offer cash, an online payment link, Zepto Cash and UPI Reserve Pay. | Test payment before building on it. |
+| **Zepto preview** | Tested on 28 December 2026 without an order: the total is the item prices plus the fees and taxes in the preview. | Saarthi checks this sum and shows no total if it does not add up. |
+| **Zepto payment** | Its tools offer cash, an online payment link, Zepto Cash and UPI Reserve Pay. We have not seen its answers after a real order yet. | Only the payment link is used, because nothing is bought until somebody pays. The buyer watches the first real order closely. |
 | **Zepto cancellation** | We found no tool to cancel an order. | Saarthi cannot cancel a placed order. |
 | **Zepto and price comparison** | Another developer [asked whether this is allowed](https://github.com/zeptonow/mcp/issues/127). There is no answer yet. | Wait for an answer before adding the second shop. |
-| **Swiggy connection** | Sign-in works, but every request after it is refused with a 403 error. [Others report the same](https://github.com/Swiggy/swiggy-mcp-server-manifest/issues/172) since 24 December 2026. | Add Swiggy later, when this is solved. |
+| **Swiggy connection** | Sign-in works, but every request after it is refused with a 403 error, also with all three rights that Swiggy offers and a return address from its list (tested on 28 December 2026). [Others report the same](https://github.com/Swiggy/swiggy-mcp-server-manifest/issues/172) since 24 December 2026. | Add Swiggy later, when this is solved. |
 
 ### Questions still to decide
 
