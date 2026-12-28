@@ -117,7 +117,9 @@ flowchart TD
 | Everyone | the quoted words name a flatmate |
 | Another flatmate | that flatmate's name is **not** in the quoted words, or a second flatmate is named too |
 
-A word such as "not" next to the quoted words also stops the answer, so "not for Charu" never becomes Charu's item.
+A word such as "not" next to the quoted words also stops the answer. If another flatmate would pay, code looks for it up to three words before and after the quote, so "not for Charu" never becomes Charu's item.
+
+The agent must name the owner itself. Code never finds one on its own, and a name inside the item's own name does not count: "rose water for me" is never for a flatmate called Rose.
 
 If a check fails, the amount stays empty, or Saarthi asks who the item is for. Code cannot compare a name written in two different scripts, such as "Charu" and "चारू", so Saarthi asks in that case too.
 

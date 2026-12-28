@@ -76,9 +76,9 @@ After the shop confirms an order, Saarthi posts the split and asks if it is righ
 - **Until the split is approved, the next order cannot be placed.** People can still add items to the open cart. If the buyer taps **Place order**, Saarthi shows the waiting split again.
 - After the approval, Saarthi says who approved it, and the split is final.
 - A split still includes the people who were active when the order was placed, even if someone joins or leaves before the approval.
-- If only the buyer has to pay, for example for their own personal order, nobody owes anything. Then no approval is needed.
+- If only the buyer has to pay, for example for their own personal order, nobody owes anything. Then no approval is needed. But after a correction, an approval is always needed, so that a wrong tap can still be fixed.
 
-On Sunday, a split that nobody has approved is **left out** of the settlement, and Saarthi reminds the group. It counts in the next settlement after its approval. Nobody who has a share in it, and not the buyer, can leave the flat before it is approved.
+On Sunday, a split that nobody has approved is **left out** of the settlement, and Saarthi reminds the group. It counts in the next settlement after its approval. Nobody who was active when the order was placed can leave the flat before it is approved, because a correction could still give them a share.
 
 ### Refunds and missing items
 
