@@ -6,11 +6,13 @@ for has said in the group that this is really their account.
 
 import asyncio
 import logging
+from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import Update
 from telegram.ext import Application, ContextTypes
 
+from saarthi import clock
 from saarthi.bot.access import Refused, require
 from saarthi.bot.buttons import account_buttons, address_buttons, address_code
 from saarthi.bot.buyer import announce_buyer
@@ -35,9 +37,11 @@ NO_KEY = (
 )
 LINK = (
     "please sign in to {shop} here: {link}\n"
-    "This link is only for you. It works once, for 10 minutes, and only in a browser on the "
+    "This link is only for you. It works once, for 3 minutes, and only in a browser on the "
     "computer that runs Saarthi. Type passwords and codes only on the shop's own page, never here."
 )
+CONNECT_COOLDOWN = timedelta(seconds=30)
+CONNECT_TOO_SOON = "please wait 30 seconds before requesting another sign-in link."
 CANNOT_START = (
     "I could not start the sign-in at {shop}. If someone else is signing in, please wait until "
     "they finish. Then try again."
@@ -89,7 +93,8 @@ async def stop_sign_in(speaker: Speaker, member: Member) -> None:
 
 async def _set_signing_in(member: Member, is_signing_in: bool) -> None:
     async with get_session_factory().begin() as session:
-        (await session.get(Member, member.id)).is_signing_in = is_signing_in
+        if row := await session.get(Member, member.id):
+            row.is_signing_in = is_signing_in
 
 
 async def tell_about_lost_links(speaker: Speaker, household_id: int) -> None:
@@ -103,6 +108,14 @@ async def tell_about_lost_links(speaker: Speaker, household_id: int) -> None:
 
 
 async def _sign_in(speaker: Speaker, app: Application, member: Member) -> None:
+    cooldowns = app.bot_data.setdefault("connect_cooldowns", {})
+    now = clock.now()
+    last_attempt = cooldowns.get(member.telegram_user_id)
+    if last_attempt is not None and now - last_attempt < CONNECT_COOLDOWN:
+        await speaker.tell(member, CONNECT_TOO_SOON)
+        return
+    cooldowns[member.telegram_user_id] = now
+
     shop = speaker.shop
     await stop_sign_in(speaker, member)
     try:
@@ -115,7 +128,12 @@ async def _sign_in(speaker: Speaker, app: Application, member: Member) -> None:
         await _save_login(speaker, member, await sign_in.task)
         return
     await _set_signing_in(member, True)
-    await speaker.tell(member, LINK.format(shop=shop.name, link=sign_in.link))
+    sent = await speaker.tell(member, LINK.format(shop=shop.name, link=sign_in.link))
+    if not sent:
+        sign_in.task.cancel()
+        await asyncio.gather(sign_in.task, return_exceptions=True)
+        await _set_signing_in(member, False)
+        return
     # The person needs minutes, and the flat must not wait for them.
     task = asyncio.create_task(_wait_for_person(speaker, app, member, sign_in.task))
     task.add_done_callback(lambda _: sign_in.task.cancel())  # even if it never began to wait
@@ -127,11 +145,29 @@ async def _wait_for_person(
 ) -> None:
     try:
         signed_in = await sign_in
-        async with app.update_processor.alone_in([speaker.chat.id]):
-            await _save_login(speaker, member, signed_in)
+        async with get_session_factory()() as session:
+            current_member = await session.get(Member, member.id)
+            household = (
+                await session.get(Household, current_member.household_id)
+                if current_member is not None
+                else None
+            )
+        if current_member is None or household is None:
+            return
+        current_speaker = Speaker.for_flat(app, household)
+        async with app.update_processor.alone_in([household.telegram_group_id]):
+            await _save_login(current_speaker, current_member, signed_in)
     except Exception as error:
         logger.warning("A sign-in did not finish: %s", type(error).__name__)
-        await speaker.tell(member, NOT_FINISHED)
+        async with get_session_factory()() as session:
+            current_member = await session.get(Member, member.id)
+            household = (
+                await session.get(Household, current_member.household_id)
+                if current_member is not None
+                else None
+            )
+        target_speaker = Speaker.for_flat(app, household) if household is not None else speaker
+        await target_speaker.tell(current_member or member, NOT_FINISHED)
     await _set_signing_in(member, False)
     speaker.sign_ins.pop(member.id, None)
 
@@ -139,7 +175,8 @@ async def _wait_for_person(
 async def _save_login(speaker: Speaker, member: Member, signed_in: SignedIn) -> None:
     """Save the login, and ask its owner if this is the right account."""
     async with get_session_factory().begin() as session:
-        if not (await session.get(Member, member.id)).is_active:
+        current_member = await session.get(Member, member.id)
+        if current_member is None or not current_member.is_active:
             return  # they left or became the cook in the meantime
         account = await BuyerRepository(session).add_login(
             member.id,
@@ -148,8 +185,14 @@ async def _save_login(speaker: Speaker, member: Member, signed_in: SignedIn) -> 
             signed_in.description,
             signed_in.expires_at,
         )
-    which = signed_in.description or f"an account that {speaker.shop.name} did not describe"
-    question = f"is this your account: {which}?"
+    if signed_in.description:
+        question = f"is this your account: {signed_in.description}?"
+    else:
+        question = (
+            f"Warning: {speaker.shop.name} did not return your account name, so I could not "
+            f"verify who signed in. Only confirm if you just completed sign-in yourself — "
+            f"is this your account: an account that {speaker.shop.name} did not describe?"
+        )
     await speaker.tell(member, question, account_buttons(account.id))
 
 

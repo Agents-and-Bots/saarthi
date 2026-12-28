@@ -106,8 +106,11 @@ async def empty_cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     """Empty the shop's own cart for the buyer, and get prices again."""
     cart_id, version = int(context.match.group(1)), int(context.match.group(2))
     speaker = Speaker(update.effective_chat, context)
-    async with get_session_factory()() as session:
+    async with get_session_factory().begin() as session:
         household = await _find_flat(session, update)
+        # Saved even if the tap is refused, so a cart that is too old stays closed.
+        await CartRepository(session).find_open_cart(household.id)
+    async with get_session_factory()() as session:
         cart = await session.get(Cart, cart_id)
         buyer = _check_tap(cart, household, version, update.effective_user.id)
         if cart.total_paise is not None:
@@ -222,7 +225,7 @@ async def failed_order_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE
             raise Refused(CANNOT_CHECK) from None
         await tell_news(speaker, household.id, list_news)
         async with get_session_factory().begin() as session:
-            await orders.reopen_cart(session, household, order_id)
+            await orders.reopen_cart(session, household, order_id, buyer_id=person.id)
         text = "OK, I will get new prices."
     with continue_after_refusal():
         await answer_tap(update.callback_query, text)

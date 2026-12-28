@@ -14,7 +14,7 @@ from typing import Any
 from saarthi import clock
 
 ADDRESS = "home-1"
-PAY_LINK = "https://pay.example.com/abc"
+PAY_LINK = "https://pay.zeptonow.com/abc"
 MILK = ("v-milk", "s-milk", "Amrutha Milk | Pouch", "500 ml", 50_00)
 TOAST = ("v-toast", "s-toast", "Chili Cheese Toast ", "1 pc", 133_00)
 GEL = ("v-gel", "s-gel", "Dishwash Gel", "250 ml", 55_00)

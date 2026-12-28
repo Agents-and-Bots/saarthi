@@ -26,6 +26,8 @@ _UNITS = {
 _UNIT_BY_WORD = {word: unit for unit, words in _UNITS.items() for word in words}
 _MAX_QUANTITY = {"g": 10_000, "ml": 10_000}
 _MAX_OTHER_QUANTITY = 1000
+_MAX_DIGITLESS_QUANTITY = 20
+_MAX_DIGITLESS_DOZEN = 24
 
 _DOZEN = re.compile("dozen|darjan|दर्जन|डझन|ডজন|டஜன்|డజను|ડઝન|ಡಜನ್|ഡസൻ|ਦਰਜਨ|ଡଜନ")
 _NUMBER = re.compile(r"(\d+(?:\.\d+)?)(?:\s*[/⁄]\s*(\d+))?")
@@ -113,6 +115,8 @@ def read_amount(arguments: dict[str, Any], message: str) -> tuple[Decimal, str] 
     quoted_units = {_UNIT_BY_WORD[word] for word in words if word in _UNIT_BY_WORD}
     if quoted_units and unit not in quoted_units:
         return None
+    if unit == "pack" and quantity > _MAX_DIGITLESS_QUANTITY and "pack" not in quoted_units:
+        return None
     return (round(quantity, 3), unit) if _is_quoted_number(quantity, quote, is_dozen) else None
 
 
@@ -123,5 +127,9 @@ def _is_quoted_number(quantity: Decimal, quote: str, is_dozen: bool) -> bool:
         for number, divisor in _NUMBER.findall(quote.replace(",", ""))
     ]
     if is_dozen:
-        return quantity in [number * 12 for number in numbers] if numbers else quantity % 6 == 0
-    return not numbers or quantity in numbers
+        if numbers:
+            return quantity in [number * 12 for number in numbers]
+        return quantity % 6 == 0 and quantity <= _MAX_DIGITLESS_DOZEN
+    if numbers:
+        return quantity in numbers
+    return quantity <= _MAX_DIGITLESS_QUANTITY

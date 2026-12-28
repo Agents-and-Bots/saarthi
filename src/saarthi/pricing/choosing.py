@@ -15,6 +15,8 @@ from saarthi.shops import Line, Product
 
 # More packs of one product are surely a mistake, unless the person asked for packs.
 MAX_PACKS = 20
+# Hard upper bound even when the person explicitly asked for packs.
+MAX_EXPLICIT_PACKS = 50
 
 # About what one person uses in a week, for requests without an amount.
 _WEEKLY_AMOUNTS: dict[str, tuple[int, str]] = {
@@ -135,7 +137,8 @@ def _ways(wish: Wish, max_packs: int) -> list[Way]:
             ways.insert(0, _amount(total, unit, wish.name, max_packs))
         return ways
     if wish.unit == "pack":
-        return [_packs(math.ceil(wish.quantity))]
+        packs = math.ceil(wish.quantity)
+        return [_packs(packs)] if packs <= max(max_packs, MAX_EXPLICIT_PACKS) else []
     amount, unit = to_base_unit(wish.quantity, wish.unit)
     ways = [_amount(amount, unit, wish.name, max_packs)]
     if unit == "piece" and wish.name not in _GRAMS_PER_PIECE and amount <= max_packs:
