@@ -85,7 +85,8 @@ A flatmate without a connected shop account can still order and share costs, but
    > `[Common]` `[Mine]` `[For someone else]`
 
 3. **Open cart (group):**
-   > **Zepto cart: ₹540** (₹48 cheaper than Instamart)
+   > **Zepto cart: ₹540**
+   > Compared with Swiggy Instamart: ₹588 (Zepto saves ₹48).
    > - **Common:** bread, eggs, coffee – ₹400
    > - **Personal, @Charu:** shampoo – ₹120
    > - **Fees:** ₹20
@@ -93,6 +94,8 @@ A flatmate without a connected shop account can still order and share costs, but
    > Does anyone want to add something? This week's buyer: **Aman**
    >
    > `[Place order]` `[Change buyer]` `[Not mine]`
+
+   If Swiggy Instamart fails or times out (including post-auth HTTP 403), the comparison line is replaced by one concise fallback notice — *"Swiggy Instamart didn't respond, so I've prepared the cart with Zepto."* — and checkout completes cleanly via Zepto MCP.
 
    Saarthi accepts **Place order** only from the buyer and **Not mine** only from the person tagged. Any flatmate can tap **Change buyer** at any time.
 
@@ -148,4 +151,4 @@ A flatmate without a connected shop account can still order and share costs, but
 | **Repeat purchases avoided** | The estimated price of recently bought items that were removed after the check |
 | **Fees avoided** | The fees removed by adding a useful item. The price of that item is shown separately. |
 
-Savings are for information only. They do not change what anyone owes. The rules for costs are in [Splits, Weekly Buyer & Settlement](splits-and-settlement.md).
+Savings are for information only. They do not change what anyone owes. Live cross-shop totals are shown on the cart whenever Swiggy responds; the Sunday summary currently records order discounts, avoided repeat purchases, and avoided fees. The rules for costs are in [Splits, Weekly Buyer & Settlement](splits-and-settlement.md).

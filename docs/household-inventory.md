@@ -13,7 +13,7 @@ Saarthi solves these in Telegram chat. It checks recent orders, compares **Zepto
 **The cook** is not in the group. The cook has a private chat with Saarthi:
 
 1. The admin sends `/cook` in the group. Saarthi posts a one-time link.
-2. The admin forwards the link to the cook, for example on WhatsApp.
+2. The admin forwards the link to the cook.
 3. The cook opens it, taps **Start** and chooses a language.
 4. Saarthi asks in the group: *"Sunita opened the link. Is this your cook?"* The admin taps **Yes**.
 
@@ -74,7 +74,7 @@ Saarthi checks both shops at the same time, using **this week's buyer's accounts
 - **Coupons:** available coupons are included.
 - **Real total:** Saarthi compares the final amount to pay, including delivery, handling and small-cart fees.
 
-**First version:** only Zepto is used, so there is no comparison yet. Swiggy Instamart will be added later.
+**Swiggy Instamart MCP + graceful Zepto fallback:** When `SHOP=zepto` and `SWIGGY_MCP_ENABLED=true`, Saarthi queries **Swiggy Instamart MCP** (`https://mcp.swiggy.com/im`) concurrently alongside **Zepto MCP**. If Swiggy responds, the cart shows a one-line cross-shop total comparison; if Swiggy fails or times out (including post-auth HTTP 403), Saarthi informs the group in one concise line (*"Swiggy Instamart didn't respond, so I've prepared the cart with Zepto."*) and completes the cart and payment-link checkout cleanly via Zepto MCP.
 
 If the buyer has connected only one shop, Saarthi uses that shop and tells the group that no comparison was possible.
 
