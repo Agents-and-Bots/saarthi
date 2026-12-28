@@ -12,6 +12,7 @@ Saarthi should make shared groceries easy for everyone. The flatmates, the cook 
 - **Buttons for simple answers:** common or personal, place order, change buyer, approve a split, I paid, received.
 - **One question for several items:** Saarthi does not send a separate message for each unclear item.
 - **Tag the right person:** when Saarthi needs an answer from one person, it tags them. Only that person's tap counts.
+- **Silent, unless it is needed:** Saarthi does not answer normal chat. If someone tags it or replies to its message, it always answers.
 - **No secrets in chat:** passwords and one-time codes are typed only on the shop's own page.
 
 ---
@@ -42,6 +43,7 @@ The admin and the buyer are also flatmates, so they can do everything a flatmate
 | Approve or correct a split | Yes | Yes | Yes | No |
 | Connect their own Zepto and Swiggy accounts | Yes | Yes | Yes | No |
 | See stock, savings, splits and settlements | Yes | Yes | Yes | Yes |
+| Tag Saarthi and ask it something | Yes | Yes | Yes | Yes |
 | Add the cook and manage the regular items list | No | Yes | No | No |
 
 *\*The cook can say that an item is for a certain flatmate. That person is tagged in the group and can correct it.*
@@ -121,6 +123,11 @@ A flatmate without a connected shop account can still order and share costs, but
    > - Repeat purchases avoided: ₹480
    > - Cheaper shop and coupons: ₹390
    > - Fees avoided: ₹175
+
+8. **Answer to a question (group, when tagged):**
+   > **Dev:** *@Saarthi which address is set?*
+   >
+   > Orders go to **Home**, from Aman's account. To change it, Aman can send `/connect`.
 
 ---
 

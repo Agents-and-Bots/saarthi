@@ -61,6 +61,7 @@ The bread is marked `not_said`, so code makes sure Saarthi asks whether it is co
 | Notes who an item is for, **if the message says so** | Asks when the message does not say so |
 | Understands answers such as "found it" or "still needed" | Checks who is allowed to do each action |
 | Writes short, polite replies in the person's language | Splits costs and places orders |
+| Answers questions when Saarthi is tagged | Gives it the facts, and checks the amounts in the answer |
 
 **The agent never decides who pays, calculates a split or places an order.** It has no tools for these actions. See [Agent Design](architecture.md#agent-design).
 

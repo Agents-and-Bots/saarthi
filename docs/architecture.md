@@ -72,7 +72,9 @@ flowchart TD
     Msg["Message or voice note"] --> Brain["Brain - Sarvam-105B chooses the next tool"]
     Brain -->|"uses a tool"| Tools["Agent tools"]
     Tools -->|"result"| Brain
-    Brain -->|"not about groceries"| Stop["Stay silent"]
+    Brain -->|"not about groceries"| Tagged{"Was Saarthi tagged?"}
+    Tagged -->|"No"| Stop["Stay silent"]
+    Tagged -->|"Yes"| Answer["Answer the question"]
     Brain -->|"request is complete"| Check{"Code check - is every item checked and marked?"}
     Check -->|"No"| Ask["Ask in the group and wait"]
     Ask --> Brain
@@ -128,6 +130,24 @@ If a check fails, the amount stays empty, or Saarthi asks who the item is for. C
 **Code decides when to ask a question**, so the agent cannot forget one. Sarvam only writes the words of the question, in the person's language.
 
 **The agent has no tool for placing orders, paying, changing splits or changing the buyer.** Even if a message tricks the agent, it cannot spend money.
+
+### Answering when tagged
+
+Normal chat gets no answer. But when someone **tags Saarthi** (`@` and the bot's name) or **replies to one of its messages**, Saarthi always answers.
+
+1. The message goes through the normal steps first. *"@Saarthi add milk"* is a normal request.
+2. If it contains no request and no answer to an open question, Sarvam gets the question again, this time with **facts about the flat**, and writes a short answer in the language of the question.
+
+| Question about | Where the answer comes from |
+| :--- | :--- |
+| The flat: the buyer, the next turns, the chosen address, the list, stock, orders, waiting splits, who owes what, commands | Only from the facts that code reads from the database |
+| Anything else, such as a recipe | What Sarvam knows |
+
+- **It can only answer.** In this step the agent has no tools, so it cannot order, pay, approve, or change anything. If someone asks for that, it says which button or command to use. It never says that it did something.
+- **Money comes from code.** Every rupee amount in the answer must be in the facts or in the question. Otherwise Saarthi sends the facts themselves, as plain text.
+- **No guessing about the flat.** If the facts do not contain the answer, Saarthi says that it does not know.
+- **The address** is only the short name that was chosen, such as "Home". The full address is never shown in the group or sent to Sarvam.
+- People who have not joined get a fixed text that asks them to tap **Join**. Their question is not sent to Sarvam.
 
 ### How the agent remembers
 
@@ -503,7 +523,7 @@ The diagrams show the most important fields, not every field. An empty box means
 5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it.
 6. **Saarthi never holds money.** The buyer pays the shop, and flatmates pay each other directly.
 7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group, with the name of the flatmate who approved or corrected a split.
-8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. It says so when it joins the group. Forwarded messages and messages from people who have not joined are not sent. Only messages with a grocery request are saved.
+8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. When somebody tags Saarthi, it also sends the facts about the flat that are needed for the answer, such as names, the list and who owes what. It says so when it joins the group. Forwarded messages and messages from people who have not joined are not sent. Only messages with a grocery request are saved.
 9. **Outside text is not trusted.** Product names, shop replies and chat messages can never change permissions or rules.
 
 ---
