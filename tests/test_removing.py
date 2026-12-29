@@ -453,9 +453,9 @@ async def test_other_persons_item_with_only_a_similar_name_is_not_removed(
 
 
 async def test_own_or_common_item_with_a_similar_name_is_removed(home: FakeTelegram) -> None:
-    await ask_for(home, CHARU, "milk chocolate", **MINE)
+    await ask_for(home, CHARU, "dove shampoo", **MINE)
     await ask_for(home, DIDI, "Amul butter", "atta")
-    await _say(home, CHARU, "remove the milk", _remove("milk"))
+    await _say(home, CHARU, "remove the shampoo", _remove("shampoo"))
     await _say(home, DEV, "remove the butter", _remove("butter"))
     assert await _on_list() == [("atta", "common")]
 

@@ -82,6 +82,10 @@ class Item(BaseModel):
         description="common English grocery name in English letters, with the brand if given"
     )
     # With only a separate tool for removing, the model added the milk after "doodh mat mangwana".
+    request_words: str = Field(
+        description="words copied exactly from the newest message that ask for this item, or say "
+        "that it is not wanted. If the message has no such words, leave the item out"
+    )
     wish: Literal["buy", "do_not_buy"] = Field(
         description="buy: it is wanted, finished or missing at home. do_not_buy: the sender says "
         "not to buy it, or to take it off the list"
@@ -94,6 +98,11 @@ class Item(BaseModel):
     )
     amount_words: str | None = Field(
         description="words copied exactly from the message that give this item's amount, or null"
+    )
+    amount_is: Literal["set", "more"] = Field(
+        description='more: only if it comes on top of what is on the list, such as "one more" or '
+        '"ek aur". The quantity is then only the new part. set: everything else',
+        default="set",
     )
     ownership: Literal["common", "personal", "not_said"] = Field(
         description="common: the message says it is for everyone or the flat. "
@@ -113,18 +122,26 @@ def add_items(items: list[Item]) -> None:
 
 
 @tool
-def answer_recent_check(name: str, answer: Literal["found_it", "still_needed"]) -> None:
+def answer_recent_check(
+    name: str, answer: Literal["found_it", "still_needed"], request_words: str
+) -> None:
     """The sender answers an open question about a recently bought item. found_it: they have it, \
-do not buy. still_needed: it is really finished, buy it."""
+do not buy. still_needed: it is really finished, buy it. request_words: the words of the newest \
+message that say so, copied exactly."""
 
 
 @tool
 def mark_item(
-    name: str, ownership: Literal["common", "personal"], owner: str | None, owner_words: str
+    name: str,
+    ownership: Literal["common", "personal"],
+    owner: str | None,
+    owner_words: str,
+    request_words: str,
 ) -> None:
     """The sender says who an item ALREADY on the list is for. Call once per item. owner: flatmate \
 name, only if personal; for "mine", the sender's name. owner_words: words copied exactly from the \
-message."""
+message. request_words: all words of the newest message that ask for this, copied exactly. An \
+answer can be one word, such as "common": then it is both."""
 
 
 @tool
@@ -133,10 +150,12 @@ def remove_item(
     ownership: Literal["common", "personal", "not_said"],
     owner: str | None,
     owner_words: str | None,
+    request_words: str,
 ) -> None:
     """The sender does NOT want this item, or not any more. Call once per item. ownership, owner \
 and owner_words: only if the message says whose item it is, such as "remove Charu's milk", with \
-owner_words copied exactly. Else not_said and null."""
+owner_words copied exactly. Else not_said and null. request_words: the words of the newest message \
+that say it is not wanted, copied exactly."""
 
 
 @tool

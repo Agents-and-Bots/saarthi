@@ -847,13 +847,13 @@ async def test_typing_is_only_shown_when_a_tool_is_used(home: FakeTelegram) -> N
 
 
 async def test_replies(home: FakeTelegram) -> None:
-    home.sarvam.will([("reply", {"text": "Kaunsa  tel?"}), ("reply", {"text": "Second"})])
+    home.sarvam.will(*[[("reply", {"text": "Kaunsa  tel?"}), ("reply", {"text": "Second"})]] * 2)
     await home.write(DEV, "tel wala")
     assert [m["text"] for m in home.sent] == ["Dev, Kaunsa tel?"]
     assert home.sent[0]["entities"][0]["user"]["id"] == DEV["id"]
     assert home.voices == []
 
-    home.sarvam.will([("reply", {"text": "a" * 5000})])
+    home.sarvam.will(*[[("reply", {"text": "a" * 5000})]] * 2)
     await home.write(DEV, "tel wala")
     assert len(home.last_text) == len("Dev, ") + 300
 
@@ -881,14 +881,17 @@ async def test_question_instead_of_items_is_sent_back(home: FakeTelegram) -> Non
 
 @pytest.mark.parametrize(
     ("then", "sent"),
-    [([("ignore", {})], "Kitna atta?"), ([SECOND], "Kya chahiye?"), ([SECOND, FIRST], None)],
+    [
+        ([("ignore", {})], []),
+        *[(then, ["Dev, Kya chahiye?"]) for then in ([SECOND], [SECOND, FIRST])],
+    ],
 )
 async def test_question_is_sent_back_only_once(
-    home: FakeTelegram, then: list[Any], sent: str | None
+    home: FakeTelegram, then: list[Any], sent: list[str]
 ) -> None:
     home.sarvam.will([FIRST], then, [add("atta")])
     await home.write(DEV, "woh wala khatam ho gaya")
-    assert [m["text"] for m in home.sent] == [f"Dev, {sent or 'Kya chahiye?'}"]
+    assert [m["text"] for m in home.sent] == sent
     assert len(home.sarvam.model.seen) == 2
     assert await rows(CartItem) == []
 
@@ -908,12 +911,12 @@ async def test_list_and_reply_are_both_sent(home: FakeTelegram) -> None:
 
 
 async def test_cook_gets_a_voice_note_with_a_reply(home: FakeTelegram) -> None:
-    home.sarvam.will([("reply", {"text": "कौन सा तेल?"})])
+    home.sarvam.will(*[[("reply", {"text": "कौन सा तेल?"})]] * 2)
     await home.write(DIDI, "tel wala")
     assert home.sarvam.spoken == [("hi-IN", "Didi, कौन सा तेल?")]
     assert len(home.voices) == 1
     home.sarvam.speech_works = False
-    home.sarvam.will([("reply", {"text": "कौन सा तेल?"})])
+    home.sarvam.will(*[[("reply", {"text": "कौन सा तेल?"})]] * 2)
     await home.write(DIDI, "tel wala")
     assert len(home.private) == 2
     assert len(home.voices) == 1
@@ -1119,23 +1122,22 @@ async def test_nothing_is_removed_by_a_name_in_another_script(home: FakeTelegram
 @pytest.mark.parametrize(
     "then", [[("ignore", {})], [("reply", {"text": "Which one?"})]], ids=["ignore", "reply"]
 )
-async def test_correct_items_are_kept_when_a_name_is_sent_back(
+async def test_items_that_the_model_forgets_are_said_and_not_added(
     home: FakeTelegram, then: list[Any]
 ) -> None:
     home.sarvam.will([RICE_AND_SALT], then, then)
     await home.write(DEV, "rice and salt for everyone")
-    assert await item_states() == [("salt", "clear", "common")]
-    asked = then[0][0] == "reply"
-    assert any(
-        ("Which one?" if asked else LIST_MAY_BE_INCOMPLETE) in t for t in home.texts_since(0)
-    )
+    assert await item_states() == []
+    texts = home.texts_since(0)
+    assert any(LIST_MAY_BE_INCOMPLETE in text for text in texts)
+    assert any("Which one?" in text for text in texts) == (then[0][0] == "reply")
 
 
-async def test_kept_items_are_not_added_twice(home: FakeTelegram) -> None:
+async def test_only_what_the_model_sends_again_is_added(home: FakeTelegram) -> None:
     home.sarvam.will([RICE_AND_SALT], [add(item("rice", **FOR_ALL))])
     await home.write(DEV, "rice and salt for everyone")
-    assert sorted(await item_states()) == [("rice", "clear", "common"), ("salt", "clear", "common")]
-    assert not any("may have missed" in text for text in home.texts_since(0))
+    assert await item_states() == [("rice", "clear", "common")]
+    assert any("may have missed" in text for text in home.texts_since(0))
 
 
 async def test_plural_names_are_recent_purchases(home: FakeTelegram) -> None:
@@ -1176,7 +1178,7 @@ async def test_kept_item_does_not_answer_an_open_question(
     assert ("mustard oil", "asked", "common") in await item_states()
 
 
-async def test_items_that_were_kept_for_two_reasons_are_saved(home: FakeTelegram) -> None:
+async def test_item_that_is_lost_before_an_open_question_is_said(home: FakeTelegram) -> None:
     await buy_recently("mustard oil")
     await ask_for(home, DEV, "mustard oil", **FOR_ALL)
     rice_and_oil = add(item("rice", **FOR_ALL), item("mustard oil", **FOR_ALL))
@@ -1186,5 +1188,5 @@ async def test_items_that_were_kept_for_two_reasons_are_saved(home: FakeTelegram
     assert sorted(await item_states()) == [
         ("mustard oil", "skipped", "common"),
         ("rice", "clear", "common"),
-        ("salt", "clear", "common"),
     ]
+    assert any("may have missed" in text for text in home.texts_since(0))

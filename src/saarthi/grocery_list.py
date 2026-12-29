@@ -21,10 +21,19 @@ from saarthi.db.models import (
     RecentCheck,
     Request,
 )
-from saarthi.domain.amounts import Amount, combine_amounts, describe_packs
+from saarthi.domain.amounts import (
+    Amount,
+    AmountChange,
+    add_amounts,
+    combine_amounts,
+    describe_amount,
+    describe_packs,
+)
 from saarthi.domain.inventory import (
     check_recent_inventory,
+    is_kind_of,
     is_part_of,
+    item_words,
     names_match,
     normalize_item_name,
 )
@@ -41,6 +50,14 @@ NEWER_QUESTION = "There is a newer question about these items. Please answer tha
 NOTHING_TO_REMOVE = "There is no {name} on the list."
 IN_AN_ORDER = "It is too late to remove {name}, because it is in an order that waits for payment."
 WHICH_ONE = "Which one should I remove: {items}? Please write the item and who it is for."
+DO_YOU_MEAN = (
+    "There is no {name} on the list. Do you mean {item}? "
+    'If you do not need it, please write "remove {full_name}".'
+)
+AMOUNT_NOT_ADDED = (
+    "The amount of {name} is not changed{old}, because it is not clear how much it is together "
+    "with the new amount. Please write how much you need in total."
+)
 NOT_ADDED = (
     "There is no new {name} on the list, because the message also removed {item}. "
     "If you need it, please ask again."
@@ -151,6 +168,8 @@ class GroceryList:
     _changed: bool = False
     _touched: list[CartItem] = field(default_factory=list)  # may need a question now
     _already_listed: list[CartItem] = field(default_factory=list)
+    _repeated: list[CartItem] = field(default_factory=list)  # own items that were asked for again
+    _unclear_amounts: list[CartItem] = field(default_factory=list)  # see AMOUNT_NOT_ADDED
     _answered: list[CartItem] = field(default_factory=list)  # found or needed, in this message
     _found: list[CartItem] = field(default_factory=list)  # in this message
     _removed: list[CartItem] = field(default_factory=list)  # in this message
@@ -205,13 +224,37 @@ class GroceryList:
         amount: Amount | None,
         ownership: Ownership,
         owner: Member | None,
+        *,
+        change: AmountChange = AmountChange.SET,
+        claim: Ownership = Ownership.UNKNOWN,
+        is_question: bool = False,
     ) -> None:
-        """Add an item by its standard name, if it is not on the list for the same purpose."""
+        """Add an item by its standard name, or change the one that is already on the list.
+
+        The claim is who the item is for in the model's answer, also if the message does not say
+        it. A question such as "do we have milk?" does not mean that the milk is still needed.
+        """
+        self._unclear_amounts = []
+        await self._add(name, amount, ownership, owner, change, claim, is_question)
+        for item in self._unclear_amounts:
+            old = describe_amount(item.quantity, item.unit).replace(",", " from", 1)
+            raise Refused(AMOUNT_NOT_ADDED.format(name=item.name, old=old))
+
+    async def _add(
+        self,
+        name: str,
+        amount: Amount | None,
+        ownership: Ownership,
+        owner: Member | None,
+        change: AmountChange,
+        claim: Ownership,
+        is_question: bool,
+    ) -> None:
         for item in [item for item in self._answered if item.name == name]:
             if not is_on_list(item) and _has_stock_of(item, owner):
                 return  # "found the oil" already says what to do with the oil
             if is_on_list(item) and self._is_same_wish(item, ownership, owner):
-                await self._take_answer(item, amount, ownership, owner)
+                await self._take_answer(item, amount, ownership, owner, change)
                 return  # "still needed, 3 packets"
         if name in self._not_wanted:
             self._refuse_removed(name, ownership, owner)
@@ -219,15 +262,18 @@ class GroceryList:
         same_name = [item for item in self.items if item.name == name]
         for item in same_name:
             if self._is_answer(item, ownership, owner):
-                await self._take_answer(item, amount, ownership, owner)
+                if is_question and waits_for_recent_answer(item):
+                    self._touched.append(item)  # asks if it is still needed again
+                else:
+                    await self._take_answer(item, amount, ownership, owner, change)
                 return
-        for item in same_name:
-            if self._is_repeat(item, ownership, owner):
-                self._change_amount(item, amount)
-                self._already_listed.append(item)
-                if self.is_own_request(item):
-                    self._touched.append(item)  # asks an open question again
-                return
+        repeated = [item for item in same_name if self._is_repeat(item, ownership, owner)]
+        for item in repeated or self._find_corrected(same_name, claim):
+            self._change_amount(item, amount, change)
+            self._already_listed.append(item)
+            if self.is_own_request(item):
+                self._repeated.append(item)
+            return
 
         quantity, unit = amount or (None, None)
         item = CartItem(
@@ -273,19 +319,31 @@ class GroceryList:
         amount: Amount | None,
         ownership: Ownership,
         owner: Member | None,
+        change: AmountChange,
     ) -> None:
-        self._change_amount(item, amount)
+        self._change_amount(item, amount, change)
         if waits_for_recent_answer(item):
             await self.answer_recent(item, still_needed=True)
         is_new = item.ownership == Ownership.UNKNOWN and ownership != Ownership.UNKNOWN
         if is_new and self.can_mark(item):
             await self._set_owner(item, ownership, owner)
 
-    def _change_amount(self, item: CartItem, new: Amount | None) -> None:
+    def _change_amount(self, item: CartItem, new: Amount | None, change: AmountChange) -> None:
         """Use the amount that somebody says when they ask for an item again."""
         old = _amount_of(item)
-        amount = combine_amounts(old, new, is_correction=self.is_own_request(item))
-        if amount != old:
+        if new is None:
+            return
+        if change in (AmountChange.MORE, AmountChange.MORE_WITHOUT_UNIT):
+            amount = add_amounts(old, new, is_unit_said=change == AmountChange.MORE)
+        elif change == AmountChange.UNCLEAR:
+            amount = None
+        else:
+            is_allowed = change == AmountChange.ONLY and self._may_remove(item)
+            is_correction = self.is_own_request(item) or is_allowed
+            amount = combine_amounts(old, new, is_correction)
+        if amount is None:
+            self._unclear_amounts.append(item)
+        elif amount != old:
             item.quantity, item.unit = amount
             self._changed = True
 
@@ -293,6 +351,21 @@ class GroceryList:
         # Two people may each want their own, so an undecided item is only a repeat for its sender.
         is_other_persons = ownership == Ownership.UNKNOWN and not self.is_own_request(item)
         return is_for(item, ownership, owner) and not is_other_persons
+
+    def _find_corrected(self, same_name: list[CartItem], claim: Ownership) -> list[CartItem]:
+        """Return the one item that the sender means with "make it 2 milk", if there is only one.
+
+        The message does not say who it is for. So the sender's own earlier request decides, and
+        nobody has to answer again. An item that this same message has just added does not count.
+        """
+        own = [
+            item
+            for item in same_name
+            if self.is_own_request(item) and item.request is not self.new_request
+        ]
+        if len(own) != 1 or claim == Ownership.PERSONAL:
+            return []
+        return own if claim in (Ownership.UNKNOWN, own[0].ownership) else []
 
     async def _get_new_request(self) -> Request:
         if self.new_request is None:
@@ -351,13 +424,19 @@ class GroceryList:
     # --- Removing ---
 
     async def remove(
-        self, name: str, ownership: Ownership, owner: Member | None, is_clear: bool
+        self,
+        name: str,
+        ownership: Ownership,
+        owner: Member | None,
+        is_clear: bool,
+        words: str = "",
     ) -> None:
         """Take an item off the list, or raise Refused with the question which one is meant.
 
         Ownership and owner are what the message says about the item, or unknown. If it says
-        something that code could not confirm, it is not clear. This must run before the message
-        adds anything, because a message cannot add what it removes.
+        something that code could not confirm, it is not clear. The words are those of the message
+        that ask for this. This must run before the message adds anything, because a message cannot
+        add what it removes.
         """
         key = normalize_item_name(name)
         self._not_wanted.add(key)
@@ -376,6 +455,9 @@ class GroceryList:
             items = " or ".join(describe_whose(item) for item in (chosen or similar)[:MAX_CHOICES])
             raise Refused(WHICH_ONE.format(items=items))
         [item] = chosen
+        if ownership == Ownership.UNKNOWN and not exact and not _is_meant(item, name, words):
+            text = DO_YOU_MEAN.format(name=name, item=describe_whose(item), full_name=item.name)
+            raise Refused(text)
         if is_on_list(item):  # or this same message has already taken it off
             await self._take_off(item)
 
@@ -448,12 +530,24 @@ class GroceryList:
         request = items[0].request
         self._require_flatmate()
         self._require_answer_from(who_answers_owner(request))
-        unclear = [item for item in items if waits_for_owner(item)]
+        unclear = self._list_unclear(request)
         if not unclear:
             raise Refused(ALREADY_ANSWERED)
         if request.owner_question != number:
             raise Refused(NEWER_QUESTION)
         return unclear
+
+    def _list_unclear(self, request: Request) -> list[CartItem]:
+        """Return everything that one "common or personal?" question to this person is about."""
+        requests = self._requests_with(request)
+        return [item for item in self.items if waits_for_owner(item) and item.request in requests]
+
+    def _requests_with(self, request: Request) -> list[Request]:
+        return [request]
+
+    def is_asked_for_owner(self, item: CartItem) -> bool:
+        """Check if this person was asked if this item is common or personal."""
+        return waits_for_owner(item) and self.is_own_request(item) and self.can_mark(item)
 
     async def answer_owner(self, request_id: int, number: int, owner: Member | None) -> None:
         """Save the answer for all items in the question. No owner means common."""
@@ -596,6 +690,8 @@ class GroceryList:
         """
         if self._changed and not self.cart.is_posted:
             self._touched = self.items  # also ask what Telegram refused before
+        if self.new_request is None:  # else the message was not about these
+            self._touched = [*self._touched, *self._repeated]
         questions = self._next_questions()
         # A question also brings back a list that the group has not seen completely.
         must_post = self._changed or bool(questions and not self.cart.is_posted)
@@ -627,6 +723,7 @@ class GroceryList:
 
     def _next_questions(self) -> list[Question]:
         questions = []
+        asked_requests: list[Request] = []  # each person gets one "common or personal?"
         requests = {item.request_id: item.request for item in self._touched}
         for request in requests.values():
             touched = [item for item in self._touched if item.request is request]
@@ -635,9 +732,12 @@ class GroceryList:
                 asked = [item for item in items if waits_for_recent_answer(item)]
                 person = who_answers_recent(request)
                 questions.append(Question(QuestionKind.RECENT, request, asked, person, 0))
-            if any(waits_for_owner(item) for item in touched):
-                request.owner_question += 1
-                unclear = [item for item in items if waits_for_owner(item)]
+            if request not in asked_requests and any(map(waits_for_owner, touched)):
+                together = self._requests_with(request)
+                asked_requests += together
+                for one in together:
+                    one.owner_question += 1  # so the buttons of older questions do not count
+                unclear = self._list_unclear(request)
                 person = who_answers_owner(request)
                 questions.append(
                     Question(QuestionKind.OWNER, request, unclear, person, request.owner_question)
@@ -647,6 +747,17 @@ class GroceryList:
 
 def _amount_of(item: CartItem) -> Amount | None:
     return None if item.quantity is None else (item.quantity, item.unit)
+
+
+def _is_meant(item: CartItem, name: str, words: str) -> bool:
+    """Check that a shorter name means this item, so "no milk" does not remove milk chocolate.
+
+    "Shampoo" means the dove shampoo. For other names, the message must have one of the words that
+    are only in the full name.
+    """
+    return is_kind_of(item.name, name) or bool(
+        (item_words(item.name) - item_words(name)) & item_words(words)
+    )
 
 
 def _choose_meant(

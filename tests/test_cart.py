@@ -454,6 +454,6 @@ async def test_strangers_and_empty_flats_cannot_try_again(home: FakeTelegram) ->
 
 async def test_long_list_without_prices_fits(home: FakeTelegram) -> None:
     home.app.bot_data["shop"] = ClosedShop()
-    for user, words in ((DIDI, {}), (DEV, FOR_CHARU), (DEV, {})):
+    for user, words in ((DIDI, {}), (DEV, FOR_CHARU), (BELA, {})):
         await ask_for(home, user, *[f"{i} {'x' * 50} {user['id']}" for i in range(12)], **words)
     assert "I cannot reach" in home.last_text
