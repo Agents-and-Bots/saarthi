@@ -575,10 +575,9 @@ async def _open_page(link: str) -> str:
 
 async def test_signing_in_to_a_pretend_zepto(server: ZeptoServer) -> None:
     sign_in = await ZeptoShop().start_sign_in()
-    assert urlsplit(sign_in.link).hostname in ("localhost", "127.0.0.1")
-    page = re.search(r"(?i)^location: (\S+)", await _open_page(sign_in.link), re.M)[1]
-    assert page.startswith(f"{ORIGIN}/authorize?")
-    asked = {name: values[0] for name, values in parse_qs(urlsplit(page).query).items()}
+    assert sign_in.link is not None
+    assert sign_in.link.startswith(f"{ORIGIN}/authorize?")
+    asked = {name: values[0] for name, values in parse_qs(urlsplit(sign_in.link).query).items()}
     assert set(asked["scope"].split()) == set(zepto_login._SETTINGS.scopes)
     assert set(zepto_login.ORDERING_RIGHTS) < set(zepto_login._SETTINGS.scopes)
     assert not sign_in.task.done()

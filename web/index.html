@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Saarthi</title>
+  <meta name="description" content="Smarter flat groceries, in every Indian language. Powered by Sarvam AI and Zepto MCP on Telegram." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      min-height: 100%;
+      background-color: #FFFFFF;
+      color: #000000;
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+
+    header {
+      width: 100%;
+      border-bottom: 1px solid #000000;
+      padding: 20px 32px;
+    }
+
+    .nav-inner {
+      max-width: 960px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: #000000;
+      text-decoration: none;
+      font-size: 1.0625rem;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+    }
+
+    .nav-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 8px 18px;
+      border: 1px solid #000000;
+      border-radius: 9999px;
+      background-color: #FFFFFF;
+      color: #000000;
+      font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 0.75rem;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      text-decoration: none;
+      transition: background-color 160ms ease, color 160ms ease;
+    }
+
+    .nav-pill:hover {
+      background-color: #000000;
+      color: #FFFFFF;
+    }
+
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 72px 24px 96px;
+    }
+
+    .hero {
+      width: 100%;
+      max-width: 720px;
+      text-align: center;
+    }
+
+    .emblem {
+      margin: 0 auto 28px;
+      display: block;
+    }
+
+    h1 {
+      font-family: "Instrument Serif", Georgia, "Times New Roman", serif;
+      font-size: clamp(2.85rem, 7vw, 4.75rem);
+      font-weight: 400;
+      letter-spacing: -0.025em;
+      line-height: 1.04;
+      margin-bottom: 22px;
+    }
+
+    .lead {
+      font-size: clamp(1.0625rem, 2.2vw, 1.25rem);
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      line-height: 1.55;
+      margin-bottom: 40px;
+    }
+
+    .notice {
+      max-width: 580px;
+      margin: 0 auto 40px;
+      padding: 24px 28px;
+      border: 1px solid #000000;
+      border-radius: 16px;
+      background-color: #FFFFFF;
+      color: #000000;
+      font-size: 0.9375rem;
+      line-height: 1.65;
+      text-align: left;
+    }
+
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px 32px;
+      border: 1px solid #000000;
+      border-radius: 9999px;
+      background-color: #000000;
+      color: #FFFFFF;
+      font-size: 0.9375rem;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      text-decoration: none;
+      transition: background-color 160ms ease, color 160ms ease;
+    }
+
+    .cta:hover {
+      background-color: #FFFFFF;
+      color: #000000;
+    }
+
+    .nav-pill:focus-visible,
+    .cta:focus-visible {
+      outline: 2px solid #000000;
+      outline-offset: 3px;
+    }
+
+    @media (max-width: 540px) {
+      header {
+        padding: 16px 20px;
+      }
+
+      main {
+        padding: 52px 20px 72px;
+      }
+
+      .notice {
+        padding: 20px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-inner">
+      <a class="brand" href="/">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.5" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5" />
+          <path d="M12 2.5V21.5M2.5 12H21.5M5.3 5.3L18.7 18.7M18.7 5.3L5.3 18.7" />
+        </svg>
+        Saarthi
+      </a>
+      <a class="nav-pill" href="https://github.com/Agents-and-Bots/saarthi" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <svg class="emblem" width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="#000000" stroke-width="1.25" aria-hidden="true">
+        <path d="M18 2L21.5 14.5L34 18L21.5 21.5L18 34L14.5 21.5L2 18L14.5 14.5L18 2Z" />
+        <circle cx="18" cy="18" r="3" />
+      </svg>
+      <h1>Smarter flat groceries, in every Indian language.</h1>
+      <p class="lead">Powered by Sarvam AI and Zepto MCP on Telegram.</p>
+      <p class="notice">Hosted MCP requires personal Zepto authentication. The Zepto sign-in link works only for your own phone number, and external visitors cannot join our private test Telegram group.</p>
+      <a class="cta" href="https://github.com/Agents-and-Bots/saarthi" target="_blank" rel="noopener noreferrer">Run Locally</a>
+    </section>
+  </main>
+</body>
+</html>

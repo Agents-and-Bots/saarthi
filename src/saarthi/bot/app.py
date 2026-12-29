@@ -129,6 +129,7 @@ def add_handlers(app: Application) -> None:
         "brands": flatmates.brands_command,
         "cook": cook.cook_command,
         "connect": accounts.connect,
+        "finishconnect": accounts.finish_connect,
         "disconnect": accounts.disconnect_command,
         "buyer": buyer.buyer_command,
         "balance": settling.balance_command,
@@ -147,6 +148,12 @@ def add_handlers(app: Application) -> None:
     # Commands are never sent to Sarvam, not even ones Saarthi does not know.
     text = filters.TEXT & ~filters.COMMAND
     both = in_group | in_private
+    app.add_handler(
+        MessageHandler(
+            in_private & text & accounts.CALLBACK_MESSAGE_FILTER,
+            accounts.private_callback_received,
+        )
+    )
     app.add_handler(MessageHandler(both & text, requests.text_received))
     app.add_handler(MessageHandler(both & filters.VOICE, requests.voice_received))
 
@@ -154,6 +161,7 @@ def add_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("start", cook.private_start, in_private))
     app.add_handler(CommandHandler("stock", lists.stock_command, in_private))
     app.add_handler(CommandHandler("reset", reset.reset_command, in_private))
+    app.add_handler(CommandHandler("finishconnect", accounts.finish_connect, in_private))
     anything_else = in_private & ~filters.StatusUpdate.ALL
     app.add_handler(MessageHandler(anything_else, cook.private_message))
 

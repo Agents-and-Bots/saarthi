@@ -68,6 +68,7 @@ The bread is marked `not_said`, so code makes sure Saarthi asks whether it is co
 - **Follow-ups:** with each message, Sarvam also gets the last few messages of the same chat, so it understands *"make it 2"*. Only the newest message can cause an action. See [How the agent remembers](architecture.md#how-the-agent-remembers).
 - **Amounts:** if a message gives no amount, code chooses the pack size for the flat. The agent must not guess.
 - **Speed:** Sarvam-105B can "think" before it answers. In our trials, this took up to 18 seconds and sometimes cut off the answer. We turn it off, and an answer now takes about half a second.
+- **CoT & prompt-reflection guard:** Even with thinking turned off, Sarvam-105B can occasionally leak `<think>`/`<thought>` tags, internal tool/schema names (`add_items`, `remove_item`, `mark_item`, `answer_recent_check`, `amount_words`, `owner_words`, `do_not_buy`, `not_said`), or meta-reasoning monologue. `saarthi.agent.guards` strips thinking blocks and rejects leaked reasoning across `reply`, `write_answer`, and `put_in_words` so internal thoughts never reach chat.
 - **Cut-off answers:** if an answer is incomplete, Saarthi treats it as an error and says so. In normal group chat it says this only once, until it can read a message again. Otherwise an error would follow every message there. The cook, and anyone who tags Saarthi, always hear it.
 - **If Sarvam does not answer:** Saarthi says so in the group and asks the person to try again. Nothing is ordered.
 
