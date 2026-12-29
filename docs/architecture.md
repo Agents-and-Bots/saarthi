@@ -201,6 +201,8 @@ Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` 
 - After every message, the items, the open questions and the answers are saved in Saarthi's own database. This is the only record.
 - For each new message, the agent gets a fresh summary from the database: who lives in the flat, what is on the list and which questions are open. It does not keep old chat messages.
 - Waiting is safe. While Saarthi waits for an answer, nothing is running. If Saarthi restarts, it continues from what is saved.
+- If Telegram refuses a message, Saarthi sends it again later. Only the refused question is repeated, not the ones that arrived.
+- If Telegram takes a message but answers too late, Saarthi does not send it again, because the group would see it twice. Payment links, sign-in links, news about an order that needs action, and the split are the exceptions: for them, twice is better than never.
 - A message is saved completely or not at all. If something fails halfway, nothing changes.
 - Each request has a limit on how many tools it can use, so the agent cannot run forever.
 - LangSmith, an online service that can record an agent's messages, stays switched off to protect the flat's privacy.

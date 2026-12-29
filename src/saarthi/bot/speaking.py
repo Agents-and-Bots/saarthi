@@ -13,7 +13,6 @@ from telegram import (
     Chat,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
-    Message,
     MessageEntity,
     ReplyParameters,
 )
@@ -35,6 +34,7 @@ from saarthi.bot.telegram_tools import (
     continue_after_refusal,
     is_blocked,
     join_short,
+    may_have_arrived,
     tag_person,
 )
 from saarthi.bot.typing import show_typing_in_group
@@ -61,6 +61,7 @@ from saarthi.shops import AddressMissing, LoginExpired, Shop
 logger = logging.getLogger(__name__)
 
 MAX_ITEMS_LENGTH = 1000
+UNKNOWN_ID = 0  # of a message that Telegram probably sent, but did not confirm in time
 # For a preview, Telegram would open the link itself. Sign-in and payment links are only for people.
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 NO_PRICES = (
@@ -241,25 +242,28 @@ class Speaker:
             with continue_after_refusal():
                 await self.bot.edit_message_reply_markup(self.chat.id, old_id, reply_markup=None)
 
-    async def post(self, drafts: list[Draft], reply_to: int | None = None) -> bool:
+    async def post(
+        self, drafts: list[Draft], reply_to: int | None = None, *, must_arrive: bool = False
+    ) -> bool:
         """Send a text that may need more than one message. Return False if a part was refused."""
-        _, is_complete = await self._send_all(drafts, reply_to)
+        _, is_complete = await self._send_all(drafts, reply_to, must_arrive)
         return is_complete
 
     async def _send_all(
-        self, drafts: list[Draft], reply_to: int | None = None
+        self, drafts: list[Draft], reply_to: int | None = None, must_arrive: bool = False
     ) -> tuple[list[int], bool]:
         """Return the IDs of the messages with buttons, and whether everything was sent."""
         ids = []
         for draft in drafts:
             buttons = InlineKeyboardMarkup.from_column(draft.buttons) if draft.buttons else None
-            message = await self._send(draft.text, draft.tags, buttons, reply_to)
-            if message is None:
-                message = await self._send(draft.text, draft.tags, buttons, reply_to)
-            if message is None:
+            sending = (draft.text, draft.tags, buttons, reply_to, must_arrive)
+            message_id = await self._send(*sending)
+            if message_id is None:
+                message_id = await self._send(*sending)
+            if message_id is None:
                 return ids, False
-            if buttons:
-                ids.append(message.message_id)
+            if buttons and message_id != UNKNOWN_ID:
+                ids.append(message_id)
         return ids, True
 
     async def _say_not_complete(self, cart_id: int) -> None:
@@ -285,7 +289,12 @@ class Speaker:
         return await self.tell(person, words, buttons)
 
     async def tell(
-        self, person: Person, words: str, buttons: InlineKeyboardMarkup | None = None
+        self,
+        person: Person,
+        words: str,
+        buttons: InlineKeyboardMarkup | None = None,
+        *,
+        must_arrive: bool = False,
     ) -> bool:
         """Send exactly these words. A flatmate is tagged in the group.
 
@@ -296,7 +305,7 @@ class Speaker:
         if isinstance(person, Cook):
             return await self._write_to_cook(person, text, buttons)
         tags = [tag_person(person.telegram_user_id, person.name)]
-        return await self._send(text, tags, buttons) is not None
+        return await self._send(text, tags, buttons, must_arrive=must_arrive) is not None
 
     async def answer(self, person: Person, text: str, message_id: int) -> bool:
         """Reply to a question with exactly these words. The cook can also listen to them."""
@@ -331,6 +340,8 @@ class Speaker:
             await self._write_privately(cook.telegram_user_id, text, buttons, reply_to)
         except TelegramError as error:
             logger.warning("Telegram refused a private message: %s", type(error).__name__)
+            if may_have_arrived(error):
+                return True
             if is_blocked(error):
                 await self._say_cook_is_unreachable(cook)
                 return True
@@ -390,8 +401,9 @@ class Speaker:
             await self._write_privately(news.telegram_user_id, words)
         except TelegramError as error:
             logger.warning("Telegram refused a private message: %s", type(error).__name__)
-            self.was_refused = not is_blocked(error)
-            return is_blocked(error)
+            is_done = is_blocked(error) or may_have_arrived(error)
+            self.was_refused = not is_done
+            return is_done
         return True
 
     async def announce(
@@ -409,15 +421,26 @@ class Speaker:
         tags: list[MessageEntity] | None = None,
         buttons: InlineKeyboardMarkup | None = None,
         reply_to: int | None = None,
-    ) -> Message | None:
-        with continue_after_refusal():
-            return await self.chat.send_message(
+        must_arrive: bool = False,
+    ) -> int | None:
+        """Return the ID of the message, or None if it must be sent again.
+
+        After a timeout, the message was probably sent, so it counts as sent. But some messages are
+        worse to lose than to see twice, such as a payment link. They must arrive.
+        """
+        try:
+            message = await self.chat.send_message(
                 text,
                 entities=tags,
                 reply_markup=buttons,
                 link_preview_options=NO_PREVIEW,
                 reply_parameters=_reply_to(reply_to),
             )
+            return message.message_id
+        except TelegramError as error:
+            logger.warning("Telegram did not confirm a message: %s", type(error).__name__)
+            if may_have_arrived(error) and not must_arrive:
+                return UNKNOWN_ID
         self.was_refused = True
         return None
 

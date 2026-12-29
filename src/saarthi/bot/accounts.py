@@ -130,8 +130,10 @@ async def _sign_in(speaker: Speaker, app: Application, member: Member) -> None:
         await _save_login(speaker, member, await sign_in.task)
         return
     await _set_signing_in(member, True)
-    sent = await speaker.tell(member, LINK.format(shop=shop.name, link=sign_in.link))
-    if not sent:
+    text = LINK.format(shop=shop.name, link=sign_in.link)
+    # If Telegram did not confirm the link, it is sent once more, and it works in both messages.
+    is_sent = await speaker.tell(member, text, must_arrive=True) or await speaker.tell(member, text)
+    if not is_sent:
         sign_in.task.cancel()
         await asyncio.gather(sign_in.task, return_exceptions=True)
         await _set_signing_in(member, False)

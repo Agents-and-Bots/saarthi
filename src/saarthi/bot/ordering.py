@@ -310,7 +310,7 @@ async def _post_split(speaker: Speaker, order: Order) -> bool:
         drafts = await write_split(session, order)
         tries = await OrderRepository(session).list_for_cart(order.cart_id)
         paid_twice = await OrderRepository(session).list_bought_twice(order)
-    if not await speaker.post(drafts):
+    if not await speaker.post(drafts, must_arrive=True):
         return False
     warnings = []
     if any(one.stage in IN_PAYMENT for one in tries):
@@ -321,7 +321,7 @@ async def _post_split(speaker: Speaker, order: Order) -> bool:
             f"these items were paid twice: {names}. You can cancel one of the orders at the shop."
         )
     if warnings and not order.is_split_posted:
-        if not await speaker.tell(order.buyer, "\n".join(warnings)):
+        if not await speaker.tell(order.buyer, "\n".join(warnings), must_arrive=True):
             return False
     async with get_session_factory().begin() as session:
         await OrderRepository(session).set_split_posted(order)
@@ -350,7 +350,8 @@ async def _post_stage(speaker: Speaker, order: Order) -> bool:
     needs_login = order.may_still_be_paid and await _has_expired_login(order)
     if needs_login:
         text += SIGN_IN_AGAIN.format(shop=speaker.shop.name)
-    return await speaker.tell(order.buyer, text, order_buttons(order.id, can_retry, needs_login))
+    buttons = order_buttons(order.id, can_retry, needs_login)
+    return await speaker.tell(order.buyer, text, buttons, must_arrive=True)
 
 
 async def _has_expired_login(order: Order) -> bool:

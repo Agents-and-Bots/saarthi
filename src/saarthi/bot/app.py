@@ -48,6 +48,8 @@ logger = logging.getLogger(__name__)
 # Always sent to Telegram: without a list, Telegram keeps using the list from an earlier run.
 ALLOWED_UPDATES = [Update.MESSAGE, Update.CALLBACK_QUERY, Update.MY_CHAT_MEMBER]
 
+TELEGRAM_SECONDS = 20
+
 OLD_BUTTON = "Sorry, this button does not work any more."
 
 
@@ -60,6 +62,11 @@ def build_telegram_application(settings: Settings) -> Application:
         Application.builder()
         .token(token)
         .concurrent_updates(ChatProcessor())
+        # A slow answer from Telegram is not a failure. The library waits only 5 seconds.
+        .connect_timeout(10)
+        .read_timeout(TELEGRAM_SECONDS)
+        .write_timeout(TELEGRAM_SECONDS)
+        .pool_timeout(10)
         .post_init(start_work)
         .post_stop(stop_work)
         .build()
