@@ -7,6 +7,8 @@ Saarthi is a Telegram bot for shared flats. The cook and the flatmates ask for g
 This document describes the implemented architecture. The money rules are explained with examples in [Splits, Weekly Buyer & Settlement](splits-and-settlement.md).
 
 > **Practice shop:** for development and tests, Saarthi has a practice shop with sample products, fees and payments. It never contacts a real shop. The cart always says when the practice shop is used.
+>
+> **Landing page:** the static landing page lives in [`web/`](../web/index.html) and is deployed at [saarthi-five-beta.vercel.app](https://saarthi-five-beta.vercel.app).
 
 > **Dual-shop MCP with graceful fallback:** When `SHOP=zepto` and `SWIGGY_MCP_ENABLED=true`, Saarthi queries **Swiggy Instamart MCP** (`https://mcp.swiggy.com/im`) concurrently alongside **Zepto MCP**. If Swiggy fails or times out (including post-auth HTTP 403), Saarthi informs the group in one concise line (*"Swiggy Instamart didn't respond, so I've prepared the cart with Zepto."*) and completes the cart cleanly via Zepto MCP. Real orders at Zepto are [switched off by default](#ordering-from-zepto).
 
@@ -180,6 +182,8 @@ If a check fails, the amount stays empty, or Saarthi asks who the item is for. C
 **Code decides when to ask a question**, so the agent cannot forget one. Sarvam only writes the words of the question, in the person's language.
 
 **The agent has no tool for placing orders, paying, changing splits or changing the buyer.** Even if a message tricks the agent, it cannot spend money.
+
+**Chain-of-thought and prompt-reflection guard.** Every user-facing text returned by Sarvam-105B (`reply`, `write_answer` and `put_in_words`) passes through `saarthi.agent.guards`: `<think>`/`<thought>` blocks are stripped, and any text containing internal tool/schema names (`add_items`, `remove_item`, `mark_item`, `answer_recent_check`, `amount_words`, `owner_words`, `do_not_buy`, `not_said`) or meta-reasoning monologue is rejected instead of sent to the chat.
 
 ### Answering when tagged
 
@@ -657,7 +661,7 @@ Saarthi still answers each person in their own language. The words are translate
 2. **No order without the buyer's yes.** Saarthi checks the Telegram ID of the person who tapped the button, not just the button itself.
 3. **Shop logins are protected.** They are encrypted, never written to logs, and used only while their owner is the buyer.
 4. **No secrets in the group.** Passwords and one-time codes are typed only on the shop's own page, never in chat.
-5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it.
+5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it. For **Phone-Direct Zepto `/connect`**, a flatmate can open the sign-in link on their phone, complete phone + OTP login, copy the final `http://localhost:8787/callback?...` URL from the phone browser address bar, and send it privately to Saarthi (or via `/finishconnect <url>`). On the computer running Saarthi, the callback still completes automatically with 0 clicks.
 6. **Saarthi never holds money.** The buyer pays the shop, and flatmates pay each other directly.
 7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group, with the name of the flatmate who approved or corrected a split.
 8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. When somebody tags Saarthi, it also sends the facts about the flat that are needed for the answer, such as names, the list and who owes what. It says so when it joins the group and when a cook opens the private chat. Forwarded messages and messages from people who have not joined are not sent. Messages are not saved, only the grocery items from them. Up to 12 recent messages of each chat stay in memory for up to 60 minutes and are sent to Sarvam again with the next message, so that it understands short answers. See [How the agent remembers](#how-the-agent-remembers).

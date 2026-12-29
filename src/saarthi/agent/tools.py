@@ -10,6 +10,7 @@ from enum import StrEnum
 from functools import partial
 from typing import Any
 
+from saarthi.agent.guards import looks_like_reasoning, strip_thinking
 from saarthi.agent.ownership import find_flatmates, read_ownership
 from saarthi.agent.quotes import find_quote, read_amount, read_item_name, read_text
 from saarthi.agent.request_words import is_question, is_wanted, read_amount_change
@@ -537,8 +538,12 @@ def _reply(turn: Turn, arguments: dict[str, Any]) -> Steps:
 
 
 def _read_question(turn: Turn, arguments: dict[str, Any]) -> str | None:
-    text = read_text(arguments.get("text"), MAX_REPLY_LENGTH)
-    is_repeated = text and text.casefold() == " ".join(turn.message.split()).casefold()
+    raw = arguments.get("text")
+    cleaned = strip_thinking(raw) if isinstance(raw, str) else raw
+    text = read_text(cleaned, MAX_REPLY_LENGTH)
+    if text is None or looks_like_reasoning(text):
+        return None
+    is_repeated = text.casefold() == " ".join(turn.message.split()).casefold()
     return None if is_repeated else text
 
 

@@ -6,6 +6,8 @@ Your flatmates and Saarthi share one Telegram group. The cook is not in the grou
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
+**Landing page:** [saarthi-five-beta.vercel.app](https://saarthi-five-beta.vercel.app) (static source in [`web/`](web/index.html)).
+
 > **Status:** Working hackathon build. Includes Telegram group + private cook chat, LangGraph + Sarvam-105B agent, Saaras v4 ASR + Bulbul v4 Flash cook voice notes, common/personal stock & splits, weekly buyer rotation, Sunday settlement, fee-avoidance staples, **Swiggy Instamart MCP** queried alongside **Zepto MCP** with automatic one-line fallback to Zepto, and Zepto MCP payment-link checkout with payment verification. See [Known Limits](#known-limits).
 
 ---
@@ -160,6 +162,7 @@ See `.env.example` for the full template:
 | `SHOP` | `practice` | `"practice"` (sample products/prices) or `"zepto"` (Zepto MCP + Swiggy Instamart MCP) |
 | `REAL_ORDERS` | `false` | `true` lets the buyer place **real Zepto orders that cost real money**. With `false`, Saarthi only fills a cart and shows the real total |
 | `SHOP_LOGIN_KEY` | *(empty)* | Fernet key encrypting shop logins in SQLite (falls back to macOS Keychain if empty) |
+| `ZEPTO_REDIRECT_URI` | `http://localhost:8787/callback` | OAuth callback URL for Zepto `/connect` (automatic locally; copy/paste via DM or `/finishconnect` on a phone) |
 | `SWIGGY_MCP_ENABLED` | `true` | Query Swiggy Instamart MCP alongside Zepto when `SHOP=zepto` |
 | `SWIGGY_MCP_URL` | `https://mcp.swiggy.com/im` | Swiggy Instamart Streamable HTTP MCP endpoint |
 | `SWIGGY_MCP_TOKEN` | *(empty)* | Optional bearer token for Swiggy Instamart MCP (OAuth 2.1 + PKCE is also supported) |
@@ -187,7 +190,10 @@ With Zepto:
 
 Each flatmate sends `/connect`, signs in on the shop's own page, says in the group that this is the right account, and chooses the flat's address. The group only sees the first name of the account's owner. The practice shop needs no sign-in.
 
-- **For Zepto, open the sign-in link in a browser on the computer that runs Saarthi.** Zepto sends the browser back to `http://localhost:8787/callback`, and only that computer can receive it. The link works once, for 3 minutes. Only one person can sign in at a time.
+- **Phone-Direct Zepto `/connect` (works on any phone or computer):**
+  - **On your phone:** open the `/connect` link on your phone, sign in with phone + OTP, copy the final `http://localhost:8787/callback?...` URL from the phone browser address bar (the page will not load on the phone — that is expected), and send it privately to Saarthi in a direct message (or via `/finishconnect <url>`).
+  - **On the computer running Saarthi:** still works automatically with 0 clicks as soon as Zepto redirects to `http://localhost:8787/callback`.
+  - The link works once, for 3 minutes. Only one person can sign in at a time.
 - **A Zepto login from an older version can only search.** Saarthi then asks its owner to tap **Connect** and sign in again, because a login must now also allow carts and orders.
 - Logins are encrypted with `SHOP_LOGIN_KEY`. If you lose the key, everyone must connect again.
 - On a Mac, the key can be in the Keychain instead. Leave `SHOP_LOGIN_KEY` empty, and paste the key when this command asks for it: `security add-generic-password -a saarthi -s saarthi-database-key -w`
@@ -277,7 +283,8 @@ If you ask for the same item again with another amount, the new amount counts. I
 | :--- | :--- | :--- |
 | `/start` | In the group: sets up the flat and shows the **Join** button. In the private chat: the cook can change their language. | Everyone in the group, and the cook |
 | `/brands Amul, Tata` | Saves your preferred brands | Flatmates |
-| `/connect` | Connects your shop account, or changes the flat's address | Flatmates |
+| `/connect` | Connects your shop account (automatically on the host computer, or by sending the callback URL privately from your phone), or changes the flat's address | Flatmates |
+| `/finishconnect <url>` | Completes a phone-direct Zepto `/connect` sign-in in private chat by pasting the `http://localhost:8787/callback?...` URL | Flatmates (private chat) |
 | `/disconnect` | Deletes your login from Saarthi | Flatmates |
 | `/buyer` | Shows this week's buyer and the next turns, with a button to change the buyer | Everyone. Only flatmates can change the buyer. |
 | `/balance` | Shows who owes what, the open payments and the newest orders, and posts the splits that wait for an approval again | Everyone. Only flatmates can approve or change a split, and only the payer and the receiver can tap the buttons of a payment. |
@@ -314,6 +321,7 @@ src/saarthi/
 │   ├── request_words.py # Reads "more", "only" and questions in the quoted words
 │   ├── quotes.py     # Checks the model's words against the real message
 │   ├── answering.py  # Answers a question when Saarthi is tagged, and checks the amounts
+│   ├── guards.py     # Strips <think>/<thought> tags and blocks leaked reasoning/tool names
 │   ├── ownership.py  # Decides who an item is for, unless the quoted words disagree
 │   ├── run.py        # Runs the agent for one message and saves the result
 │   └── wording.py    # Puts Saarthi's questions into a person's language
@@ -336,6 +344,10 @@ src/saarthi/
 │   ├── offer.py      # Prices the cart and finds an extra item that avoids a fee
 │   └── reprice.py    # Reads the list, asks the shop and saves the prices
 └── sarvam/           # Sarvam AI connection: chat model, speech to text, text to speech
+
+web/                  # Static landing page deployed at https://saarthi-five-beta.vercel.app
+├── index.html
+└── vercel.json
 ```
 
 ### Known Limits
