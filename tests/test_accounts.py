@@ -102,7 +102,9 @@ async def test_connect_with_a_link(flat: FakeTelegram, shop: LinkShop) -> None:
     await flat.write(BELA, "/connect")
     [message] = flat.sent
     assert message["text"].startswith(f"Bela, please sign in to Practice shop here: {LINK}\n")
-    assert "only in a browser on the computer that runs Saarthi" in message["text"]
+    assert "On the computer running Saarthi" in message["text"]
+    assert "On your phone" in message["text"]
+    assert "/finishconnect" in message["text"]
     assert "3 minutes" in message["text"]
     assert message["link_preview_options"] == {"is_disabled": True}
     assert flat.last_tagged == ["Bela"]

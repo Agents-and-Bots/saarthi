@@ -93,10 +93,12 @@ class ZeptoShop:
         cart_locks: WeakValueDictionary[str, asyncio.Lock] | None = None,
         *,
         can_order: bool = False,
+        redirect_uri: str | None = None,
     ) -> None:
         self.can_order = can_order  # real orders cost real money, so they must be switched on
         self._account = account
         self._connect = connect
+        self._redirect_uri = redirect_uri
         # Zepto keeps one cart per account, so lock per account rather than globally across flats.
         self._cart_locks: WeakValueDictionary[str, asyncio.Lock] = (
             cart_locks if cart_locks is not None else WeakValueDictionary()
@@ -115,13 +117,26 @@ class ZeptoShop:
 
     def for_account(self, account: Account | None) -> "ZeptoShop":
         return ZeptoShop(
-            account, self._connect, cart_locks=self._cart_locks, can_order=self.can_order
+            account,
+            self._connect,
+            cart_locks=self._cart_locks,
+            can_order=self.can_order,
+            redirect_uri=self._redirect_uri,
         )
 
     # --- Accounts ---
 
     async def start_sign_in(self) -> SignIn:
-        link, task = await start_zepto_sign_in()
+        started = (
+            await start_zepto_sign_in(redirect_uri=self._redirect_uri)
+            if self._redirect_uri is not None
+            else await start_zepto_sign_in()
+        )
+        if len(started) == 3:
+            link, task, submit_callback = started
+        else:
+            link, task = started
+            submit_callback = None
 
         async def finish() -> SignedIn:
             try:
@@ -143,7 +158,7 @@ class ZeptoShop:
 
         outer.add_done_callback(_cancel_inner)
         task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
-        return SignIn(link, outer)
+        return SignIn(link, outer, submit_callback=submit_callback)
 
     async def _describe(self, store: InMemoryOAuthStore) -> str:
         """Say which account this is, with only the first name of its owner, or say nothing."""
