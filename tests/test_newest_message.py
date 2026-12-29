@@ -11,8 +11,9 @@ from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE
 from saarthi.db.models import CartItem
 from saarthi.domain.amounts import add_amounts
 from saarthi.domain.inventory import is_kind_of
+from saarthi.grocery_list import NEWER_QUESTION
 from tests.fake_sarvam import add, item
-from tests.fake_telegram import BELA, DEV, DIDI, FakeTelegram
+from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, FakeTelegram
 from tests.helpers import ask_for, buy_recently, item_states, listed, rows
 
 COMMON = {"ownership": "common", "owner_words": "for everyone"}
@@ -441,3 +442,41 @@ async def test_a_word_of_the_full_name_is_enough(home: FakeTelegram) -> None:
 )
 def test_shorter_names(listed_item: str, name: str, expected: bool) -> None:
     assert is_kind_of(listed_item, name) == expected
+
+
+# --- 9. One question for each person ---
+
+
+async def test_one_question_for_the_items_of_several_messages(home: FakeTelegram) -> None:
+    await ask_for(home, DEV, "milk")
+    await ask_for(home, BELA, "soap")
+    await ask_for(home, DEV, "eggs")
+    questions = [text for text in home.texts_since(0) if "or personal?" in text]
+    assert [text.split("? ")[-1] for text in questions if "whole flat" in text] == [
+        "milk",
+        "soap",
+        "milk, egg",
+    ]
+    await home.tap_label(DEV, "Common", nth=0)
+    assert home.last_answer == NEWER_QUESTION
+    await home.tap_label(BELA, "Common", nth=2)
+    assert "Sorry, " in home.last_answer
+    await home.tap_label(DEV, "Common")
+    assert await _list() == ["milk (common)", "soap (unknown)", "egg (common)"]
+
+
+async def test_old_buttons_never_answer_for_newer_items(home: FakeTelegram) -> None:
+    await ask_for(home, DEV, "milk")
+    await home.tap_label(DEV, "Common")
+    await ask_for(home, DEV, "eggs")
+    await home.tap_label(DEV, "Mine", nth=0)
+    assert home.last_answer == NEWER_QUESTION
+    assert await _list() == ["milk (common)", "egg (unknown)"]
+
+
+async def test_the_cooks_items_keep_their_own_questions(home: FakeTelegram) -> None:
+    for name in ("soap", "shampoo"):
+        await ask_for(home, DIDI, name, **FOR_CHARU)
+        await home.tap_label(CHARU, "Not mine")
+    await home.tap_label(AMAN, "Common")
+    assert await _list() == ["soap (unknown)", "shampoo (common)"]

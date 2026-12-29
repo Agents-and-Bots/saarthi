@@ -543,7 +543,17 @@ class GroceryList:
         return [item for item in self.items if waits_for_owner(item) and item.request in requests]
 
     def _requests_with(self, request: Request) -> list[Request]:
-        return [request]
+        """Return this request, and the others whose questions go to the same person.
+
+        Any flatmate can answer for the cook, so there each request keeps its own question.
+        """
+        person = who_answers_owner(request)
+        requests = dict.fromkeys(item.request for item in self.all_items)
+        return [
+            other
+            for other in requests
+            if other is request or is_same_person(who_answers_owner(other), person)
+        ]
 
     def is_asked_for_owner(self, item: CartItem) -> bool:
         """Check if this person was asked if this item is common or personal."""
