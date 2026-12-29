@@ -14,11 +14,18 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from saarthi.agent.answering import has_only_known_amounts, names_money, write_answer
-from saarthi.agent.run import read_message
+from saarthi.agent.conversation import Conversation, Line, conversation_of
+from saarthi.agent.run import AgentResult, read_message
 from saarthi.agent.wording import put_in_words
 from saarthi.bot.access import Refused, is_private, require_person
 from saarthi.bot.cook_news import save_cook_news
 from saarthi.bot.facts import collect_facts
+from saarthi.bot.remembering import (
+    describe_changes,
+    find_replied_to,
+    remember_person,
+    remember_saarthi,
+)
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.tagging import is_tagged, without_tags
 from saarthi.bot.telegram_tools import that_fit
@@ -58,6 +65,7 @@ MAY_HAVE_MISSED = (
     "again what is missing."
 )
 NO_MONEY_HERE = "I cannot say anything about prices or money here. Please ask one of the flatmates."
+WHICH_ITEM = "I am not sure which item you mean. Could you please write its name?"
 NOT_ANSWERED_NOW = "I could not answer your question. Please try again in a few minutes."
 ANONYMOUS = (
     "Telegram does not tell me who you are, because you write as an anonymous group admin. "
@@ -119,6 +127,9 @@ class _Sender:
     household: Household
     speaker: Speaker
     must_answer: bool  # also if the message has no request
+    conversation: Conversation  # of the chat where the message was written
+    earlier: list[Line]  # what was said there before this message
+    replied_to: Line | None  # the message that this one replies to
 
 
 async def _find_sender(update: Update, context: ContextTypes.DEFAULT_TYPE) -> _Sender | None:
@@ -144,13 +155,23 @@ async def _find_sender(update: Update, context: ContextTypes.DEFAULT_TYPE) -> _S
         else:
             household = await repo.find_household(chat_id)
             person = await repo.find_flatmate(household.id, user.id) if household else None
-    if person is None:
-        return None
+        if person is None:
+            return None
+        replied_to = await find_replied_to(repo, household.id, update.message, context.bot.id)
     speaker = Speaker.for_flat(context.application, household)
     if is_from_elsewhere:
         await speaker.say(person, FORWARDED)
         return None
-    return _Sender(person, household, speaker, must_answer)
+    conversation = conversation_of(context.bot_data, chat_id)
+    return _Sender(
+        person,
+        household,
+        speaker,
+        must_answer,
+        conversation,
+        conversation.recent(),
+        replied_to,
+    )
 
 
 def _is_anonymous_admin(update: Update) -> bool:
@@ -164,7 +185,8 @@ async def _read(
 ) -> None:
     """Give a message to the agent, and tell the flat what changed after it is saved.
 
-    If it must be answered, a message without any request is a question to Saarthi.
+    If it must be answered, a message without any request is a question to Saarthi. A message can
+    also have both. Then the request is done first, and one answer is written after it.
     """
     chat, speaker, person = update.effective_chat, sender.speaker, sender.person
 
@@ -176,7 +198,14 @@ async def _read(
 
     try:
         result = await read_message(
-            speaker.chat_model, person, message, show_typing, save_cook_news
+            speaker.chat_model,
+            person,
+            message,
+            show_typing,
+            save_cook_news,
+            sender.earlier,
+            sender.replied_to,
+            sender.must_answer,
         )
     except SarvamUnavailable as error:
         await _say_sarvam_failed(update, context, sender, error)
@@ -185,25 +214,60 @@ async def _read(
         await _say_sarvam_failed(update, context, sender, UnusableAnswer())
         raise  # so that it is logged
     context.chat_data["sarvam_is_down"] = False
+    remember_person(sender.conversation, person, message)  # only now, because it was really read
+    if changes := describe_changes(result.update):
+        remember_saarthi(sender.conversation, f"{changes}.")
     await speaker.post_update(result.update, person)
-    if result.reply and isinstance(person, Cook) and names_money(result.reply):
-        await speaker.say(person, NO_MONEY_HERE)
-    elif result.reply:
-        await speaker.tell(person, result.reply)
+    needs_answer = sender.must_answer and (result.wants_answer or result.did_nothing)
+    if result.reply and not needs_answer:
+        await _ask_back(sender, message, result.reply)
     refusals = that_fit(result.refusals, MAX_REFUSALS_LENGTH)
     if refusals:
         text = " ".join(refusals)
         await speaker.say(person, text[0].lower() + text[1:])
+        remember_saarthi(sender.conversation, text)
     if result.is_incomplete or len(refusals) < len(result.refusals):
         is_cook = isinstance(person, Cook)
         await speaker.say(person, MAY_HAVE_MISSED if is_cook else LIST_MAY_BE_INCOMPLETE)
-    if sender.must_answer and result.did_nothing:
+    if needs_answer:
         await show_typing()
-        await _answer(update, context, sender, message)
+        await _answer(update, context, sender, message, result)
+
+
+async def _ask_back(sender: _Sender, message: str, question: str) -> None:
+    """Send a question that the model wrote, unless it has an amount that nobody has said."""
+    if _has_wrong_money(sender, message, question):
+        fixed = NO_MONEY_HERE if isinstance(sender.person, Cook) else WHICH_ITEM
+        logger.warning("A question had an amount of money")
+        await sender.speaker.say(sender.person, fixed)
+        remember_saarthi(sender.conversation, fixed)
+    else:
+        await sender.speaker.tell(sender.person, question)
+        remember_saarthi(sender.conversation, question)
+
+
+def _has_wrong_money(sender: _Sender, message: str, question: str) -> bool:
+    if isinstance(sender.person, Cook):
+        return names_money(question)
+    return not has_only_known_amounts(question, "", message)
+
+
+def _describe_work(sender: _Sender, message: str, result: AgentResult) -> str:
+    """Return what the message has led to, for the model that writes the answer."""
+    parts = [f"{describe_changes(result.update) or 'Nothing on the list was changed'}."]
+    if result.refusals:
+        parts.append(f"Not done: {' '.join(result.refusals)}")
+    if result.reply and not _has_wrong_money(sender, message, result.reply):
+        parts.append(f"One item is not clear, so your answer must also ask: {result.reply}")
+    return " ".join(parts)
 
 
 async def _answer(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, sender: _Sender, question: str
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    sender: _Sender,
+    question: str,
+    result: AgentResult,
 ) -> None:
     """Let Sarvam answer with facts about the flat. No database is open while it writes."""
     speaker, person = sender.speaker, sender.person
@@ -213,15 +277,30 @@ async def _answer(
     except Exception as error:  # somebody who tagged Saarthi always hears something
         logger.error("The facts for an answer failed: %s", type(error).__name__)
         await _say_fixed(update, sender, NOT_ANSWERED_NOW)
+        remember_saarthi(sender.conversation, NOT_ANSWERED_NOW)
         return
     try:
-        answer = await write_answer(speaker.chat_model, facts.text, person, question)
+        answer = await write_answer(
+            speaker.chat_model,
+            facts.text,
+            person,
+            question,
+            sender.earlier,
+            sender.replied_to,
+            _describe_work(sender, question, result),
+        )
     except SarvamUnavailable as error:
-        await _say_sarvam_failed(update, context, sender, error, unusable_text=NOT_ANSWERED_NOW)
+        remember_saarthi(sender.conversation, NOT_ANSWERED_NOW)
+        # If the message also had a request, that part is saved, so nobody should send it again.
+        down_text = SARVAM_IS_DOWN if result.did_nothing else NOT_ANSWERED_NOW
+        await _say_sarvam_failed(
+            update, context, sender, error, unusable_text=NOT_ANSWERED_NOW, down_text=down_text
+        )
         return
     message_id = update.message.message_id
     if isinstance(person, Cook) and names_money(answer):
         logger.warning("An answer for the cook named money")
+        answer = NO_MONEY_HERE
         is_sent = await speaker.say(person, NO_MONEY_HERE)
     elif has_only_known_amounts(answer, facts.text, question):
         is_sent = await speaker.answer(person, answer, message_id)
@@ -231,7 +310,9 @@ async def _answer(
             is_sent = await speaker.say(person, NO_MONEY_HERE)
         else:
             is_sent = await speaker.post(facts.write_amounts(), reply_to=message_id)
-    if not is_sent:
+    if is_sent:
+        remember_saarthi(sender.conversation, answer)
+    else:
         await speaker.answer_later(person)
 
 
@@ -256,6 +337,7 @@ async def _say_sarvam_failed(
     error: SarvamUnavailable,
     *,
     unusable_text: str = NOT_READ,
+    down_text: str = SARVAM_IS_DOWN,
 ) -> None:
     """Tell the chat that a message was not read.
 
@@ -265,7 +347,7 @@ async def _say_sarvam_failed(
     speaker, person, is_down = sender.speaker, sender.person, not isinstance(error, UnusableAnswer)
     was_down = context.chat_data.get("sarvam_is_down", False)
     context.chat_data["sarvam_is_down"] = is_down
-    text = SARVAM_IS_DOWN if is_down else unusable_text
+    text = down_text if is_down else unusable_text
     if not sender.must_answer:
         if not (is_down and was_down):
             await update.message.reply_text(text)

@@ -23,11 +23,11 @@ OTHER_GROUP = -200
 
 
 class EchoModel(ScriptedModel):
-    """Adds the item that the message names. A message with "slow" takes longer."""
+    """Adds the item that the newest message names. A message with "slow" takes longer."""
 
     async def _agenerate(self, messages: Any, *args: Any, **options: Any) -> Any:
         if "tools" in options and options["tools"][0]["function"]["name"] != "mark_matches":
-            name = re.search(r"please add ([\w ]+)", messages[-1].content)[1]
+            name = re.search(r"\nMessage: please add ([\w ]+)", messages[-1].content)[1]
             self.rounds = []
             await asyncio.sleep(0.2 if "slow" in name else 0.01)
             self.rounds = [[add(name)]]

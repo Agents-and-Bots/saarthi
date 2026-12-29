@@ -26,6 +26,7 @@ from saarthi.sarvam.client import CALL_SECONDS, UnusableAnswer, sarvam_call
 logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 3  # how often the brain may choose tools for one message
+WITHOUT_ARGUMENTS = ("ignore", "answer_question")
 
 
 class AgentState(TypedDict, total=False):
@@ -70,9 +71,9 @@ def is_cut_off(answer: AIMessage) -> bool:
 
 def _require_complete(answer: AIMessage, names: set[str]) -> None:
     """Treat an answer that is cut off, empty or unreadable as a failure, never as silence."""
-    # Arguments that are not valid JSON arrive as {}. Only "ignore" really has no arguments.
+    # Arguments that are not valid JSON arrive as {}. Only a few tools really have no arguments.
     is_readable = any(
-        call["name"] in names and (call["args"] or call["name"] == "ignore")
+        call["name"] in names and (call["args"] or call["name"] in WITHOUT_ARGUMENTS)
         for call in answer.tool_calls
     )
     if is_cut_off(answer) or not is_readable:

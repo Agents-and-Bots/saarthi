@@ -10,7 +10,7 @@ from sqlalchemy import update
 
 from saarthi import clock
 from saarthi.agent.graph import MAX_ROUNDS
-from saarthi.agent.tools import ENGLISH_NAME, NAME_ITEMS_FIRST, USE_WISH
+from saarthi.agent.tools import ANSWER_INSTEAD, ENGLISH_NAME, NAME_ITEMS_FIRST
 from saarthi.bot import requests
 from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE, MAY_HAVE_MISSED, NOT_READ, SARVAM_IS_DOWN
 from saarthi.db.database import get_session_factory
@@ -659,19 +659,15 @@ async def test_brain_must_choose_a_tool_and_does_not_think_aloud(home: FakeTeleg
 async def test_only_tools_that_make_sense_are_offered(home: FakeTelegram) -> None:
     async def offered(user: dict[str, Any]) -> list[str]:
         await home.write(user, "hello")
-        instructions = home.sarvam.model.seen[-1][0].content
-        tools = home.sarvam.model.tools
-        for name in (*always, "answer_recent_check", "mark_item"):
-            assert (f"- {name}: " in instructions) == (name in tools)
-        return tools
+        return home.sarvam.model.tools
 
-    nothing_listed = ["add_items", "reply", "ignore"]
     always = ["add_items", "remove_item", "reply", "ignore"]
-    recent, mark = (
-        ["add_items", "remove_item", tool, "reply", "ignore"]
-        for tool in ("answer_recent_check", "mark_item")
-    )
-    assert await offered(DEV) == await offered(DIDI) == nothing_listed
+    mark = ["add_items", "remove_item", "mark_item", "reply", "ignore"]
+    # In the cook's private chat, Saarthi must always answer.
+    cook = ["add_items", "remove_item", "reply", "answer_question", "ignore"]
+    recent = [*cook[:2], "answer_recent_check", *cook[2:]]
+    assert await offered(DEV) == always
+    assert await offered(DIDI) == cook
 
     await buy_recently("Mustard oil")
     await ask_for(home, DIDI, "mustard oil")
@@ -873,7 +869,7 @@ async def test_question_instead_of_items_is_sent_back(home: FakeTelegram) -> Non
     """The real model asked how much atta is needed, and then nothing was saved."""
     home.sarvam.will([FIRST, SECOND], [add("atta", "salt")])
     await home.write(DIDI, "atta aur namak khatam ho gaye")
-    hint = NAME_ITEMS_FIRST.format(remove=USE_WISH)  # the list is empty
+    hint = NAME_ITEMS_FIRST + ANSWER_INSTEAD  # the cook always gets an answer
     assert home.sarvam.model.tool_results == f"{hint}\n{hint}"
     [cart] = home.texts_since(0)
     assert listed(cart, "Common") == ["atta", "salt"]
@@ -980,7 +976,7 @@ async def test_brain_gets_the_situation_and_the_message_apart(home: FakeTelegram
     await ask_for(home, DEV, "shampoo", **FOR_CHARU)
     await home.write(BELA, "hello")
     instructions, message = home.sarvam.model.seen[-1]
-    assert message.content == "Sender: Bela\nMessage: hello"
+    assert message.content.endswith("Newest message:\nSender: Bela\nMessage: hello")
     for line in (
         'Flatmates: "Aman", "Bela", "Charu", "Dev"',
         'Cook: "Didi"',

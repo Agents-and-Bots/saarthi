@@ -24,7 +24,9 @@ WELCOME = (
     "The first group admin who joins will manage the setup.\n"
     "To find grocery requests, I send messages and voice notes from flatmates and the cook to "
     "Sarvam AI. To answer the cook, or a flatmate who tags me or replies to me, I also send facts "
-    "about the flat, such as names, the list and who owes what. The cook never sees money."
+    "about the flat, such as names, the list and who owes what. The cook never sees money.\n"
+    'To understand short answers such as "yes", I remember the last few messages for up to an '
+    "hour, and send them again with the next one. I never save them."
 )
 NEEDS_ADMIN = (
     "I cannot read normal messages or tags here, because I am not a group admin. "

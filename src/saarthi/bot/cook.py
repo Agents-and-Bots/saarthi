@@ -48,7 +48,8 @@ NEEDS_EVERYONE = "\n\nUntil every flatmate has approved the new cook, {name} sta
 OPENED = (
     "Namaste! I am Saarthi, the grocery helper of the flat that sent you this link. As the cook, "
     "you can tell me here what is finished. I send your messages and voice notes to Sarvam AI to "
-    "understand them, together with facts about the flat, such as names and the list.\n"
+    "understand them, together with facts about the flat, such as names and the list. I remember "
+    "the last few messages for up to an hour, and never save them.\n"
     "Please choose your language.\n\n"
     "नमस्ते! मैं सारथी हूँ। कृपया अपनी भाषा चुनिए।"
 )

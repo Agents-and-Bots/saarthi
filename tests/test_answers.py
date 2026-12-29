@@ -161,7 +161,9 @@ async def test_voice_note_that_replies_to_saarthi_is_answered(home: FakeTelegram
     voice = {"file_id": "v", "file_unique_id": "v", "duration": 5, "file_size": 9000}
     await home.message(DEV, voice=voice, **_from_bot())
     assert home.last_text == "I do not know."
-    assert home.sarvam.model.questions[0][1].content == "Sender: Dev\nMessage: kaun kharidega?"
+    question = home.sarvam.model.questions[0][1].content
+    assert '- You (Saarthi): "Hello"' in question  # what the voice note replies to
+    assert question.endswith("Newest message:\nSender: Dev\nMessage: kaun kharidega?")
 
 
 async def test_tag_in_the_text_under_a_voice_note(home: FakeTelegram) -> None:

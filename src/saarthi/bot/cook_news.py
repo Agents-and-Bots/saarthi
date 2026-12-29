@@ -29,18 +29,22 @@ def save_cook_news(
     news = CookRepository(session)
     confirmed_added = [item for item in update.added if not waits_for_recent_answer(item)]
     for_group = _join(
-        (f"{person.name} (cook) asked for", [*confirmed_added, *update.still_needed], _describe),
+        (
+            f"{person.name} (cook) asked for",
+            [*confirmed_added, *update.still_needed],
+            describe_item,
+        ),
         (f"{person.name} (cook) has found", update.found, _name),
-        (f"{person.name} (cook) removed from the list", update.removed, _describe),
+        (f"{person.name} (cook) removed from the list", update.removed, describe_item),
     )
     if for_group:
         news.tell_group(person.household_id, for_group)
     for_cook = _join(
-        ("I have noted", confirmed_added, _describe),
+        ("I have noted", confirmed_added, describe_item),
         ("You still need this, so it stays on the list", update.still_needed, _name),
         ("You have found this, so it is not on the list any more", update.found, _name),
-        ("I have removed", update.removed, _describe),
-        ("This is already on the list", update.already_listed, _describe),
+        ("I have removed", update.removed, describe_item),
+        ("This is already on the list", update.already_listed, describe_item),
     )
     if for_cook and not is_tap:
         news.tell_privately(person.household_id, person.telegram_user_id, person.language, for_cook)
@@ -58,7 +62,7 @@ def _name(item: CartItem) -> str:
     return item.name
 
 
-def _describe(item: CartItem) -> str:
+def describe_item(item: CartItem) -> str:
     """Return an item with its amount and owner, such as "shampoo (2 piece, for Charu)"."""
     amount = describe_amount(item.quantity, item.unit).removeprefix(", ")
     owner = f"for {item.owner.name}" if item.owner else ""

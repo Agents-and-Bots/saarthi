@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from saarthi.agent.tools import CALL_REMOVE_ITEM, NAME_ITEMS_FIRST, NOT_THERE, USE_WISH
+from saarthi.agent.tools import NAME_ITEMS_FIRST, NOT_THERE
 from saarthi.bot.list_message import NOTHING_NEEDED
 from saarthi.bot.requests import LIST_MAY_BE_INCOMPLETE
 from saarthi.db.models import Cart, CartItem, SavingsEntry
@@ -150,15 +150,15 @@ async def test_question_instead_of_a_removal_does_not_lead_to_adding(home: FakeT
     await ask_for(home, DIDI, "atta", "milk")
     home.sarvam.will([("reply", {"text": "Really?"})], [_remove("milk")])
     await home.write(DEV, "remove the milk")
-    assert home.sarvam.model.tool_results == NAME_ITEMS_FIRST.format(remove=CALL_REMOVE_ITEM)
+    assert home.sarvam.model.tool_results == NAME_ITEMS_FIRST
     assert await _on_list() == [("atta", "common")]
 
 
-async def test_model_is_not_sent_to_a_tool_that_it_does_not_have(home: FakeTelegram) -> None:
+async def test_remove_item_is_offered_for_an_empty_list(home: FakeTelegram) -> None:
     ask, wish = [("reply", {"text": "Really?"})], [_not_wanted("milk")]
     [said] = await _say_in_rounds(home, DEV, "doodh mat mangwana", ask, wish)
-    assert home.sarvam.model.tool_results == NAME_ITEMS_FIRST.format(remove=USE_WISH)
-    assert "remove_item" not in home.sarvam.model.tool_results
+    assert home.sarvam.model.tool_results == NAME_ITEMS_FIRST
+    assert "remove_item" in home.sarvam.model.tools
     assert said == "Dev, there is no milk on the list."
 
 

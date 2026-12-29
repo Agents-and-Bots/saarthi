@@ -14,6 +14,7 @@ from sqlalchemy import select
 from telegram import Update
 from telegram.ext import Application, ContextTypes
 
+from saarthi.agent.conversation import forget_old_lines
 from saarthi.bot.accounts import tell_about_lost_links
 from saarthi.bot.buyer import announce_buyer
 from saarthi.bot.cook import finish_cook_change
@@ -76,6 +77,7 @@ async def _look(app: Application) -> None:
 
 
 async def do_what_is_due(app: Application) -> None:
+    forget_old_lines(app.bot_data)
     known = _flats(app.bot_data)
     async with get_session_factory()() as session:
         households = list(await session.scalars(select(Household).order_by(Household.id)))

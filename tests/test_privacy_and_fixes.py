@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from telegram.error import BadRequest
 
 from saarthi.agent.answering import has_only_known_amounts
-from saarthi.agent.prompt import choose_tools, first_messages
+from saarthi.agent.prompt import first_messages
 from saarthi.bot.app import prepare
 from saarthi.bot.requests import NO_MONEY_HERE, NOT_ANSWERED_NOW
 from saarthi.bot.telegram_tools import MAX_ALERT_LENGTH, answer_tap
@@ -74,7 +74,7 @@ async def test_cook_facts_and_prompt_exclude_personal_items(
         cook = await repo.cooks.find_of_flat(household.id)
         flatmates = await repo.list_flatmates(household.id)
         glist = await GroceryList.load(session, household, cook)
-        [system_msg, _] = first_messages("atta khatam", glist, flatmates, cook, choose_tools(glist))
+        [system_msg, _] = first_messages("atta khatam", glist, flatmates, cook)
     list_section = system_msg.content.split("List now:")[1]
     assert '"milk": for the whole flat' in list_section
     assert "bread" not in list_section

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import os
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -12,6 +12,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langsmith.run_helpers import tracing_context
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from saarthi.agent.conversation import Line
 from saarthi.agent.graph import MAX_ROUNDS, build_graph
 from saarthi.agent.prompt import choose_tools, first_messages
 from saarthi.agent.tools import Turn
@@ -34,6 +35,7 @@ class AgentResult:
     reply: str | None  # a question from the agent
     refusals: list[str]  # why something in the message was not done
     is_incomplete: bool  # something in the message may have been missed
+    wants_answer: bool  # the sender also asks something that the facts must answer
 
     @property
     def did_nothing(self) -> bool:
@@ -55,8 +57,13 @@ async def read_message(
     message: str,
     on_tool_use: Callable[[], Awaitable[None]] = _nothing,
     before_saving: Callable[[AsyncSession, Person, ListUpdate], None] = _save_nothing_more,
+    earlier: Sequence[Line] = (),
+    replied_to: Line | None = None,
+    must_answer: bool = False,
 ) -> AgentResult:
     """Let the agent read one message. Everything it did is saved at the end, or nothing is.
+
+    The earlier messages only help to understand this one. Quotes are checked against this one.
 
     The caller has checked that the sender is the cook or an active flatmate. Raises
     SarvamUnavailable if Sarvam does not answer, or UnusableAnswer if its answer is not complete.
@@ -74,13 +81,15 @@ async def read_message(
         grocery_list = await GroceryList.load(session, household, sender)
         flatmates = await people.list_flatmates(household.id)
         cook = await people.cooks.find_of_flat(household.id)
-        turn = Turn(message, grocery_list, flatmates, on_tool_use)
-        tools = choose_tools(grocery_list)
-        start = first_messages(message, grocery_list, flatmates, cook, tools)
+        turn = Turn(message, grocery_list, flatmates, on_tool_use, must_answer)
+        tools = choose_tools(grocery_list, must_answer)
+        start = first_messages(message, grocery_list, flatmates, cook, earlier, replied_to)
         update = await _run_graph(build_graph(chat_model, tools), start, turn)
         before_saving(session, sender, update)
 
-    return AgentResult(sender, update, turn.reply, turn.refusals, turn.is_incomplete)
+    return AgentResult(
+        sender, update, turn.reply, turn.refusals, turn.is_incomplete, turn.wants_answer
+    )
 
 
 async def _run_graph(graph: CompiledStateGraph, start: list, turn: Turn) -> ListUpdate:

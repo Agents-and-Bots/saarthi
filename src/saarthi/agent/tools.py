@@ -23,11 +23,10 @@ MAX_REPLY_LENGTH = 300
 # lost, so a question alone is sent back once. If there is really no item, the question is used.
 NAME_ITEMS_FIRST = (
     "Not sent yet. If the message asks for any item, call add_items for all items now, without an "
-    "amount or owner if they are not said. If it names an item that is not wanted, {remove}. "
-    "Only if it names no item, call reply again."
+    "amount or owner if they are not said. If it names an item that is not wanted, call "
+    "remove_item. Only if it names no item, call reply again."
 )
-CALL_REMOVE_ITEM = "call remove_item"
-USE_WISH = "call add_items with wish do_not_buy for it"  # remove_item is not offered
+ANSWER_INSTEAD = " If the sender asks you something, call answer_question instead."
 
 # The model sometimes picks remove_item for "get shampoo for me". So if the item is not on the list,
 # the call is sent back once. If the model repeats it, the sender hears that there is no such item.
@@ -70,6 +69,7 @@ class Turn:
     grocery_list: GroceryList
     flatmates: list[Member]
     on_tool_use: Callable[[], Awaitable[None]]
+    must_answer: bool = False  # so answer_question is offered
     needs_correction: bool = False
     understood: set[tuple] = field(default_factory=set)  # what steps were about, in all rounds
     was_asked_for_items: bool = False  # after it only asked a question, see NAME_ITEMS_FIRST
@@ -85,6 +85,7 @@ class Turn:
     sent_back: dict[tuple, list[CartItem]] = field(default_factory=dict)
     # What the group is told, besides the list and the questions about it.
     reply: str | None = None
+    wants_answer: bool = False  # written afterwards from facts, see answer_question
     refusals: list[str] = field(default_factory=list)
     is_incomplete: bool = False
 
@@ -102,8 +103,8 @@ async def use_tools(turn: Turn, calls: list[dict[str, Any]], is_last_round: bool
     if names == {"reply"} and not turn.was_asked_for_items and not is_last_round:
         turn.was_asked_for_items = turn.needs_correction = True
         turn.first_question = _read_question(turn, calls[0]["args"])
-        remove = CALL_REMOVE_ITEM if turn.grocery_list.shows_something else USE_WISH
-        return [NAME_ITEMS_FIRST.format(remove=remove)] * len(calls)
+        hint = NAME_ITEMS_FIRST + (ANSWER_INSTEAD if turn.must_answer else "")
+        return [hint] * len(calls)
     if names == {"ignore"}:
         turn.reply = turn.first_question
     steps: Steps = {}
@@ -377,6 +378,12 @@ def _read_question(turn: Turn, arguments: dict[str, Any]) -> str | None:
     return None if is_repeated else text
 
 
+def _answer_question(turn: Turn, arguments: dict[str, Any]) -> Steps:
+    """Only note it. It stays noted if other calls are sent back and the model forgets this one."""
+    turn.wants_answer = True
+    return {}
+
+
 def _ignore(turn: Turn, arguments: dict[str, Any]) -> Steps:
     return {}
 
@@ -387,5 +394,6 @@ _TOOLS: dict[str, Callable[[Turn, dict[str, Any]], Steps]] = {
     "mark_item": _mark_item,
     "remove_item": _remove_listed_item,
     "reply": _reply,
+    "answer_question": _answer_question,
     "ignore": _ignore,
 }

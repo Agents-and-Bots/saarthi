@@ -21,6 +21,7 @@ from telegram.error import TelegramError
 from telegram.ext import Application, CallbackContext, ContextTypes
 
 from saarthi.agent.answering import names_money
+from saarthi.agent.conversation import conversation_of
 from saarthi.agent.wording import put_in_words
 from saarthi.bot.buttons import connect_button, owner_buttons, recent_buttons, try_again_button
 from saarthi.bot.cart_message import write_cart
@@ -31,6 +32,7 @@ from saarthi.bot.list_message import (
     is_or_was,
     write_list,
 )
+from saarthi.bot.remembering import remember_saarthi
 from saarthi.bot.telegram_tools import (
     continue_after_refusal,
     is_blocked,
@@ -108,6 +110,7 @@ class Speaker:
         self.shop: Shop = context.bot_data["shop"]
         self.comparison_shop: Shop | None = context.bot_data.get("comparison_shop")
         self.bot = context.bot
+        self.bot_data = context.bot_data
         self.sign_ins: dict[int, asyncio.Task] = context.bot_data.setdefault("sign_ins", {})
         self.was_refused = False  # by Telegram, for any message
 
@@ -171,7 +174,16 @@ class Speaker:
             these = "is this" if len(items) == 1 else "are these"
             names = join_short([item.name for item in items], MAX_ITEMS_LENGTH)
             text = f"{these} common (for the whole flat) or personal? {names}"
-        return await self.say(question.person, text, buttons)
+        is_asked = await self.say(question.person, text, buttons)
+        if is_asked:
+            self._remember_question(question.person, text)
+        return is_asked
+
+    def _remember_question(self, person: Person | None, text: str) -> None:
+        """Keep it for the chat where it was asked, so that a short answer can be understood."""
+        chat_id = person.telegram_user_id if isinstance(person, Cook) else self.chat.id
+        name = person.name if person else "Flatmates"
+        remember_saarthi(conversation_of(self.bot_data, chat_id), f"{name}, {text}")
 
     async def _post_list(self, update: ListUpdate) -> None:
         if update.items:
