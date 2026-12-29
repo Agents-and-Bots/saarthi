@@ -13,7 +13,7 @@ Saarthi solves these in Telegram chat. It checks recent orders, compares **Zepto
 **The cook** is not in the group. The cook has a private chat with Saarthi:
 
 1. The admin sends `/cook` in the group. Saarthi posts a one-time link.
-2. The admin forwards the link to the cook, for example on WhatsApp.
+2. The admin forwards the link to the cook.
 3. The cook opens it, taps **Start** and chooses a language.
 4. Saarthi asks in the group: *"Sunita opened the link. Is this your cook?"* The admin taps **Yes**.
 
@@ -70,13 +70,13 @@ Saarthi checks both shops at the same time, using **this week's buyer's accounts
 - **Preferred brands:** a preferred brand is chosen first, if it is in stock and matches.
 - **Not available:** if nothing matches or there is not enough stock, the cart says so and the rest continues.
 - **Nothing hidden:** the cart shows every product it charges for, with the number of packs and the price.
-- **Fair price comparison:** prices are compared per kg or litre, so a small pack does not look cheaper than it is. If the two shops sell different pack sizes, the cart says so.
+- **Fair price comparison:** prices are compared per kg or litre, so a small pack does not look cheaper than it is.
 - **Coupons:** available coupons are included.
 - **Real total:** Saarthi compares the final amount to pay, including delivery, handling and small-cart fees.
 
-**Which shop is chosen:** first the shop that has more of the requested items, and then the one with the lower amount to pay. See [Comparing the two shops](architecture.md#comparing-the-two-shops).
+**Swiggy Instamart MCP + graceful Zepto fallback:** When `SHOP=zepto` and `SWIGGY_MCP_ENABLED=true`, Saarthi queries **Swiggy Instamart MCP** (`https://mcp.swiggy.com/im`) concurrently alongside **Zepto MCP**. If Swiggy responds, the cart shows a one-line cross-shop total comparison; if Swiggy fails or times out (including post-auth HTTP 403), Saarthi informs the group in one concise line (*"Swiggy Instamart didn't respond, so I've prepared the cart with Zepto."*) and completes the cart cleanly via Zepto MCP. Real orders need the setting `REAL_ORDERS=true`.
 
-**For now:** Swiggy does not let Saarthi in yet, so only Zepto can be used with real prices.
+**Later (not built yet):** the shop with more of the requested items is chosen, and then the one with the lower amount to pay. See [Later: Choosing Between the Two Shops](architecture.md#later-choosing-between-the-two-shops).
 
 If the buyer has connected only one shop, Saarthi uses that shop and tells the group that no comparison was possible.
 

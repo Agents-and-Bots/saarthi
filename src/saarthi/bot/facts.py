@@ -93,7 +93,7 @@ HOW_TO = Section(
 CANNOT = Section(
     Line("What Saarthi cannot do at all:"),
     [
-        Line("- Compare two shops, move money, set reminders, call people or look at photos."),
+        Line("- Move money, set reminders, call people or look at photos."),
         Line("- Say what a full address, a phone number or a login is. It does not know them."),
         Line("- Remember earlier questions. Every message must say what it is about."),
     ],
@@ -195,13 +195,25 @@ async def _describe_all_money(
     ]
 
 
-async def _describe_goods(session: AsyncSession, household: Household) -> list[Section]:
+async def _describe_goods(
+    session: AsyncSession, household: Household, *, common_only: bool = False
+) -> list[Section]:
     """Describe the newest orders and the stock, without any money."""
     placed = await MoneyRepository(session).list_recent_orders(household.id, RECENT_ORDERS)
     orders = OrderRepository(session)
-    stock = await describe_stock(HouseholdRepository(session), household, _write)
+    stock = await describe_stock(
+        HouseholdRepository(session), household, _write, common_only=common_only
+    )
+    order_sections = []
+    for one in placed:
+        order_items = await orders.list_items(one.id)
+        if common_only:
+            order_items = [item for item in order_items if item.owner_member_id is None]
+            if not order_items:
+                continue
+        order_sections.append(_describe_placed(one, order_items, household))
     return [
-        *[_describe_placed(one, await orders.list_items(one.id), household) for one in placed],
+        *order_sections,
         *(Section(Line(f"In stock. {title}"), _lines(lines)) for title, lines in stock.items()),
         *([] if stock else [Section(Line(EMPTY_STOCK))]),
     ]
@@ -210,11 +222,15 @@ async def _describe_goods(session: AsyncSession, household: Household) -> list[S
 async def _collect_for_cook(
     session: AsyncSession, household: Household, cook: Cook, shop: Shop
 ) -> str:
-    """Collect only what the cook may know: names and items, but no money and no address."""
+    """Collect only what the cook may know: names and common items, no personal items or money."""
     repo = HouseholdRepository(session)
-    items = (await GroceryList.load(session, household, cook)).items
+    items = [
+        item
+        for item in (await GroceryList.load(session, household, cook)).items
+        if item.owner_member_id is None and item.ownership != Ownership.PERSONAL
+    ]
     staples = [f"- {_write(staple.name)}" for staple in await repo.list_staples(household.id)]
-    being_ordered = _lines(await _list_being_ordered(session, household))
+    being_ordered = _lines(await _list_being_ordered(session, household, common_only=True))
     title = "The open list. These items are NOT ordered yet:" if items else "The list is empty."
     ordering = Section(Line("Being ordered right now, but NOT sure yet:"), being_ordered)
     sections = [
@@ -222,16 +238,22 @@ async def _collect_for_cook(
         Section(Line((await describe_buyer(session, household, shop, _write))[0])),
         Section(Line(title), _lines([f"- {_describe_wish(item, _write)}" for item in items])),
         *([ordering] if being_ordered else []),
-        *await _describe_goods(session, household),
+        *await _describe_goods(session, household, common_only=True),
         Section(Line("Regular items:"), _lines(staples)),
     ]
     return _join([*map(_shorten, sections), HOW_TO_FOR_COOK, CANNOT_FOR_COOK])
 
 
-async def _list_being_ordered(session: AsyncSession, household: Household) -> list[str]:
+async def _list_being_ordered(
+    session: AsyncSession, household: Household, *, common_only: bool = False
+) -> list[str]:
     orders, lines = OrderRepository(session), []
     for order in await _find_open_orders(session, household):
-        lines += [f"- {_write(item.name)}" for item in await orders.list_items(order.id)]
+        lines += [
+            f"- {_write(item.name)}"
+            for item in await orders.list_items(order.id)
+            if not common_only or item.owner_member_id is None
+        ]
     return list(dict.fromkeys(lines))
 
 

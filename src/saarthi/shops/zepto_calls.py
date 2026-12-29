@@ -43,22 +43,32 @@ class ToolRefused(ShopUnavailable):
     """Zepto can be reached, but answered this call with an error."""
 
 
-async def call(session: Session, tool: str, arguments: dict[str, Any]) -> Any:
+async def call(
+    session: Session,
+    tool: str,
+    arguments: dict[str, Any],
+    allowed_tools: frozenset[str] = ALLOWED_TOOLS,
+) -> Any:
     """Return the data of an answer, or its text if it has no data."""
-    data, text = await call_for_all(session, tool, arguments)
+    data, text = await call_for_all(session, tool, arguments, allowed_tools=allowed_tools)
     return text if data is None else data
 
 
 async def call_for_all(
-    session: Session, tool: str, arguments: dict[str, Any], *, can_order: bool = False
+    session: Session,
+    tool: str,
+    arguments: dict[str, Any],
+    *,
+    allowed_tools: frozenset[str] = ALLOWED_TOOLS,
+    can_order: bool = False,
 ) -> tuple[Any | None, str]:
     """Return both the data and the text of an answer.
 
-    NotOrdered means that Saarthi may not do this, so Zepto was not asked.
+    NotOrdered means that Saarthi may not do this, so the shop was not asked.
     """
     is_preview = arguments.get("confirmOrder") is False
-    if tool not in ALLOWED_TOOLS or (tool == PAYMENT_TOOL and not is_preview and not can_order):
-        logger.error("Saarthi may not use this tool of Zepto now, so nothing was sent")
+    if tool not in allowed_tools or (tool == PAYMENT_TOOL and not is_preview and not can_order):
+        logger.error("Saarthi may not use this tool of the shop now, so nothing was sent")
         raise NotOrdered
     result = await session.call_tool(tool, arguments)
     if result.is_error:

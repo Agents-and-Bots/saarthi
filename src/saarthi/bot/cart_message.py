@@ -38,7 +38,7 @@ def write_cart(view: CartView, shop: Shop) -> list[Draft]:
 def _sections(view: CartView, shop: Shop, name_length: int) -> list[Section]:
     ready = [item for item in view.items if is_ready(item)]
     found = [item for item in ready if item.packs]
-    sections = [_title(view.cart, shop, bool(found))]
+    sections = [_title(view, shop, bool(found))]
 
     common = [item for item in found if item.ownership == Ownership.COMMON]
     if common:
@@ -68,14 +68,56 @@ def _ending(view: CartView) -> str:
     return f"{QUESTION} {whose}: {view.cart.buyer.name}"
 
 
-def _title(cart: Cart, shop: Shop, has_products: bool) -> Section:
+def _title(view: CartView, shop: Shop, has_products: bool) -> Section:
+    cart = view.cart
     total = "nothing found"
     if has_products and cart.total_paise is None:
         total = f"{format_rupees(cart.items_paise)} + fees"
     elif has_products:
         total = format_rupees(cart.total_paise)
     lines = [Line(f"({shop.warning})")] if shop.warning else []
+    if note := _comparison_note(view, shop):
+        lines.append(Line(note))
     return Section(Line(f"{shop.name} cart: {total}"), lines)
+
+
+def _comparison_note(view: CartView, shop: Shop) -> str:
+    """Return one concise line for Swiggy fallback or cross-shop price comparison."""
+    comparison = view.comparison
+    if comparison is None:
+        return ""
+    if comparison.unavailable:
+        return f"{comparison.shop_name} didn't respond, so I've prepared the cart with {shop.name}."
+    offer = comparison.offer
+    if offer is None or comparison.found_count == 0:
+        return f"Compared with {comparison.shop_name}: none of these items found."
+    coverage = (
+        f" ({comparison.found_count}/{comparison.requested_count} items)"
+        if comparison.found_count < comparison.requested_count
+        else ""
+    )
+    other_total = offer.price.total_paise
+    if other_total is None:
+        return (
+            f"Compared with {comparison.shop_name}: "
+            f"{format_rupees(offer.price.items_paise)} + fees{coverage}."
+        )
+    primary_total = view.cart.total_paise
+    if primary_total is None or coverage:
+        return f"Compared with {comparison.shop_name}: {format_rupees(other_total)}{coverage}."
+    if other_total > primary_total:
+        savings = format_rupees(other_total - primary_total)
+        return (
+            f"Compared with {comparison.shop_name}: "
+            f"{format_rupees(other_total)} ({shop.name} saves {savings})."
+        )
+    if other_total < primary_total:
+        diff = format_rupees(primary_total - other_total)
+        return (
+            f"Compared with {comparison.shop_name}: "
+            f"{format_rupees(other_total)} ({comparison.shop_name} is {diff} cheaper)."
+        )
+    return f"Compared with {comparison.shop_name}: {format_rupees(other_total)} (same total)."
 
 
 def _price_of(items: list[CartItem]) -> str:

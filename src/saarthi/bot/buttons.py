@@ -148,9 +148,10 @@ def address_buttons(account_id: int, addresses: list[Address]) -> InlineKeyboard
     return InlineKeyboardMarkup.from_column(
         [
             InlineKeyboardButton(
-                address.label, callback_data=f"address:{account_id}:{address_code(address)}"
+                address.safe_label or f"Address {index}",
+                callback_data=f"address:{account_id}:{address_code(address)}",
             )
-            for address in addresses
+            for index, address in enumerate(addresses, start=1)
         ]
     )
 

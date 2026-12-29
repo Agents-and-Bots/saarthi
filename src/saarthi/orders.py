@@ -31,7 +31,7 @@ from sqlalchemy import ColumnElement, exists, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi import clock, splits, stock
-from saarthi.buyers import is_expired, open_account
+from saarthi.buyers import get_week, is_expired, open_account
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
@@ -136,7 +136,13 @@ async def claim_cart(session: AsyncSession, cart_id: int, version: int, buyer_id
 async def cancel_cart(session: AsyncSession, cart_id: int, version: int, by: Member) -> bool:
     result = await session.execute(
         update(Cart)
-        .where(Cart.id == cart_id, Cart.stage == CartStage.OPEN, Cart.version == version)
+        .where(
+            Cart.id == cart_id,
+            Cart.household_id == by.household_id,
+            Cart.buyer_id == by.id,
+            Cart.stage == CartStage.OPEN,
+            Cart.version == version,
+        )
         .values(stage=CartStage.CANCELLED, closed_by_id=by.id, is_posted=False)
     )
     return result.rowcount == 1
@@ -468,14 +474,16 @@ async def _save_answer(order_id: int, answer: ShopOrder | None) -> ListNews | No
         has_other_total = answer is not None and answer.state == OrderState.OTHER_TOTAL
         is_known = has_other_total and order.is_paid_otherwise
         has_changed = stage != old_stage or (has_other_total and not is_known)
+        is_done = stage in (*AT_THE_SHOP, OrderStage.CANCELLED)
         values: dict[str, Any] = {
             "stage": stage,
-            "payment_link": order.payment_link or link,  # never a second link for one order
+            # Clear payment_link once paid/cancelled so unused links are not retained indefinitely.
+            "payment_link": None if is_done else (order.payment_link or link),
             "shop_order_id": order.shop_order_id or (answer.shop_order_id if answer else None),
         }
         if has_other_total or old_stage in AT_THE_SHOP:
             values["placed_at"] = order.placed_at or clock.now()
-        elif stage in (*AT_THE_SHOP, OrderStage.CANCELLED):
+        elif is_done:
             values["placed_at"] = clock.now()
         elif _is_clear(answer):
             values["placed_at"] = None  # so it was not paid with another total either
@@ -624,13 +632,15 @@ async def ask_if_still_needed(session: AsyncSession, household_id: int) -> ListN
 # --- After a failed payment ---
 
 
-async def reopen_cart(session: AsyncSession, household: Household, order_id: int) -> None:
+async def reopen_cart(
+    session: AsyncSession, household: Household, order_id: int, *, buyer_id: int | None = None
+) -> None:
     """Make a cart whose payment failed the flat's open list again.
 
     Requests that arrived in the meantime are on a newer list, so both lists are joined. But not
     while one of them may still be paid, or the same items could be bought twice.
     """
-    order = await _get_failed(session, order_id)
+    order = await _get_failed(session, order_id, household.id, buyer_id=buyer_id)
     cart = await session.get(Cart, order.cart_id)
     newer = await CartRepository(session).find_open_cart(household.id)
     if newer:
@@ -652,17 +662,31 @@ async def reopen_cart(session: AsyncSession, household: Household, order_id: int
 
 
 async def stop_order(session: AsyncSession, order_id: int, by: Member) -> None:
-    order = await _get_failed(session, order_id)
+    order = await _get_failed(session, order_id, by.household_id, buyer_id=by.id)
     await _finish_cart(session, order.cart_id, CartStage.CANCELLED)
     cart = await session.get(Cart, order.cart_id)
     cart.closed_by_id = by.id
     cart.is_posted = False
 
 
-async def _get_failed(session: AsyncSession, order_id: int) -> Order:
+async def _get_failed(
+    session: AsyncSession, order_id: int, household_id: int, *, buyer_id: int | None = None
+) -> Order:
     order = await session.get(Order, order_id)
+    if order is None or order.household_id != household_id:
+        raise Refused(ORDER_IS_DECIDED)
+    if buyer_id is not None:
+        cart = await session.get(Cart, order.cart_id)
+        household = await session.get(Household, household_id)
+        allowed_ids = {order.buyer_id, cart.buyer_id if cart else None}
+        if household is not None:
+            week = await get_week(session, household, order.shop)
+            if week.current_buyer is not None:
+                allowed_ids.add(week.current_buyer.id)
+        if buyer_id not in allowed_ids:
+            raise Refused(ORDER_IS_DECIDED)
     tries = await OrderRepository(session).list_for_cart(order.cart_id)
-    if order.stage != OrderStage.PAYMENT_FAILED or tries[-1] is not order:
+    if order.stage != OrderStage.PAYMENT_FAILED or not tries or tries[-1] is not order:
         raise Refused(ORDER_IS_DECIDED)
     return order
 

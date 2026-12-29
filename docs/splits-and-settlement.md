@@ -90,7 +90,7 @@ If a refund arrives before the split is approved, Saarthi posts the split again 
 
 ## 3. This Week's Buyer
 
-Each week, one flatmate is the **buyer**. Saarthi uses that person's Zepto and Swiggy accounts, and they pay the shop. The turn then passes to the next flatmate, so the same person does not always pay first.
+Each week, one flatmate is the **buyer**. Saarthi uses that person's connected Zepto MCP account to build the cart and generate the payment link (while querying Swiggy Instamart MCP alongside Zepto for comparison, falling back cleanly to Zepto if Swiggy does not respond), and they pay the shop. The turn then passes to the next flatmate, so the same person does not always pay first.
 
 - Turns follow the order in which flatmates joined.
 - A new turn starts on **Monday at 00:00 India time**.

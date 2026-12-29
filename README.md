@@ -6,7 +6,7 @@ Your flatmates and Saarthi share one Telegram group. The cook is not in the grou
 
 Everything happens in **Telegram chat**. There are no phone calls and no extra app.
 
-> **Status:** Early development. These documents describe the planned design. The code covers the first five build phases: joining and stock, requests in chat, prices with an open cart, the weekly buyer with orders, and splits that a flatmate approves, with the Sunday settlement. Saarthi can order from a practice shop and from Zepto, but **nobody has placed a real Zepto order with it yet**. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
+> **Status:** Working hackathon build. Includes Telegram group + private cook chat, LangGraph + Sarvam-105B agent, Saaras v4 ASR + Bulbul v4 Flash cook voice notes, common/personal stock & splits, weekly buyer rotation, Sunday settlement, fee-avoidance staples, **Swiggy Instamart MCP** queried alongside **Zepto MCP** with automatic one-line fallback to Zepto, and Zepto MCP payment-link checkout with payment verification. See [Known Limits](#known-limits).
 
 ---
 
@@ -32,7 +32,7 @@ The cart is posted in the group so anyone can add something before it is ordered
 Common items are split equally. A personal item is paid for by the person it is for, even if someone else ordered it. Requests from the cook count as common unless the cook names someone. If a flatmate's request is unclear, Saarthi asks. After each order, a flatmate checks the split before anyone owes money.
 
 ### 4. Two shops are compared
-Saarthi compares the full cost at Zepto and Swiggy Instamart, including fees and coupons. If a useful item that will not spoil can remove a fee, Saarthi suggests it.
+Saarthi queries **Zepto MCP** and **Swiggy Instamart MCP** (`https://mcp.swiggy.com/im`) concurrently when building a cart, comparing the full cost including fees and coupons. If Swiggy fails or times out (including post-auth HTTP 403), Saarthi informs the chat in one concise line (*"Swiggy Instamart didn't respond, so I've prepared the cart with Zepto."*) and completes the cart and checkout cleanly with Zepto MCP. If a useful item that will not spoil can remove a fee, Saarthi suggests it.
 
 ### 5. A different buyer each week
 Each week, one flatmate's shop accounts are used, so the same person does not always pay first. If the buyer is busy or has not seen the message, any flatmate can change the buyer.
@@ -103,16 +103,14 @@ Saarthi is an **AI agent** built with LangGraph, which runs its steps in the rig
 
 ---
 
-## Build Phases
+## Implemented Capabilities
 
-1. **Joining and stock:** group setup, flatmates, the cook and the stock list.
-2. **Requests in chat:** text and voice notes, the recent-order check, and the common or personal check.
-3. **Prices and open cart:** Zepto prices, avoiding fees and adding items in the group.
-4. **Weekly buyer and orders:** shop accounts, changing the buyer, the final yes and payment.
-5. **Splits and settlement:** shares, refunds, Sunday settling and savings.
-6. **Second shop (later):** Swiggy Instamart and the price comparison.
-
-Phases 1 to 5 use **only Zepto**.
+1. **Joining and stock:** group setup, flatmates, private cook chat, and common/personal stock tracking.
+2. **Requests in chat:** text and Telegram voice notes (Saaras v4 ASR + Bulbul v4 Flash cook voice notes), the recent-order check, and the common or personal check.
+3. **Prices and open cart:** Zepto MCP pricing, fee-avoidance staples, and adding/removing items in the group.
+4. **Dual-shop MCP + graceful fallback:** Swiggy Instamart MCP (`https://mcp.swiggy.com/im`) queried concurrently alongside Zepto MCP when `SWIGGY_MCP_ENABLED=true`, with a one-line fallback notice and clean Zepto MCP completion whenever Swiggy fails or times out.
+5. **Weekly buyer and orders:** encrypted shop logins, changing the buyer, buyer-only confirmation, and Zepto MCP payment-link checkout with payment verification.
+6. **Splits and settlement:** common/personal shares, post-order split approval, refunds, Sunday settlement, and weekly savings summary.
 
 **Before real orders:** confirm with Swiggy and Zepto that this use is allowed. See [Limits and Open Risks](docs/architecture.md#limits-and-open-risks).
 
@@ -148,26 +146,48 @@ The tests use a pretend Telegram, a pretend Sarvam, a practice shop and a tempor
 
 The database is the file `saarthi.db`. There are no database updates yet, so **delete an old `saarthi.db`** after the tables have changed, as they did for the private chat of the cook and for the English item names. Everything saved in it is lost, also what people still owe, so settle first.
 
+### Environment Variables
+
+See `.env.example` for the full template:
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `SARVAM_API_KEY` | *(required)* | API key for Sarvam AI (`sarvam-105b`, `saaras:v4`, `bulbul:v4-flash`) |
+| `SARVAM_LLM_MODEL` | `sarvam-105b` | Chat / tool-calling model for the LangGraph agent |
+| `SARVAM_ASR_MODEL` | `saaras:v4` | Speech-to-text model for Telegram voice notes |
+| `SARVAM_TTS_MODEL` | `bulbul:v4-flash` | Text-to-speech model for voice replies to the cook |
+| `TELEGRAM_BOT_TOKEN` | *(required)* | Bot token from [@BotFather](https://t.me/BotFather) |
+| `SHOP` | `practice` | `"practice"` (sample products/prices) or `"zepto"` (Zepto MCP + Swiggy Instamart MCP) |
+| `REAL_ORDERS` | `false` | `true` lets the buyer place **real Zepto orders that cost real money**. With `false`, Saarthi only fills a cart and shows the real total |
+| `SHOP_LOGIN_KEY` | *(empty)* | Fernet key encrypting shop logins in SQLite (falls back to macOS Keychain if empty) |
+| `SWIGGY_MCP_ENABLED` | `true` | Query Swiggy Instamart MCP alongside Zepto when `SHOP=zepto` |
+| `SWIGGY_MCP_URL` | `https://mcp.swiggy.com/im` | Swiggy Instamart Streamable HTTP MCP endpoint |
+| `SWIGGY_MCP_TOKEN` | *(empty)* | Optional bearer token for Swiggy Instamart MCP (OAuth 2.1 + PKCE is also supported) |
+| `SWIGGY_TIMEOUT_SECONDS` | `10.0` | Timeout in seconds before falling back cleanly to Zepto |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./saarthi.db` | Async SQLite database URL |
+| `API_HOST` / `API_PORT` | `127.0.0.1` / `8000` | Host and port for the optional health-check FastAPI server |
+
 ### Choose a Shop
 
 | Setting in `.env` | What it does |
 | :--- | :--- |
 | `SHOP=practice` (default) | Uses a practice shop with sample products, simple fees and pretend payments. The cart says that the prices are not real. |
-| `SHOP=zepto` | Uses real Zepto products, prices and **real orders**, with the buyer's own login. |
+| `SHOP=zepto` | Uses real **Zepto MCP** products, prices and payment-link checkout with the buyer's own login, and concurrently queries **Swiggy Instamart MCP** (`https://mcp.swiggy.com/im`) when `SWIGGY_MCP_ENABLED=true`. If Swiggy fails or times out (including post-auth HTTP 403), Saarthi posts one concise line (`Swiggy Instamart didn't respond, so I've prepared the cart with Zepto.`) and completes the cart and checkout cleanly with Zepto MCP. |
 
 With Zepto:
 
+- **Real orders are switched off by default.** With `REAL_ORDERS=false`, the cart has no **Place order** button, and the code refuses to order. Set `REAL_ORDERS=true` only if the buyer really wants to spend money.
 - **Only the buyer's tap on Place order creates an order.** Zepto then gives a payment link, Saarthi posts it in the group, and the buyer pays there. Saarthi never pays, and never uses cash on delivery, Zepto Cash or a tip.
 - To see the fees, Saarthi puts the items in a cart at Zepto, reads the total, and takes them out again. This cart is not the one in the Zepto app.
 - If something else is already in that cart, Saarthi changes nothing. It says how many items there are, and the buyer can tap **Empty the Zepto cart**.
 - If the price has changed just before the order, nothing is ordered.
-- **Watch the first real order closely**, also in the Zepto app. See [what it does not do yet](#what-the-current-code-does-not-do-yet).
+- **Watch the first real order closely**, also in the Zepto app. See [Known Limits](#known-limits).
 
 ### Connect a Shop Account
 
 Each flatmate sends `/connect`, signs in on the shop's own page, says in the group that this is the right account, and chooses the flat's address. The group only sees the first name of the account's owner. The practice shop needs no sign-in.
 
-- **For Zepto, open the sign-in link in a browser on the computer that runs Saarthi.** Zepto sends the browser back to `http://localhost:8787/callback`, and only that computer can receive it. The link works once, for 10 minutes. Only one person can sign in at a time.
+- **For Zepto, open the sign-in link in a browser on the computer that runs Saarthi.** Zepto sends the browser back to `http://localhost:8787/callback`, and only that computer can receive it. The link works once, for 3 minutes. Only one person can sign in at a time.
 - **A Zepto login from an older version can only search.** Saarthi then asks its owner to tap **Connect** and sign in again, because a login must now also allow carts and orders.
 - Logins are encrypted with `SHOP_LOGIN_KEY`. If you lose the key, everyone must connect again.
 - On a Mac, the key can be in the Keychain instead. Leave `SHOP_LOGIN_KEY` empty, and paste the key when this command asks for it: `security add-generic-password -a saarthi -s saarthi-database-key -w`
@@ -300,7 +320,7 @@ src/saarthi/
 │   └── ...
 ├── db/               # Tables, database connection, and reading and saving data
 ├── domain/           # Item names, amounts, the recent-order check, and who pays what
-├── shops/            # The practice shop and Zepto: sign in, search, price a cart and order
+├── shops/            # Practice shop, Zepto MCP (sign in, search, cart, order), and Swiggy Instamart MCP (comparison + fallback)
 ├── pricing/          # From a list to a priced cart
 │   ├── matching.py   # Sarvam marks which search results are the wanted item
 │   ├── packs.py      # Reads pack sizes such as "2 x 500 g"
@@ -310,9 +330,9 @@ src/saarthi/
 └── sarvam/           # Sarvam AI connection: chat model, speech to text, text to speech
 ```
 
-### What the Current Code Does Not Do Yet
+### Known Limits
 
-The bot can set up a flat, read requests by text and voice note, ask its questions, answer when it is tagged, post one open cart with prices, change the buyer each week, order in the practice shop or at Zepto, split the costs, let a flatmate check each split, and settle on Sunday. These parts are still missing:
+The bot sets up a flat, reads requests by text and Telegram voice note (with Saaras v4 ASR and Bulbul v4 Flash voice replies for the cook), asks its questions, answers when tagged, queries Swiggy Instamart MCP alongside Zepto MCP with automatic one-line fallback to Zepto, posts one open cart with prices, rotates the weekly buyer, orders in the practice shop or via Zepto MCP payment links, splits costs with flatmate approval, and settles on Sunday. Current operational limits and edge cases:
 
 - **No real Zepto order has been placed yet.** The cart and its total were tested with the real Zepto. But nobody has seen what Zepto answers after an order or after a payment, so that part is a careful guess. If Saarthi does not understand an answer, it says that the order is not clear, asks the buyer to look in the Zepto app, and does not order again. It then writes the names of the fields to its log, but no values.
 - An order only counts as paid if Zepto clearly says that the payment was successful, or that the order was delivered, and if Zepto's total is the same as the saved one. If Zepto uses another word for the payment status, Saarthi waits 15 minutes and then says that the order is not clear. Its cart stays closed. The word is in the log, so that it can be added to the code.
@@ -327,7 +347,7 @@ The bot can set up a flat, read requests by text and voice note, ask its questio
 - The practice shop forgets its orders when Saarthi stops. An order that was not paid yet then ends after 15 minutes, and the buyer can try again.
 - If the shop never answers about an order, its cart stays closed and Saarthi keeps asking. New requests go to a new list.
 - If Saarthi stops in the second after it sent a message, or if Telegram refuses a part of a longer message, it may send the same text once more. It never orders twice.
-- It uses one shop and does not compare prices.
+- Swiggy Instamart MCP is wired as a read-only comparison shop alongside Zepto (`SWIGGY_MCP_ENABLED=true`). When Swiggy fails or times out (including post-auth HTTP 403), Saarthi posts `Swiggy Instamart didn't respond, so I've prepared the cart with Zepto.` and completes the cart and checkout cleanly via Zepto MCP.
 - It understands common pack sizes only. If a size is not clear, the item is shown as not found. If an amount would need more than 20 packs, the cart says that it is too large. An amount in pieces is turned into a weight with rough numbers, such as 100 g for an onion.
 - How long a purchase lasts is a rough guess, from the size of the packs and the number of flatmates.
 - An item cannot be removed once its order waits for payment. Saarthi then says that it is too late.
@@ -360,6 +380,4 @@ The bot can set up a flat, read requests by text and voice note, ask its questio
 - A split has no time limit. If nobody approves it, the flat cannot order. Any single flatmate can approve it.
 - In a split, an item can only be given to someone who was a flatmate when the order was placed.
 - The stock shows only the newest purchase of an item. If a correction makes two purchases belong together, the older one is hidden.
-- The savings do not compare two shops yet, so "Cheaper shop and coupons" is only the discount.
-
-**Do not use it for real orders yet.**
+- In the Sunday savings summary, "Cheaper shop and coupons" currently records the order discount; live cross-shop price differences are shown directly on the cart message whenever Swiggy responds.

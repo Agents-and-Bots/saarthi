@@ -20,11 +20,11 @@ flowchart LR
     Bulbul --> Note["Voice note to the cook"]
 ```
 
-| Product | Used for |
-| :--- | :--- |
-| **Saaras v4** | Turning voice notes into text |
-| **Sarvam-105B** | The agent's brain: understanding messages and choosing the next step |
-| **Bulbul v4 Flash** | Turning replies to the cook into voice notes |
+| Product | Env variable | Used for |
+| :--- | :--- | :--- |
+| **Saaras v4** | `SARVAM_ASR_MODEL=saaras:v4` | Turning Telegram voice notes into text |
+| **Sarvam-105B** | `SARVAM_LLM_MODEL=sarvam-105b` | The agent's brain: understanding messages and choosing the next step |
+| **Bulbul v4 Flash** | `SARVAM_TTS_MODEL=bulbul:v4-flash` | Turning replies to the cook into Telegram voice notes |
 
 ---
 
@@ -106,5 +106,5 @@ Bulbul v4 Flash supports **11 languages**: 10 Indian languages and English. Saar
 
 ## Products Not Used
 
-- **Samvaad (voice agents):** made for phone calls, which Saarthi no longer uses.
+- **Samvaad (voice agents):** made for outbound phone calls, which Saarthi does not use; all voice UX runs via Telegram voice notes (Saaras v4 ASR + Bulbul v4 Flash TTS).
 - **Indus Cowork:** Saarthi places orders directly through the shop connections and runs its own weekly timer, so it does not need another service for this.

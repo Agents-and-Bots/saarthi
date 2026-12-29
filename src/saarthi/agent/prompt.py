@@ -176,14 +176,19 @@ def first_messages(
     tools: list[BaseTool],
 ) -> list[SystemMessage | HumanMessage]:
     """Return the start of the conversation for one Telegram message."""
-    items = grocery_list.items
+    is_cook = isinstance(grocery_list.person, Cook)
+    items = [
+        item
+        for item in grocery_list.items
+        if not is_cook or (item.ownership != Ownership.PERSONAL and item.owner_member_id is None)
+    ]
     situation = [
         f"Flatmates: {_quoted(person.name for person in flatmates)}",
         f"Cook: {_quoted([cook.name] if cook else [])}",
         "List now:",
         *(
             [
-                _describe_item(item, knows_fees=isinstance(grocery_list.person, Member))
+                _describe_item(item, knows_fees=not is_cook)
                 for item in [*items, *grocery_list.shown_extra_items]
             ]
             or ["- nothing"]

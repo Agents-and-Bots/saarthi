@@ -12,6 +12,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from itertools import batched
 from typing import Any
+from weakref import WeakValueDictionary
 
 from mcp.client.oauth import AuthorizationRequiredError, InMemoryOAuthStore, OAuthStore
 
@@ -78,18 +79,33 @@ class ZeptoShop:
         account: Account | None = None,
         connect: Connect = connect_to_zepto,
         cart_lock: asyncio.Lock | None = None,
+        cart_locks: WeakValueDictionary[str, asyncio.Lock] | None = None,
         *,
         can_order: bool = False,
     ) -> None:
         self.can_order = can_order  # real orders cost real money, so they must be switched on
         self._account = account
         self._connect = connect
-        # Two flats can use the same account, and Zepto keeps only one cart for it. So only one
-        # flat at a time uses a cart.
-        self._cart_lock = cart_lock or asyncio.Lock()
+        # Zepto keeps one cart per account, so lock per account rather than globally across flats.
+        self._cart_locks: WeakValueDictionary[str, asyncio.Lock] = (
+            cart_locks if cart_locks is not None else WeakValueDictionary()
+        )
+        self._cart_lock = cart_lock or self._lock_for(account)
+
+    def _lock_for(self, account: Account | None) -> asyncio.Lock:
+        if account is None:
+            return asyncio.Lock()
+        key = _account_lock_key(account)
+        lock = self._cart_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._cart_locks[key] = lock
+        return lock
 
     def for_account(self, account: Account | None) -> "ZeptoShop":
-        return ZeptoShop(account, self._connect, self._cart_lock, can_order=self.can_order)
+        return ZeptoShop(
+            account, self._connect, cart_locks=self._cart_locks, can_order=self.can_order
+        )
 
     # --- Accounts ---
 
@@ -97,11 +113,26 @@ class ZeptoShop:
         link, task = await start_zepto_sign_in()
 
         async def finish() -> SignedIn:
-            store = await task
+            try:
+                store = await task
+            except asyncio.CancelledError:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
             login, expires_at = await read_login(store)
             return SignedIn(login, await self._describe(store), expires_at)
 
-        return SignIn(link, asyncio.create_task(finish()))
+        outer = asyncio.create_task(finish())
+
+        def _cancel_inner(_: asyncio.Task[SignedIn]) -> None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
+
+        outer.add_done_callback(_cancel_inner)
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        return SignIn(link, outer)
 
     async def _describe(self, store: InMemoryOAuthStore) -> str:
         """Say which account this is, with only the first name of its owner, or say nothing."""
@@ -237,6 +268,14 @@ class ZeptoShop:
             # Only the kind of error is logged. Its text can contain addresses or keys.
             logger.warning("Zepto cannot be used: %s", type(error).__name__)
             raise _simple_error(error) from None
+
+
+def _account_lock_key(account: Account) -> str:
+    """Identify an account for per-account cart locking without exposing secrets."""
+    account_id = getattr(account.login, "_account_id", None)
+    if account_id is not None:
+        return f"saved:{account_id}"
+    return f"store:{id(account.login)}"
 
 
 def _allow(time_limit: asyncio.Timeout, seconds: float) -> None:

@@ -25,7 +25,7 @@ from saarthi.shops.base import LoginExpired, ShopUnavailable
 ZEPTO_URL = "https://mcp.zepto.co.in/mcp"
 REQUEST_SECONDS = 30
 START_SECONDS = 30
-SIGN_IN_SECONDS = 600  # after this, the link does not work any more
+SIGN_IN_SECONDS = 180  # after this, the link does not work any more
 
 # Zepto sends the browser back to this address, so signing in only works on the computer that runs
 # Saarthi. Saarthi listens there only during a sign-in.

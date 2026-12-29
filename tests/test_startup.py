@@ -86,7 +86,7 @@ def test_safe_logging_is_on_before_anything_runs(
     database_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def run_api(_: Settings) -> None:
-        main.setup_logging.assert_called_once_with(TOKEN)
+        main.setup_logging.assert_called_once_with(TOKEN, "", "", "")
 
     run = Mock(side_effect=run_api)
     monkeypatch.setattr(main, "_run_api", run)

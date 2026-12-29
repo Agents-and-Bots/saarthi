@@ -209,7 +209,7 @@ _HOST = re.compile(r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*")  # a name, so not the nu
 _PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico")
 
 
-def is_safe_link(link: Any) -> bool:
+def is_safe_link(link: Any, allowed_domains: tuple[str, ...] | None = None) -> bool:
     """Check that a payment link is a normal web address, and shows the site that it opens."""
     if not isinstance(link, str) or not _LINK.fullmatch(link):
         return False
@@ -218,8 +218,16 @@ def is_safe_link(link: Any) -> bool:
         is_normal = parts.port in (None, 443) and "@" not in parts.netloc
     except ValueError:
         return False
-    is_picture = parts.path.lower().endswith(_PICTURES)
-    return is_normal and not is_picture and bool(_HOST.fullmatch(parts.hostname or ""))
+    hostname = parts.hostname or ""
+    if not is_normal or "xn--" in hostname or not _HOST.fullmatch(hostname):
+        return False
+    if parts.path.lower().endswith(_PICTURES):
+        return False
+    if allowed_domains is not None:
+        return any(
+            hostname == domain or hostname.endswith(f".{domain}") for domain in allowed_domains
+        )
+    return True
 
 
 def clean_shop_text(text: Any, max_length: int) -> str:

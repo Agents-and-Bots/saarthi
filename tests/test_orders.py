@@ -1352,7 +1352,7 @@ async def test_item_that_is_being_paid_leads_to_a_question(
     await home.tap_label(AMAN, "Place order")
     count = len(home.sent)
     await ask_for(home, DIDI, "atta")
-    assert len(home.texts_since(count)) == 1
+    assert home.texts_since(count) == []
     question = home.private[-1]["text"]
     assert "atta (1 x 5 kg) is being ordered right now. Could you please look again?" in question
     atta = (await rows(CartItem))[-1]

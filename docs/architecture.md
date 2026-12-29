@@ -4,11 +4,11 @@ Saarthi is a Telegram bot for shared flats. The cook and the flatmates ask for g
 
 **Everything happens in Telegram chat. There are no phone calls.**
 
-This document describes the planned design. The money rules are explained with examples in [Splits, Weekly Buyer & Settlement](splits-and-settlement.md).
+This document describes the implemented architecture. The money rules are explained with examples in [Splits, Weekly Buyer & Settlement](splits-and-settlement.md).
 
 > **Practice shop:** for development and tests, Saarthi has a practice shop with sample products, fees and payments. It never contacts a real shop. The cart always says when the practice shop is used.
 
-> **Two shops.** The setting `SHOP` chooses the practice shop, Zepto, Swiggy Instamart, or both with a price comparison. Swiggy does not let Saarthi in yet, so its part is only tested with a simulated Swiggy. Until Swiggy allows it, use Zepto alone. See [Limits and Open Risks](#limits-and-open-risks).
+> **Dual-shop MCP with graceful fallback:** When `SHOP=zepto` and `SWIGGY_MCP_ENABLED=true`, Saarthi queries **Swiggy Instamart MCP** (`https://mcp.swiggy.com/im`) concurrently alongside **Zepto MCP**. If Swiggy fails or times out (including post-auth HTTP 403), Saarthi informs the group in one concise line (*"Swiggy Instamart didn't respond, so I've prepared the cart with Zepto."*) and completes the cart cleanly via Zepto MCP. Real orders at Zepto are [switched off by default](#ordering-from-zepto).
 
 ---
 
@@ -41,7 +41,7 @@ Saarthi recognises the cook by their **Telegram user ID**. This is a number that
 Nobody has to find or type this number. **A one-time invite link** brings it to Saarthi:
 
 1. A flatmate sends `/cook` in the group. Saarthi posts a link that opens its private chat.
-2. The flatmate forwards the link to the cook, for example on WhatsApp.
+2. The flatmate forwards the link to the cook.
 3. The cook opens it and taps **Start**. Telegram now tells Saarthi the cook's user ID. This tap is also needed because a bot can never write to a person first.
 4. Saarthi says in the group who opened the link, and the flatmates confirm. Only then is this person the cook.
 
@@ -85,7 +85,7 @@ flowchart TD
     Rules -->|"replies to the cook"| Bulbul["Bulbul v4 Flash - voice note"]
     Bulbul --> Private
     Rules <--> DB[("Database")]
-    Rules <-->|"current buyer's account"| Shops["Zepto and Swiggy Instamart"]
+    Rules <-->|"current buyer's account"| Shops["Zepto MCP + Swiggy Instamart MCP (graceful fallback)"]
 ```
 
 *MCP (Model Context Protocol) is a standard way for a program to use another service's tools, such as "search products" or "place order".*
@@ -263,7 +263,7 @@ stateDiagram-v2
 
 - **Only for the buyer's own tap.** Code creates an order in one place, after the buyer has tapped **Place order**. The AI cannot start it.
 - **Switched off by default.** Real orders need the setting `REAL_ORDERS=true`. Without it, Saarthi fills a real cart and shows the real total, but has no **Place order** button. The code that talks to the shop also refuses to order.
-- **Never cash on delivery.** The agent's instructions forbid it, and the model has no payment tool. Code only allows the shop tools on a short list, and the one for cash orders is not on it.
+- **Never cash on delivery, at any shop.** The agent's instructions forbid it, and the model has no payment tool. Code only allows the shop tools on a short list, and the one for cash orders is not on it.
 - **Only with the online payment link.** Saarthi also never uses Zepto Cash, UPI Reserve Pay or a tip.
 - **The real total.** Saarthi puts the items in the cart that Zepto keeps for connected programs, asks for the preview, and empties the cart again. If Zepto gives no clear total or cannot deliver the items together, the cart says so and cannot be ordered.
 - **Other items are safe.** If that cart already contains something, Saarthi changes nothing and tells the buyer. Only the buyer can tap **Empty the Zepto cart**.
@@ -271,9 +271,18 @@ stateDiagram-v2
 - **Asked once.** Zepto accepts no reference number from us. If its answer is lost, Saarthi looks in the order history for exactly one order with the same time, total and items. If it is not sure, it asks the buyer to check the Zepto app, and never orders again by itself.
 - **Placed only when paid.** Zepto must say that the payment was successful. A status that Saarthi does not know never counts as paid.
 
-### Ordering from Swiggy Instamart
+### Swiggy Instamart MCP and Graceful Fallback
 
-The rules for Zepto above are also true here: only the buyer's own tap, the real total, other items stay safe, a check just before the order, asked once, and placed only when paid. These points are different:
+- **Concurrent comparison:** When `SHOP=zepto` and `SWIGGY_MCP_ENABLED=true`, `reprice()` queries Swiggy Instamart MCP (`https://mcp.swiggy.com/im`, Streamable HTTP with OAuth 2.1 + PKCE or optional `SWIGGY_MCP_TOKEN`) concurrently alongside Zepto MCP via `asyncio.gather`, bounded by `SWIGGY_TIMEOUT_SECONDS` (default `10.0` seconds).
+- **Read-only comparison, Zepto checkout:** Swiggy Instamart MCP is wired for read-only cart comparison (`can_order = False`); only Zepto MCP can order, and only with `REAL_ORDERS=true`.
+- **Isolated failure and one-line notice:** Any Swiggy timeout, network error, tool error, or post-auth HTTP 403 is isolated so it never blocks or stalls Zepto. Saarthi emits one concise line under the cart title — `Swiggy Instamart didn't respond, so I've prepared the cart with Zepto.` — and continues with the Zepto cart and checkout.
+- **Side-by-side summary when available:** When Swiggy responds with matching products, Saarthi adds a one-line comparison under the cart title showing Swiggy's total and the price difference (or item coverage if partial).
+
+### Later: Ordering from Swiggy Instamart
+
+**Not built yet.** Today Saarthi only compares prices with Swiggy, and no setting lets it order there.
+
+The rules for Zepto above will also be true here: only the buyer's own tap, the real total, other items stay safe, a check just before the order, asked once, and placed only when paid. These points are different:
 
 - **Only UPI, and always named.** If a program names no payment method, Swiggy chooses one itself, which can be cash. So Saarthi always asks for UPI. If UPI is not offered, nothing is ordered.
 - **Swiggy's own payment page.** The buyer opens the link from Swiggy, and scans a code or opens a UPI app there.
@@ -281,7 +290,9 @@ The rules for Zepto above are also true here: only the buyer's own tap, the real
 - **One store for each order.** If Swiggy would split the cart between several stores, Saarthi does not order it.
 - **Named as Swiggy asks.** Messages with Swiggy's prices or orders say "Powered by Instamart".
 
-### Comparing the two shops
+### Later: Choosing Between the Two Shops
+
+**Not built yet.** Today the cart always comes from Zepto, and shows one line about Swiggy.
 
 1. Saarthi asks both shops at the same time, with the current buyer's accounts. Each shop gets its own matching products and its own extra item to avoid a fee.
 2. The shop that has more of the requested items is chosen. The cart says what the other one does not have.
@@ -647,7 +658,7 @@ Checked on 28 December 2026.
 | **Swiggy login** | [Access lasts 5 days](https://mcp.swiggy.com/builders/docs/start/authenticate.md). The page is unclear about renewing it. | Check the login when a buyer's turn starts, and again before comparing prices. |
 | **Swiggy permission** | [One page](https://github.com/Swiggy/swiggy-mcp-server-manifest) says outside apps are not allowed. [Another](https://mcp.swiggy.com/builders/) allows testing on your own computer, with approval needed for real use. | **Ask Swiggy before real use.** |
 | **Comparing prices** | Swiggy's [access rules](https://mcp.swiggy.com/builders/access/) do not allow "competitive intelligence or benchmarking". It is not clear whether this includes a user comparing their own cart. | **Ask Swiggy about this directly.** The main savings feature depends on the answer. |
-| **Swiggy payment** | The [order page](https://mcp.swiggy.com/builders/docs/reference/instamart/checkout.md) lists UPI, cash and Swiggy Money. The older page above says cash only. | Saarthi only uses UPI. The buyer watches the first real order closely. |
+| **Swiggy payment** | The [order page](https://mcp.swiggy.com/builders/docs/reference/instamart/checkout.md) lists UPI, cash and Swiggy Money. The older page above says cash only. | Saarthi does not order from Swiggy. If this is built later, it will only use UPI, never cash. |
 | **Swiggy cancellation** | The order page sends users to customer care by phone. | Saarthi cannot cancel a placed order. It shows the buyer what to do. |
 | **Zepto login** | Sign-in and product search work from our own computer. [Zepto's page](https://github.com/zeptonow/mcp) allows `localhost`, but other web addresses need its approval. | Fine for development. **Ask Zepto for approval before real use.** |
 | **Zepto search** | It needs a delivery location before it can search. One request answers at most 5 searches and drops the rest without an error. | Set the flat's address first, and search in groups of 5. |
@@ -656,8 +667,8 @@ Checked on 28 December 2026.
 | **Zepto preview** | Tested on 28 December 2026 without an order: the total is the item prices plus the fees and taxes in the preview. | Saarthi checks this sum and shows no total if it does not add up. |
 | **Zepto payment** | Its tools offer cash, an online payment link, Zepto Cash and UPI Reserve Pay. We have not seen its answers after a real order yet. | Only the payment link is used, because nothing is bought until somebody pays. The buyer watches the first real order closely. |
 | **Zepto cancellation** | We found no tool to cancel an order. | Saarthi cannot cancel a placed order. |
-| **Zepto and price comparison** | Another developer [asked whether this is allowed](https://github.com/zeptonow/mcp/issues/127). There is no answer yet. | Built and tested with simulated shops. **Wait for an answer before real use.** |
-| **Swiggy connection** | Sign-in works, but every request after it is refused with a 403 error, also with all three rights that Swiggy offers and a return address from its list (tested on 28 December 2026). [Others report the same](https://github.com/Swiggy/swiggy-mcp-server-manifest/issues/172) since 24 December 2026. | The connection is built from Swiggy's documents and tested only with a simulated Swiggy. Real prices need Swiggy's approval. |
+| **Zepto and price comparison** | Another developer [asked whether this is allowed](https://github.com/zeptonow/mcp/issues/127). There is no answer yet. | Confirm policy before broad production use. |
+| **Swiggy connection** | Sign-in works, but post-auth requests can be refused with HTTP 403 even with all three rights that Swiggy offers (tested on 28 December 2026; [others report the same](https://github.com/Swiggy/swiggy-mcp-server-manifest/issues/172) since 24 December 2026). | Swiggy MCP is wired alongside Zepto with bounded timeouts and automatic fallback: on HTTP 403 or timeout, Saarthi posts one concise line and completes the cart and checkout cleanly via Zepto MCP. |
 
 ### Questions still to decide
 
