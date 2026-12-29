@@ -6,11 +6,13 @@ for has said in the group that this is really their account.
 
 import asyncio
 import logging
+import re
+from collections.abc import Callable
 from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from telegram import Update
-from telegram.ext import Application, ContextTypes
+from telegram import Chat, Message, Update
+from telegram.ext import Application, ContextTypes, filters
 
 from saarthi import clock
 from saarthi.bot.access import Refused, require
@@ -38,9 +40,28 @@ NO_KEY = (
 )
 LINK = (
     "please sign in to {shop} here: {link}\n"
-    "This link is only for you. It works once, for 3 minutes, and only in a browser on the "
-    "computer that runs Saarthi. Type passwords and codes only on the shop's own page, never here."
+    "This link is only for you and works once, for 3 minutes. "
+    "Type passwords and codes only on the shop's own page, never here.\n"
+    "• On the computer running Saarthi: just sign in and it connects automatically.\n"
+    "• On your phone: sign in with your Zepto number & OTP; when the last page cannot open "
+    "localhost:8787, copy that URL from your phone's address bar and send it in a "
+    "private message to me (or use /finishconnect <url>)."
 )
+NO_ACTIVE_SIGN_IN = (
+    "You do not have an active sign-in right now. Send /connect in the group to start one."
+)
+MISSING_CALLBACK_URL = (
+    "Please send the full callback URL after /finishconnect, "
+    "for example: /finishconnect http://localhost:8787/callback?code=...&state=..."
+)
+INVALID_CALLBACK_URL = (
+    "That callback URL does not match your active sign-in (or it has expired). "
+    "Please check that you copied the full URL, or send /connect in the group to try again."
+)
+CALLBACK_ACCEPTED = (
+    "Got it! Finishing your sign-in now — check the group in a moment to confirm your account."
+)
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 CONNECT_COOLDOWN = timedelta(seconds=30)
 CONNECT_TOO_SOON = "please wait 30 seconds before requesting another sign-in link."
 CANNOT_START = (
@@ -87,6 +108,7 @@ async def _find_flatmate(session: AsyncSession, update: Update) -> tuple[Househo
 
 async def stop_sign_in(speaker: Speaker, member: Member) -> None:
     """Make a link that this person did not finish useless."""
+    speaker.bot_data.get("sign_in_callbacks", {}).pop(member.telegram_user_id, None)
     if task := speaker.sign_ins.pop(member.id, None):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -139,13 +161,22 @@ async def _sign_in(speaker: Speaker, app: Application, member: Member) -> None:
         await _set_signing_in(member, False)
         return
     # The person needs minutes, and the flat must not wait for them.
-    task = asyncio.create_task(_wait_for_person(speaker, app, member, sign_in.task))
+    callbacks = app.bot_data.setdefault("sign_in_callbacks", {})
+    if sign_in.submit_callback is not None:
+        callbacks[member.telegram_user_id] = sign_in.submit_callback
+    task = asyncio.create_task(
+        _wait_for_person(speaker, app, member, sign_in.task, sign_in.submit_callback)
+    )
     task.add_done_callback(lambda _: sign_in.task.cancel())  # even if it never began to wait
     speaker.sign_ins[member.id] = task
 
 
 async def _wait_for_person(
-    speaker: Speaker, app: Application, member: Member, sign_in: asyncio.Task[SignedIn]
+    speaker: Speaker,
+    app: Application,
+    member: Member,
+    sign_in: asyncio.Task[SignedIn],
+    submit_callback: Callable[[str], bool] | None = None,
 ) -> None:
     try:
         signed_in = await sign_in
@@ -172,6 +203,10 @@ async def _wait_for_person(
             )
         target_speaker = Speaker.for_flat(app, household) if household is not None else speaker
         await target_speaker.tell(current_member or member, NOT_FINISHED)
+    finally:
+        callbacks = app.bot_data.get("sign_in_callbacks", {})
+        if submit_callback and callbacks.get(member.telegram_user_id) is submit_callback:
+            callbacks.pop(member.telegram_user_id, None)
     await _set_signing_in(member, False)
     speaker.sign_ins.pop(member.id, None)
 
@@ -201,12 +236,84 @@ async def _save_login(speaker: Speaker, member: Member, signed_in: SignedIn) -> 
 
 
 async def stop_sign_ins(app: Application) -> None:
+    app.bot_data.get("sign_in_callbacks", {}).clear()
     sign_ins = app.bot_data.get("sign_ins", {})
     tasks = list(sign_ins.values())
     sign_ins.clear()
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _extract_callback_url(text: str) -> str | None:
+    match = _URL_RE.search(text)
+    return match.group(0).rstrip(")>.,\"'") if match else None
+
+
+def is_callback_text(text: str) -> bool:
+    """Return True if text contains an OAuth callback URL with code and state."""
+    url = _extract_callback_url(text)
+    if url is None:
+        return False
+    lowered = url.lower()
+    return "callback" in lowered and "code=" in lowered and "state=" in lowered
+
+
+class _CallbackMessageFilter(filters.MessageFilter):
+    """Match plain text messages containing an OAuth callback URL."""
+
+    def filter(self, message: Message) -> bool:
+        return bool(message.text and is_callback_text(message.text))
+
+
+CALLBACK_MESSAGE_FILTER = _CallbackMessageFilter()
+
+
+async def _delete_if_group(update: Update) -> None:
+    """Best-effort delete a callback URL message posted in a group chat."""
+    if update.effective_chat and update.effective_chat.type != Chat.PRIVATE:
+        if update.effective_message is not None:
+            with continue_after_refusal():
+                await update.effective_message.delete()
+
+
+async def _submit_callback_message(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, raw_text: str
+) -> None:
+    await _delete_if_group(update)
+    user = update.effective_user
+    chat = update.effective_chat
+    if user is None or chat is None:
+        return
+    callbacks: dict[int, Callable[[str], bool]] = context.bot_data.setdefault(
+        "sign_in_callbacks", {}
+    )
+    submit = callbacks.get(user.id)
+    if submit is None:
+        await chat.send_message(NO_ACTIVE_SIGN_IN)
+        return
+    url = _extract_callback_url(raw_text)
+    if url is None:
+        await chat.send_message(MISSING_CALLBACK_URL)
+        return
+    if not submit(url):
+        await chat.send_message(INVALID_CALLBACK_URL)
+        return
+    if callbacks.get(user.id) is submit:
+        callbacks.pop(user.id, None)
+    await chat.send_message(CALLBACK_ACCEPTED)
+
+
+async def finish_connect(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle /finishconnect <callback_url> in private chat or group chat."""
+    raw_text = " ".join(context.args) if context.args else ""
+    await _submit_callback_message(update, context, raw_text)
+
+
+async def private_callback_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle a pasted OAuth callback URL in private chat."""
+    raw_text = update.effective_message.text if update.effective_message else ""
+    await _submit_callback_message(update, context, raw_text or "")
 
 
 # --- Confirming the account and choosing the address ---

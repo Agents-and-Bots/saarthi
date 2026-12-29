@@ -54,7 +54,10 @@ __all__ = [
 def make_shop(settings: Settings) -> Shop:
     """Return the primary shop chosen in the settings."""
     if settings.shop == "zepto":
-        return ZeptoShop(can_order=settings.real_orders)
+        return ZeptoShop(
+            can_order=settings.real_orders,
+            redirect_uri=settings.zepto_redirect_uri,
+        )
     return PracticeShop()
 
 

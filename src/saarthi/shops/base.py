@@ -3,6 +3,7 @@
 import asyncio
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -76,6 +77,7 @@ class SignIn:
 
     link: str | None  # None if there is nothing to open
     task: asyncio.Task[SignedIn]
+    submit_callback: Callable[[str], bool] | None = None
 
 
 # --- Products and prices ---
