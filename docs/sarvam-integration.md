@@ -48,8 +48,8 @@ For *"Add 2 bread, and shampoo for Charu"*, the agent makes this tool call:
 
 ```text
 add_items(items=[
-  {name="bread",   quantity=2, unit="pack", amount_words="2", ownership="not_said"},
-  {name="shampoo", ownership="personal", owner="Charu", owner_words="for Charu"}
+  {name="bread",   request_words="Add 2 bread", quantity=2, unit="pack", amount_words="2", ownership="not_said"},
+  {name="shampoo", request_words="shampoo for Charu", ownership="personal", owner="Charu", owner_words="for Charu"}
 ])
 ```
 

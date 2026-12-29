@@ -149,7 +149,11 @@ flowchart TD
 
 **The agent only gets the tools that make sense now.** For example, if no question about a recent order is open, it does not get `answer_recent_check`. For every message it must choose a tool, so a request cannot be lost silently.
 
-**The agent must quote the message.** When it gives an amount or says who an item is for, it must copy the exact words that say so. Code checks two things:
+**Nothing changes unless the newest message asks for it.** For every item that the agent adds, removes, marks or answers for, it must copy the exact words of the newest message that ask for it. A short answer such as "yes" or "the common one" is enough. If the words are missing or not in the message, code sends the call back once. After that nothing is changed for the item, and Saarthi asks the sender to write it again. Item names are often translated ("doodh" becomes milk), so code checks the words and not the name.
+
+If the agent takes a call back after a correction, nothing from that call counts. If it only forgets some items, Saarthi says that something may be missing.
+
+**The agent must also quote amounts and owners.** When it gives an amount or says who an item is for, it must copy the exact words that say so. Code checks two things:
 
 1. The words are really in the message.
 2. Nothing in the quoted words disagrees with the agent.
@@ -168,7 +172,7 @@ If a check fails, the amount stays empty, or Saarthi asks who the item is for. C
 
 **There is no list of allowed phrases.** People can say "for everyone" in endless ways, and a list would reject many correct answers. The agent can still be wrong, so people check it twice: the cart shows who each item is for, and a flatmate approves the split.
 
-**Removing is not adding.** "Remove the milk" and "we don't need milk any more" take milk off the list. The agent must never add an item that the person does not want.
+**Removing is not adding.** "Remove the milk" and "we don't need milk any more" take milk off the list. The agent must never add an item that the person does not want. If the item is not on the list, Saarthi only says so.
 
 **Code searches the shop, not the agent.** When the list is ready, code searches for every item. Sarvam only marks which results really match, and code then chooses the product, the number of packs and the price.
 

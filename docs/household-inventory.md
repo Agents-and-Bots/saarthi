@@ -98,6 +98,10 @@ The extra item is **common**. Saarthi adds one only when the order already has a
 
 1. **The cart is posted in the group**, with the total, the savings, and which items are common or personal. Saarthi asks: *"Does anyone want to add something?"*
 2. **Flatmates add or remove items in chat.** New items go through the same checks. *"Remove the milk"* or *"we don't need milk any more"* takes milk off the list, and Saarthi says who removed it. The cart is updated.
+   - **A new amount changes the item, it does not add a second one.** After *"milk for everyone"*, *"make it 2 milk"* from the same person changes that milk, and Saarthi does not ask again who it is for. *"One more milk"* is added to the amount on the list. If the units do not fit, such as one packet and 2 kg, the amount stays and Saarthi asks for the total.
+   - **Another person's amount:** if two people ask for the same item, the larger amount counts. A flatmate lowers it only with clear words, such as *"only 1 milk for everyone"*.
+   - **A shorter name:** *"shampoo"* can mean the Dove shampoo on the list. But *"no milk today"* does not remove milk chocolate: Saarthi asks *"Do you mean milk chocolate?"*
+   - **A question changes nothing:** *"do we have milk?"* does not mean that the milk is still needed.
 3. **The buyer gives the final yes** by tapping **Place order**. If the buyer is busy or has not seen the message, any flatmate can [change the buyer](splits-and-settlement.md#if-the-buyer-is-busy).
 4. **Saarthi checks the price once more.** If it changed, the buyer must confirm again.
 5. **The buyer pays the shop.** Any payment link is posted in the group with the buyer tagged.
