@@ -13,7 +13,6 @@ from telegram import (
     Chat,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
-    Message,
     MessageEntity,
     ReplyParameters,
 )
@@ -32,13 +31,17 @@ from saarthi.bot.list_message import (
     is_or_was,
     write_list,
 )
+from saarthi.bot.processor import ChatProcessor
 from saarthi.bot.remembering import remember_saarthi
+from saarthi.bot.seen import describe_list, get_seen_carts
 from saarthi.bot.telegram_tools import (
     continue_after_refusal,
     is_blocked,
     join_short,
+    may_have_arrived,
     tag_person,
 )
+from saarthi.bot.typing import show_typing_in_group
 from saarthi.buyers import NoBuyer
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
@@ -51,6 +54,7 @@ from saarthi.grocery_list import (
     Person,
     Question,
     QuestionKind,
+    is_on_list,
     is_ready,
     waits_for_recent_answer,
 )
@@ -62,6 +66,7 @@ from saarthi.shops import AddressMissing, LoginExpired, Shop
 logger = logging.getLogger(__name__)
 
 MAX_ITEMS_LENGTH = 1000
+UNKNOWN_ID = 0  # of a message that Telegram probably sent, but did not confirm in time
 # For a preview, Telegram would open the link itself. Sign-in and payment links are only for people.
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 NO_PRICES = (
@@ -112,6 +117,8 @@ class Speaker:
         self.bot = context.bot
         self.bot_data = context.bot_data
         self.sign_ins: dict[int, asyncio.Task] = context.bot_data.setdefault("sign_ins", {})
+        self.seen = get_seen_carts(context.bot_data)
+        self.processor: ChatProcessor = context.application.update_processor
         self.was_refused = False  # by Telegram, for any message
 
     @classmethod
@@ -125,11 +132,13 @@ class Speaker:
         """Say what was removed or already listed, ask the questions, and post the list."""
         if isinstance(person, Cook):
             await self.post_news(person.household_id)  # see save_cook_news()
-            if _only_unresolved_cook_items(update):
-                are_asked = [await self._ask(question) for question in update.questions]
+            is_list_awaited = self.processor.has_postponed(self.chat.id)
+            if _only_unresolved_cook_items(update) and not is_list_awaited:
+                is_all_asked = await self._ask_all(update)
                 if update.cart_id is not None:
                     async with get_session_factory().begin() as session:
-                        await CartRepository(session).set_posted(update.cart_id, all(are_asked))
+                        await CartRepository(session).set_posted(update.cart_id, is_all_asked)
+                    self.seen[update.cart_id].is_pending = not is_all_asked
                 return
             await self.ask_and_post(update)
             return
@@ -146,16 +155,58 @@ class Speaker:
         await self.ask_and_post(update)
 
     async def ask_and_post(self, update: ListUpdate, note: Line | None = None) -> None:
-        """Ask the open questions, and post the list if needed. With a note, it has no prices."""
-        are_asked = [await self._ask(question) for question in update.questions]
+        """Ask the open questions, and post the list if needed. With a note, it has no prices.
+
+        If the next message of the group already waits, only the last one posts the list.
+        """
+        is_all_asked = await self._ask_all(update)
         if note:
             await self.post_without_prices(update.cart_id, note)
         elif update.must_post:
+            if update.items and self.processor.postpone(self.chat.id):
+                return  # the list is not posted yet, and post_waiting_list() looks for it
             await self._post_list(update)
-        if update.questions and (not update.must_post or not all(are_asked)):
+        if update.questions and (not update.must_post or not is_all_asked):
             # If a question was refused, the timer asks it again.
             async with get_session_factory().begin() as session:
-                await CartRepository(session).set_posted(update.cart_id, all(are_asked))
+                carts = CartRepository(session)
+                cart = await session.get(Cart, update.cart_id)
+                if not is_all_asked and (cart.is_posted or not update.must_post):
+                    items = [i for i in await carts.list_items(cart) if not i.is_fee_filler]
+                    shown = describe_list(cart, [item for item in items if is_on_list(item)])
+                    self.seen[cart.id].posted_list = shown
+                await carts.set_posted(cart.id, is_all_asked)
+        if update.cart_id is not None:
+            async with get_session_factory()() as session:
+                cart = await session.get(Cart, update.cart_id)
+                self.seen[cart.id].is_pending = not cart.is_posted
+
+    def has_posted(self, cart: Cart, items: list[CartItem]) -> bool:
+        """Check if the group has seen exactly this list, and only a question was refused."""
+        return self.seen[cart.id].posted_list == describe_list(cart, items)
+
+    async def _ask_all(self, update: ListUpdate) -> bool:
+        """Ask the questions that are not in the chat yet. Return False if one was refused."""
+        if update.cart_id is None:
+            return True
+        seen = self.seen[update.cart_id]
+        if update.must_post:
+            seen.posted_list = None
+        is_all_asked = True
+        to_ask = [question for question in update.questions if not seen.shows(question)]
+        seen.is_pending = True  # until everything is sent
+        for question in to_ask:
+            is_asked = await self._ask(question)
+            is_heard = is_asked and not await self._is_unreachable(question.person)
+            seen.remember(question, is_heard)
+            is_all_asked = is_all_asked and is_asked
+        return is_all_asked
+
+    async def _is_unreachable(self, person: Person | None) -> bool:
+        if not isinstance(person, Cook):
+            return False
+        async with get_session_factory()() as session:
+            return not (await session.get(Cook, person.id)).is_reachable
 
     async def _ask(self, question: Question) -> bool:
         items = question.items
@@ -194,7 +245,8 @@ class Speaker:
     async def post_cart(self, cart_id: int) -> None:
         """Get prices for everything that is ready, and post the cart or the list."""
         try:
-            view = await reprice(self.shop, self.chat_model, cart_id, self.comparison_shop)
+            async with show_typing_in_group(self.chat):
+                view = await reprice(self.shop, self.chat_model, cart_id, self.comparison_shop)
             if view is None:
                 return
             has_prices = view.cart.stage == CartStage.OPEN
@@ -244,6 +296,7 @@ class Speaker:
         """The cart is ordered or closed, so its buttons do nothing any more."""
         async with get_session_factory().begin() as session:
             old_ids = await CartRepository(session).replace_messages(cart_id, [])
+        self.seen.pop(cart_id, None)
         await self._remove_buttons(old_ids)
 
     async def _remove_buttons(self, message_ids: list[int]) -> None:
@@ -251,25 +304,28 @@ class Speaker:
             with continue_after_refusal():
                 await self.bot.edit_message_reply_markup(self.chat.id, old_id, reply_markup=None)
 
-    async def post(self, drafts: list[Draft], reply_to: int | None = None) -> bool:
+    async def post(
+        self, drafts: list[Draft], reply_to: int | None = None, *, must_arrive: bool = False
+    ) -> bool:
         """Send a text that may need more than one message. Return False if a part was refused."""
-        _, is_complete = await self._send_all(drafts, reply_to)
+        _, is_complete = await self._send_all(drafts, reply_to, must_arrive)
         return is_complete
 
     async def _send_all(
-        self, drafts: list[Draft], reply_to: int | None = None
+        self, drafts: list[Draft], reply_to: int | None = None, must_arrive: bool = False
     ) -> tuple[list[int], bool]:
         """Return the IDs of the messages with buttons, and whether everything was sent."""
         ids = []
         for draft in drafts:
             buttons = InlineKeyboardMarkup.from_column(draft.buttons) if draft.buttons else None
-            message = await self._send(draft.text, draft.tags, buttons, reply_to)
-            if message is None:
-                message = await self._send(draft.text, draft.tags, buttons, reply_to)
-            if message is None:
+            sending = (draft.text, draft.tags, buttons, reply_to, must_arrive)
+            message_id = await self._send(*sending)
+            if message_id is None:
+                message_id = await self._send(*sending)
+            if message_id is None:
                 return ids, False
-            if buttons:
-                ids.append(message.message_id)
+            if buttons and message_id != UNKNOWN_ID:
+                ids.append(message_id)
         return ids, True
 
     async def _say_not_complete(self, cart_id: int) -> None:
@@ -295,7 +351,12 @@ class Speaker:
         return await self.tell(person, words, buttons)
 
     async def tell(
-        self, person: Person, words: str, buttons: InlineKeyboardMarkup | None = None
+        self,
+        person: Person,
+        words: str,
+        buttons: InlineKeyboardMarkup | None = None,
+        *,
+        must_arrive: bool = False,
     ) -> bool:
         """Send exactly these words. A flatmate is tagged in the group.
 
@@ -306,7 +367,7 @@ class Speaker:
         if isinstance(person, Cook):
             return await self._write_to_cook(person, text, buttons)
         tags = [tag_person(person.telegram_user_id, person.name)]
-        return await self._send(text, tags, buttons) is not None
+        return await self._send(text, tags, buttons, must_arrive=must_arrive) is not None
 
     async def answer(self, person: Person, text: str, message_id: int) -> bool:
         """Reply to a question with exactly these words. The cook can also listen to them."""
@@ -341,6 +402,8 @@ class Speaker:
             await self._write_privately(cook.telegram_user_id, text, buttons, reply_to)
         except TelegramError as error:
             logger.warning("Telegram refused a private message: %s", type(error).__name__)
+            if may_have_arrived(error):
+                return True
             if is_blocked(error):
                 await self._say_cook_is_unreachable(cook)
                 return True
@@ -400,8 +463,9 @@ class Speaker:
             await self._write_privately(news.telegram_user_id, words)
         except TelegramError as error:
             logger.warning("Telegram refused a private message: %s", type(error).__name__)
-            self.was_refused = not is_blocked(error)
-            return is_blocked(error)
+            is_done = is_blocked(error) or may_have_arrived(error)
+            self.was_refused = not is_done
+            return is_done
         return True
 
     async def announce(
@@ -419,15 +483,26 @@ class Speaker:
         tags: list[MessageEntity] | None = None,
         buttons: InlineKeyboardMarkup | None = None,
         reply_to: int | None = None,
-    ) -> Message | None:
-        with continue_after_refusal():
-            return await self.chat.send_message(
+        must_arrive: bool = False,
+    ) -> int | None:
+        """Return the ID of the message, or None if it must be sent again.
+
+        After a timeout, the message was probably sent, so it counts as sent. But some messages are
+        worse to lose than to see twice, such as a payment link. They must arrive.
+        """
+        try:
+            message = await self.chat.send_message(
                 text,
                 entities=tags,
                 reply_markup=buttons,
                 link_preview_options=NO_PREVIEW,
                 reply_parameters=_reply_to(reply_to),
             )
+            return message.message_id
+        except TelegramError as error:
+            logger.warning("Telegram did not confirm a message: %s", type(error).__name__)
+            if may_have_arrived(error) and not must_arrive:
+                return UNKNOWN_ID
         self.was_refused = True
         return None
 

@@ -5,6 +5,7 @@ import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+import httpx
 from telegram import (
     Bot,
     CallbackQuery,
@@ -13,7 +14,7 @@ from telegram import (
     MessageEntity,
     User,
 )
-from telegram.error import BadRequest, Forbidden, TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,8 @@ async def replace_message(
         except TelegramError as error:
             if "not modified" in error.message.lower():  # the second tap of a double tap
                 return
+            if may_have_arrived(error):
+                return
     with continue_after_refusal():
         await query.message.chat.send_message(text, reply_markup=buttons)
 
@@ -126,6 +129,16 @@ def continue_after_refusal() -> Iterator[None]:
         yield
     except TelegramError as error:
         logger.warning("Telegram refused a message or its answer: %s", type(error).__name__)
+
+
+def may_have_arrived(error: TelegramError) -> bool:
+    """Check if Telegram got the request, and only its answer came too late.
+
+    It has nearly always sent the message then, so sending it again would show it twice. If there
+    was no connection, or the request was not sent completely, nothing arrived.
+    """
+    not_sent = (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.WriteTimeout)
+    return isinstance(error, TimedOut) and not isinstance(error.__cause__, not_sent)
 
 
 def is_blocked(error: TelegramError) -> bool:

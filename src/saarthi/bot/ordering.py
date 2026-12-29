@@ -23,6 +23,7 @@ from saarthi.bot.telegram_tools import (
     join_short,
     replace_buttons,
 )
+from saarthi.bot.typing import show_typing
 from saarthi.buyers import get_week, is_expired, open_account
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
@@ -111,7 +112,8 @@ async def cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     with continue_after_refusal():
         await answer_tap(update.callback_query)
     if choice == "place":
-        await _place(speaker, household, cart_id, version, buyer)
+        async with show_typing(update):
+            await _place(speaker, household, cart_id, version, buyer)
     else:
         await tell_about_closed_lists(speaker, household.id)
 
@@ -161,12 +163,13 @@ async def empty_cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         account = await BuyerRepository(session).find_account(buyer.id, speaker.shop.key)
     with continue_after_refusal():
         await answer_tap(update.callback_query, "OK, I will empty it and get new prices.")
-    try:
-        await speaker.shop.for_account(open_account(account)).empty_cart()
-    except ShopUnavailable as error:
-        await speaker.post_without_prices(cart_id, await speaker.explain(cart_id, error))
-        return
-    await speaker.post_cart(cart_id)
+    async with show_typing(update):
+        try:
+            await speaker.shop.for_account(open_account(account)).empty_cart()
+        except ShopUnavailable as error:
+            await speaker.post_without_prices(cart_id, await speaker.explain(cart_id, error))
+            return
+        await speaker.post_cart(cart_id)
 
 
 def _names(items: list[CartItem]) -> str:
@@ -265,7 +268,8 @@ async def failed_order_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE
         text = "OK, this list is closed."
     else:
         try:
-            list_news = await orders.check_earlier_orders(speaker.shop, order.cart_id)
+            async with show_typing(update):
+                list_news = await orders.check_earlier_orders(speaker.shop, order.cart_id)
         except ShopUnavailable:
             raise Refused(CANNOT_CHECK) from None
         await tell_news(speaker, household.id, list_news)
@@ -278,7 +282,8 @@ async def failed_order_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE
     if choice == "stop":
         await tell_about_closed_lists(speaker, household.id)
     else:
-        await post_open_list(speaker, household.id)
+        async with show_typing(update):
+            await post_open_list(speaker, household.id)
 
 
 # --- What the group hears ---
@@ -350,7 +355,7 @@ async def _post_split(speaker: Speaker, order: Order) -> bool:
         drafts = await write_split(session, order)
         tries = await OrderRepository(session).list_for_cart(order.cart_id)
         paid_twice = await OrderRepository(session).list_bought_twice(order)
-    if not await speaker.post(drafts):
+    if not await speaker.post(drafts, must_arrive=True):
         return False
     warnings = []
     if any(one.stage in IN_PAYMENT and not one.is_paid_otherwise for one in tries):
@@ -358,7 +363,7 @@ async def _post_split(speaker: Speaker, order: Order) -> bool:
     if paid_twice:
         warnings.append(_warn_about_two_payments(paid_twice))
     if warnings and not order.is_split_posted:
-        if not await speaker.tell(order.buyer, "\n".join(warnings)):
+        if not await speaker.tell(order.buyer, "\n".join(warnings), must_arrive=True):
             return False
     async with get_session_factory().begin() as session:
         await OrderRepository(session).set_split_posted(order)
@@ -398,7 +403,8 @@ async def _post_stage(speaker: Speaker, order: Order) -> bool:
     needs_login = order.may_still_be_paid and await _has_expired_login(order)
     if needs_login:
         text += SIGN_IN_AGAIN.format(shop=speaker.shop.name)
-    return await speaker.tell(order.buyer, text, order_buttons(order.id, can_retry, needs_login))
+    buttons = order_buttons(order.id, can_retry, needs_login)
+    return await speaker.tell(order.buyer, text, buttons, must_arrive=True)
 
 
 async def _has_expired_login(order: Order) -> bool:
@@ -498,9 +504,25 @@ async def post_open_list(
         if cart is None or cart.is_posted:
             return
         was_open = cart.stage == CartStage.OPEN
-        update = await grocery_list.ask_again()
+        only_questions = note is None and speaker.has_posted(cart, grocery_list.items)
+        list_update = await grocery_list.ask_again()
+        if only_questions:  # one of them was refused, but the group has the list
+            list_update.must_post = False
+            cart.is_posted = not list_update.questions
     # If Saarthi stopped while it asked for prices, trying that again could stop it again.
-    is_risky = after_restart and not was_open and any(map(is_ready, update.items))
+    is_risky = after_restart and not was_open and any(map(is_ready, list_update.items))
     if is_risky:
         note = Line(RESTARTED, button=try_again_button())
-    await speaker.ask_and_post(update, note)
+    await speaker.ask_and_post(list_update, note)
+
+
+async def post_waiting_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs after every update. After the last of several quick messages, post one list for all."""
+    chat = update.effective_chat
+    if chat is None or not context.application.update_processor.take_postponed(chat.id):
+        return
+    async with get_session_factory()() as session:
+        household = await HouseholdRepository(session).find_household(chat.id)
+    if household:
+        async with show_typing(update):
+            await post_open_list(Speaker(chat, context), household.id)

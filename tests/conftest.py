@@ -118,6 +118,7 @@ async def home(flat: FakeTelegram) -> FakeTelegram:
     flat.log.clear()
     flat.edits.clear()
     flat.voices.clear()
+    flat.actions.clear()
     flat.sarvam.spoken.clear()
     flat.sarvam.model.translations = 0
     return flat

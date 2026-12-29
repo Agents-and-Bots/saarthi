@@ -121,7 +121,7 @@ async def test_errors_are_logged_without_what_people_wrote(
         (lambda: httpx.Response(400, json={}), False),
     ],
 )
-async def test_only_outages_are_announced_once(
+async def test_problems_are_announced_once_in_normal_chat(
     home: FakeTelegram,
     monkeypatch: pytest.MonkeyPatch,
     answer: Callable[[], httpx.Response],
@@ -132,7 +132,7 @@ async def test_only_outages_are_announced_once(
     home.app.bot_data["chat_model"] = _connect_model(lambda _: answer())
     for _ in range(2):
         await home.write(DEV, "atta khatam")
-    expected = [SARVAM_IS_DOWN] if is_outage else [NOT_READ, NOT_READ]
+    expected = [SARVAM_IS_DOWN] if is_outage else [NOT_READ]
     assert [message["text"] for message in home.sent] == expected
 
 

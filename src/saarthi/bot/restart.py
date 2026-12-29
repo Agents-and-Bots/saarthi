@@ -8,6 +8,7 @@ from functools import partial
 from telegram.ext import Application
 
 from saarthi.bot.ordering import check_orders, post_open_list
+from saarthi.bot.seen import get_seen_carts
 from saarthi.bot.speaking import Speaker
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.cook_repository import CookRepository
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 async def finish_interrupted_work(app: Application) -> None:
     """Run before the first update, so that new messages come after the old work."""
+    get_seen_carts(app.bot_data).clear()
     async with get_session_factory().begin() as session:
         with_news = await CookRepository(session).list_households_with_news()
         with_order = await OrderRepository(session).list_households_with_open_order()

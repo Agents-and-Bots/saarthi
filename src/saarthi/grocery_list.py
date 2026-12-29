@@ -60,6 +60,7 @@ class Question:
     items: list[CartItem]
     person: Person | None  # who must answer, or None if any flatmate can
     number: int  # see Request.owner_question
+    is_new: bool = True  # False if it was asked before, but maybe not everybody has seen it
 
 
 @dataclass
@@ -150,6 +151,7 @@ class GroceryList:
     new_request: Request | None = None  # the message being read now, once it adds an item
     _changed: bool = False
     _touched: list[CartItem] = field(default_factory=list)  # may need a question now
+    _unseen: list[CartItem] = field(default_factory=list)  # may have a question nobody has seen
     _already_listed: list[CartItem] = field(default_factory=list)
     _answered: list[CartItem] = field(default_factory=list)  # found or needed, in this message
     _found: list[CartItem] = field(default_factory=list)  # in this message
@@ -595,7 +597,7 @@ class GroceryList:
         A changed list goes back to collecting, because its old prices do not count any more.
         """
         if self._changed and not self.cart.is_posted:
-            self._touched = self.items  # also ask what Telegram refused before
+            self._unseen = self.items  # also ask what Telegram refused before
         questions = self._next_questions()
         # A question also brings back a list that the group has not seen completely.
         must_post = self._changed or bool(questions and not self.cart.is_posted)
@@ -620,27 +622,31 @@ class GroceryList:
 
     async def ask_again(self) -> ListUpdate:
         """Return the list with all open questions, because the group may not have seen them."""
-        self._touched = self.items
+        self._unseen = self.items
         update = await self.finish()
         update.must_post = True
         return update
 
     def _next_questions(self) -> list[Question]:
         questions = []
-        requests = {item.request_id: item.request for item in self._touched}
+        requests = {item.request_id: item.request for item in self._unseen or self._touched}
         for request in requests.values():
             touched = [item for item in self._touched if item.request is request]
+            unseen = [item for item in self._unseen if item.request is request]
             items = [item for item in self.items if item.request is request]
-            if any(waits_for_recent_answer(item) for item in touched):
+            if any(waits_for_recent_answer(item) for item in touched + unseen):
+                is_new = any(waits_for_recent_answer(item) for item in touched)
                 asked = [item for item in items if waits_for_recent_answer(item)]
                 person = who_answers_recent(request)
-                questions.append(Question(QuestionKind.RECENT, request, asked, person, 0))
-            if any(waits_for_owner(item) for item in touched):
-                request.owner_question += 1
+                questions.append(Question(QuestionKind.RECENT, request, asked, person, 0, is_new))
+            if any(waits_for_owner(item) for item in touched + unseen):
+                is_new = any(waits_for_owner(item) for item in touched)
+                if is_new or request.owner_question == 0:  # or the buttons still count
+                    request.owner_question += 1
                 unclear = [item for item in items if waits_for_owner(item)]
-                person = who_answers_owner(request)
+                number, person = request.owner_question, who_answers_owner(request)
                 questions.append(
-                    Question(QuestionKind.OWNER, request, unclear, person, request.owner_question)
+                    Question(QuestionKind.OWNER, request, unclear, person, number, is_new)
                 )
         return questions
 

@@ -738,12 +738,29 @@ async def test_plain_text_next_to_an_item_is_not_lost_silently(home: FakeTelegra
     + [cut_off(add("atta")), cut_off(("ignore", {}))],
     ids=["empty", "text", "other tool", "broken", "cut off", "cut off after a call", "ignore"],
 )
-async def test_unusable_answers_are_always_announced(home: FakeTelegram, answer: Any) -> None:
-    for _ in range(2):
+async def test_unusable_answers_are_announced(home: FakeTelegram, answer: Any) -> None:
+    for _ in range(3):  # once in a row, because this can be normal chat
         home.sarvam.will(answer, answer)  # an answer that is cut off is asked for once more
         await home.write(DEV, "atta khatam")
-    assert [message["text"] for message in home.sent] == [NOT_READ, NOT_READ]
+    assert [message["text"] for message in home.sent] == [NOT_READ]
+    for _ in range(2):  # but always to somebody who tagged Saarthi, and to the cook
+        home.sarvam.will(answer, answer)
+        await home.ask(DEV, "atta khatam")
+        home.sarvam.will(answer, answer)
+        await home.write(DIDI, "atta khatam")
+    assert [message["text"] for message in home.sent] == [NOT_READ] * 3
+    assert [message["text"] for message in home.private] == [f"[{NOT_READ}]"] * 2
     assert await rows(Cart) == await rows(CartItem) == []
+
+
+async def test_unusable_answer_is_announced_again_after_a_message_that_was_read(
+    home: FakeTelegram,
+) -> None:
+    for _ in range(2):
+        home.sarvam.will("")
+        await home.write(DEV, "atta khatam")
+        await home.write(DEV, "good morning")
+    assert [message["text"] for message in home.sent] == [NOT_READ, NOT_READ]
 
 
 async def test_outage_is_announced_after_an_unusable_answer(home: FakeTelegram) -> None:

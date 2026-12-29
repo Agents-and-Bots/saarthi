@@ -11,9 +11,11 @@ Saarthi should make shared groceries easy for everyone. The flatmates and Saarth
 - **Short messages:** each cart or summary should fit on one phone screen.
 - **Buttons for simple answers:** common or personal, place order, change buyer, approve a split, I paid, received.
 - **One question for several items:** Saarthi does not send a separate message for each unclear item.
+- **One cart for quick messages:** if several messages come right after each other in the group, Saarthi reads them one by one, asks its questions, and posts one cart after the last one. In a busy group it posts a cart after about 30 seconds anyway.
 - **Tag the right person:** when Saarthi needs an answer from one person, it tags them. Only that person's tap counts.
 - **Silent, unless it is needed:** Saarthi does not answer normal chat in the group. If someone tags it or replies to its message, it always answers. In the cook's private chat, it answers every message.
 - **Follow-ups are understood:** Saarthi remembers the last few messages of a chat for up to an hour, so *"make it 2"* or *"yes"* is enough. It never does an earlier request again.
+- **Show that it is working:** Telegram shows "typing…" for as long as Saarthi works on a message, a slow button or a slow command, also between two messages. In normal group chat it only starts when Saarthi has found a request.
 - **No secrets in chat:** passwords and one-time codes are typed only on the shop's own page.
 
 ---

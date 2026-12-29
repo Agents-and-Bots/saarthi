@@ -20,6 +20,7 @@ from saarthi.bot.telegram_tools import (
     continue_after_refusal,
     replace_buttons,
 )
+from saarthi.bot.typing import show_typing
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import CartStage
@@ -119,7 +120,8 @@ async def try_again_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             raise Refused(NOTHING_TO_TRY)
     with continue_after_refusal():
         await answer_tap(update.callback_query, "Trying again.")
-    await Speaker.for_flat(context.application, grocery_list.household).post_cart(cart.id)
+    async with show_typing(update):
+        await Speaker.for_flat(context.application, grocery_list.household).post_cart(cart.id)
 
 
 async def _show_result(
@@ -135,4 +137,5 @@ async def _show_result(
         await answer_tap(query, "Saved.")
     await replace_buttons(query, buttons_without(query, answered_id) if answered_id else None)
     speaker = Speaker.for_flat(context.application, grocery_list.household)
-    await speaker.post_update(result, grocery_list.person)
+    async with show_typing(update):
+        await speaker.post_update(result, grocery_list.person)

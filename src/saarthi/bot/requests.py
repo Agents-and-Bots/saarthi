@@ -5,11 +5,11 @@ answers. In the cook's private chat, every message is for Saarthi, so it always 
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
 from telegram import Update, Voice
-from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -29,6 +29,7 @@ from saarthi.bot.remembering import (
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.tagging import is_tagged, without_tags
 from saarthi.bot.telegram_tools import that_fit
+from saarthi.bot.typing import show_typing
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cook, Household
 from saarthi.db.repository import HouseholdRepository
@@ -78,17 +79,29 @@ async def text_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     sender = await _find_sender(update, context)
     if sender is None:
         return
-    if text := without_tags(update.message, context.bot):
-        await _read(update, context, sender, text)
-    else:
-        text = ONLY_TAGGED_FOR_COOK if isinstance(sender.person, Cook) else ONLY_TAGGED
-        await _say_fixed(update, sender, text)
+    async with show_typing(update, at_once=sender.must_answer) as start_typing:
+        if text := without_tags(update.message, context.bot):
+            await _read(update, context, sender, text, start_typing)
+        else:
+            text = ONLY_TAGGED_FOR_COOK if isinstance(sender.person, Cook) else ONLY_TAGGED
+            await _say_fixed(update, sender, text)
 
 
 async def voice_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     sender = await _find_sender(update, context)
     if sender is None:
         return
+    async with show_typing(update, at_once=sender.must_answer) as start_typing:
+        await _hear(update, context, sender, start_typing)
+
+
+async def _hear(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    sender: "_Sender",
+    start_typing: Callable[[], Awaitable[None]],
+) -> None:
+    """Turn a voice note into text, and give that to the agent."""
     person, speaker, voice = sender.person, sender.speaker, update.message.voice
     if voice.file_size is None:
         await speaker.say(person, VOICE_WITHOUT_SIZE)
@@ -116,7 +129,7 @@ async def voice_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not text:
         await speaker.say(person, VOICE_NOT_CLEAR)
         return
-    await _read(update, context, sender, text)
+    await _read(update, context, sender, text, start_typing)
 
 
 @dataclass
@@ -181,27 +194,25 @@ def _is_anonymous_admin(update: Update) -> bool:
 
 
 async def _read(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, sender: _Sender, message: str
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    sender: _Sender,
+    message: str,
+    start_typing: Callable[[], Awaitable[None]],
 ) -> None:
     """Give a message to the agent, and tell the flat what changed after it is saved.
 
     If it must be answered, a message without any request is a question to Saarthi. A message can
-    also have both. Then the request is done first, and one answer is written after it.
+    also have both. Then the request is done first, and one answer is written after it. In
+    normal chat, typing only starts when the agent has found a request.
     """
-    chat, speaker, person = update.effective_chat, sender.speaker, sender.person
-
-    async def show_typing() -> None:
-        try:
-            await chat.send_action(ChatAction.TYPING)
-        except TelegramError as error:
-            logger.info("Typing was not shown: %s", type(error).__name__)
-
+    speaker, person = sender.speaker, sender.person
     try:
         result = await read_message(
             speaker.chat_model,
             person,
             message,
-            show_typing,
+            start_typing,
             save_cook_news,
             sender.earlier,
             sender.replied_to,
@@ -213,7 +224,7 @@ async def _read(
     except Exception:  # nothing was saved
         await _say_sarvam_failed(update, context, sender, UnusableAnswer())
         raise  # so that it is logged
-    context.chat_data["sarvam_is_down"] = False
+    context.chat_data.pop("told_failures", None)
     remember_person(sender.conversation, person, message)  # only now, because it was really read
     if changes := describe_changes(result.update):
         remember_saarthi(sender.conversation, f"{changes}.")
@@ -230,7 +241,6 @@ async def _read(
         is_cook = isinstance(person, Cook)
         await speaker.say(person, MAY_HAVE_MISSED if is_cook else LIST_MAY_BE_INCOMPLETE)
     if needs_answer:
-        await show_typing()
         await _answer(update, context, sender, message, result)
 
 
@@ -341,15 +351,16 @@ async def _say_sarvam_failed(
 ) -> None:
     """Tell the chat that a message was not read.
 
-    An outage is only announced once until Sarvam works again, so that Saarthi does not answer
-    every normal message with an error. But the cook, and who tagged Saarthi, always hear it.
+    Each problem is only announced once until a message is read again, so that Saarthi does not
+    answer every normal message with an error. But the cook, and who tagged Saarthi, always hear it.
     """
     speaker, person, is_down = sender.speaker, sender.person, not isinstance(error, UnusableAnswer)
-    was_down = context.chat_data.get("sarvam_is_down", False)
-    context.chat_data["sarvam_is_down"] = is_down
     text = down_text if is_down else unusable_text
+    told: set[str] = context.chat_data.setdefault("told_failures", set())
+    was_told = text in told
+    told.add(text)
     if not sender.must_answer:
-        if not (is_down and was_down):
+        if not was_told:
             await update.message.reply_text(text)
         return
     if isinstance(person, Cook) and not is_down:

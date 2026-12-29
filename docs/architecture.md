@@ -207,6 +207,8 @@ Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` 
 - Saarthi's carts and prices, and all links, are never kept in this memory. Of the address, it only ever knows the short name, such as "Home".
 - If someone replies to a message, the agent also gets the text of that message, but only if Saarthi, a flatmate or the cook wrote it. Links in it are hidden.
 - Waiting is safe. While Saarthi waits for an answer, nothing is running. If Saarthi restarts, it continues from what is saved.
+- If Telegram refuses a message, Saarthi sends it again later. Only the refused question is repeated, not the ones that arrived.
+- If Telegram takes a message but answers too late, Saarthi does not send it again, because the group would see it twice. Payment links, sign-in links, news about an order that needs action, and the split are the exceptions: for them, twice is better than never.
 - A message is saved completely or not at all. If something fails halfway, nothing changes.
 - Each request has a limit on how many tools it can use, so the agent cannot run forever.
 - **`/reset` starts again, for testing.** Any flatmate can send it in the group. Saarthi forgets the recent conversation of the group and of the cook's private chat, closes the open list in any stage and a list whose payment failed, and deletes news that Telegram still refuses. Household data, stock, orders and money do not change, and a cart whose order may exist is not touched. The closed list stays in the database as cancelled, so its old buttons can never change a new item. In the cook's private chat, `/reset` only forgets that conversation.
