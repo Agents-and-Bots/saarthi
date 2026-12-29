@@ -1,20 +1,32 @@
 """Tests for the final yes, the order and its payment. All orders are in the practice shop."""
 
 import asyncio
+import re
 import sqlite3
 from collections.abc import Awaitable, Callable
 from contextlib import closing
 from typing import Any
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi import orders
 from saarthi.bot.app import OLD_BUTTON, prepare
+from saarthi.bot.ordering import tell_news
 from saarthi.bot.speaking import Speaker
 from saarthi.db.database import get_engine, get_session_factory
-from saarthi.db.models import Cart, CartItem, InventoryItem, Order, OrderItem, ShopAccount
+from saarthi.db.models import (
+    Cart,
+    CartItem,
+    CartStage,
+    Household,
+    InventoryItem,
+    Order,
+    OrderItem,
+    ShopAccount,
+)
 from saarthi.money import divide_in_proportion
 from saarthi.orders import CART_CHANGED
 from saarthi.shops import (
@@ -30,8 +42,28 @@ from saarthi.shops import (
 )
 from saarthi.shops.practice import PAYMENT_LINK, Ending
 from tests.conftest import Clock
-from tests.fake_telegram import AMAN, BELA, DEV, DIDI, GROUP, FakeTelegram, person
-from tests.helpers import approve, ask_for, connect_account, item_states, listed, rows
+from tests.fake_telegram import (
+    AMAN,
+    BELA,
+    CHARU,
+    DEV,
+    DIDI,
+    GROUP,
+    FakeTelegram,
+    links_in,
+    person,
+    tagged_in,
+)
+from tests.helpers import (
+    ExampleShop,
+    approve,
+    ask_for,
+    connect_account,
+    item_states,
+    listed,
+    refuse_part,
+    rows,
+)
 
 FOR_CHARU = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
 PLACED = (  # atta 249, mustard oil 174 and salt 28
@@ -102,9 +134,18 @@ async def test_order_from_yes_to_delivery(
     await home.tap_label(AMAN, "Place order")
     [message] = home.sent
     assert message["text"] == (
-        f"Aman, please pay ₹451 here: {PAYMENT_LINK}\n"
+        "Your Practice shop cart: ₹451\n\n"
+        "Common: ₹423\n"
+        "- atta: 1 x Aashirvaad Chakki Atta, 5 kg – ₹249\n"
+        "- mustard oil: 1 x Fortune Mustard Oil, 1 ltr – ₹174\n\n"
+        "Extra item: ₹28\n"
+        "- salt: 1 x Tata Salt, 1 kg – ₹28\n\n"
+        "Fees: none\n\n"
+        f"Aman, please check this cart first. If it is right, please pay ₹451 here: {PAYMENT_LINK}"
+        "\nIf something is wrong, do not pay. Nothing is bought until somebody pays.\n"
         "I will say here when Practice shop confirms the order."
     )
+    assert links_in(message) == {}  # the practice shop has no pages
     assert home.last_tagged == ["Aman"]
     assert message["link_preview_options"] == {"is_disabled": True}
     assert await _stages() == (["ordering"], ["payment_pending"])
@@ -226,7 +267,8 @@ async def test_new_buyer_can_order_and_the_old_one_cannot(
     assert home.last_answer == CART_CHANGED
     assert shop.placed == []
     await home.tap_label(BELA, "Place order")
-    assert home.last_text.startswith("Bela, please pay ₹451")
+    assert "\n\nBela, please check this cart first." in home.last_text
+    assert "please pay ₹451 here:" in home.last_text
 
 
 async def test_buttons_of_an_old_cart(home: FakeTelegram, shop: CountingShop) -> None:
@@ -719,7 +761,9 @@ async def test_unsafe_payment_link_is_not_posted(
 
     shop.place_order = place_order
     await home.tap_label(AMAN, "Place order")
-    assert home.last_text.startswith("Aman, please pay ₹451 in the Practice shop app.")
+    assert "\n\nAman, please check this cart first." in home.last_text
+    assert "please pay ₹451 in the Practice shop app.\n" in home.last_text
+    assert "://" not in home.last_text
 
 
 async def test_slow_shop_is_not_waited_for(
@@ -870,7 +914,7 @@ STOPS = {
     "after the check": (orders, "create_order"),
     "after saving the order": (PracticeShop, "place_order"),
     "after the shop's answer": (orders, "_save_answer"),
-    "before the message": (Speaker, "tell"),
+    "before the message": (Speaker, "post"),
 }
 
 
@@ -957,6 +1001,187 @@ async def test_telegram_refuses_the_payment_link(home: FakeTelegram, shop: Count
     [text] = home.texts_since(0)
     assert PAYMENT_LINK in text
     assert len(shop.placed) == 1
+
+
+# --- The cart in the payment message ---
+
+
+def _add_up(texts: list[str]) -> int:
+    """Return the total that a reader gets from the lines with products, fees and a discount."""
+    text = "\n".join(texts).replace(",", "")
+    products = [int(price) for price in re.findall(r"^- .* – ₹(\d+)$", text, re.MULTILINE)]
+    [fees] = re.findall(r"^Fees: (?:₹(\d+)|none)$", text, re.MULTILINE)
+    discount = re.findall(r"^Discount: ₹(\d+)$", text, re.MULTILINE)
+    return sum(products) + int(fees or 0) - sum(map(int, discount))
+
+
+async def test_payment_message_adds_up_with_every_kind_of_item(
+    home: FakeTelegram, example_shop: ExampleShop
+) -> None:
+    example_shop.discount = 10_00
+    await ask_for(home, DEV, "shampoo", **FOR_CHARU)
+    await ask_for(home, DIDI, "atta", "paneer")
+    async with get_session_factory().begin() as session:
+        await session.execute(
+            update(CartItem).where(CartItem.name == "atta").values(is_fee_filler=True)
+        )
+        [cart] = await session.scalars(select(Cart))
+        order = await _save_order(session, cart)
+    await tell_news(Speaker.for_flat(home.app, (await rows(Household))[0]), order.household_id, [])
+    message = home.sent[-1]
+    assert message["text"] == (
+        "Your Practice shop cart: ₹779\n\n"
+        "Common: ₹400\n"
+        "- paneer: 2 x Amul Fresh Paneer, 200 g – ₹400\n\n"
+        "Personal, Charu: ₹120\n"
+        "- shampoo: 1 x Clinic Plus Shampoo, 175 ml – ₹120\n\n"
+        "Extra item: ₹249\n"
+        "- atta: 1 x Aashirvaad Chakki Atta, 5 kg – ₹249\n\n"
+        "Fees: ₹20\n"
+        "Discount: ₹10\n\n"
+        "Aman, please check this cart first. If it is right, please pay ₹779 in the "
+        "Practice shop app.\n"
+        "If something is wrong, do not pay. Nothing is bought until somebody pays.\n"
+        "I will say here when Practice shop confirms the order."
+    )
+    assert _add_up([message["text"]]) == 779
+    assert tagged_in(message) == ["Aman"]
+
+
+async def _save_order(session: AsyncSession, cart: Cart) -> Order:
+    cart.stage = CartStage.RECHECKING
+    await session.flush()
+    order, _ = await orders.create_order(session, cart.id, cart.version, PracticeShop())
+    return order
+
+
+async def test_payment_message_is_about_the_order_and_not_the_list(
+    home: FakeTelegram, shop: CountingShop
+) -> None:
+    await _open_cart(home)
+    shop.next_order = Ending.NEVER_PAID
+    home.refused_words = "please pay"
+    await home.tap_label(AMAN, "Place order")
+    async with get_session_factory().begin() as session:
+        await session.execute(update(CartItem).values(product_name="Changed", price_paise=1))
+    home.refused_words = ""
+    await home.tick()
+    assert "1 x Aashirvaad Chakki Atta, 5 kg – ₹249" in home.last_text
+    assert "Changed" not in home.last_text
+
+
+class LongShop(CountingShop):
+    """Finds everything, with long names, and nobody pays yet."""
+
+    async def search(self, queries: list[str]) -> dict[str, list[Product]]:
+        name = "Extra Special Family Value Pack With A Long Name 🥛"
+        return {q: [Product(f"p-{q}", f"s-{q}", f"{q} {name}", "1 pc", 40_00, 9)] for q in queries}
+
+
+async def _open_long_cart(home: FakeTelegram) -> LongShop:
+    shop = home.app.bot_data["shop"] = LongShop()
+    shop.next_order = Ending.NEVER_PAID
+    for start in (0, 25, 50):
+        await ask_for(home, DIDI, *[f"thing {n}" for n in range(start, start + 25)])
+    await ask_for(home, DEV, *[f"soap {n}" for n in range(25)], **FOR_CHARU)
+    home.sent.clear()
+    return shop
+
+
+def _check_long_payment(messages: list[dict[str, Any]]) -> None:
+    texts = [message["text"] for message in messages]
+    assert len(texts) > 1
+    assert all(f"(Part {n} of {len(texts)})" in text for n, text in enumerate(texts, 1))
+    assert sum(text.count("\n- ") for text in texts) == 100
+    assert _add_up(texts) == 100 * 40 - 50
+    # Only the last message has the link, the buyer's tag and the request to pay.
+    *first, last = messages
+    for message in first:
+        assert (tagged_in(message), "://" in message["text"]) == ([], False)
+        assert "please pay" not in message["text"]
+    assert tagged_in(last) == ["Aman"]
+    assert last["text"].count(PAYMENT_LINK) == 1
+    assert last["text"].index("Discount: ") < last["text"].index("Aman, please check")
+
+
+async def test_long_cart_has_the_payment_link_only_at_the_end(home: FakeTelegram) -> None:
+    shop = await _open_long_cart(home)
+    await home.tap_label(AMAN, "Place order")
+    _check_long_payment(home.sent)
+    await home.tick()
+    assert "Part 1" in home.sent[0]["text"] and len(shop.placed) == 1
+    _check_long_payment(home.sent)  # nothing is posted twice
+
+
+@pytest.mark.parametrize("words", ["(Part 1 of", "(Part 2 of", "please pay"])
+async def test_refused_part_of_the_payment_message_is_posted_again(
+    home: FakeTelegram, monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    shop = await _open_long_cart(home)
+    with monkeypatch.context() as patch:
+        refuse_part(home, patch, words, times=2)  # also when it is sent once more
+        await home.tap_label(AMAN, "Place order")
+    assert not any(PAYMENT_LINK in text for text in home.texts_since(0))
+    [order] = await rows(Order)
+    assert (order.stage, order.is_posted) == ("payment_pending", False)
+    home.refused_words = ""
+    home.sent.clear()
+    for _ in range(3):
+        await home.tick()
+    _check_long_payment(home.sent)
+    assert (await rows(Order))[0].is_posted
+    assert len(shop.placed) == 1
+
+
+async def test_repeated_taps_post_one_payment_message(
+    home: FakeTelegram, shop: CountingShop
+) -> None:
+    cart = await _open_cart(home)
+    shop.next_order = Ending.NEVER_PAID
+    data = f"cart:place:{cart.id}:{cart.version}"
+    for who in (CHARU, DIDI):
+        await home.tap(who, data, GROUP)
+    assert shop.placed == []
+    await asyncio.gather(*(home.tap(AMAN, data) for _ in range(4)))
+    await home.tap(AMAN, data)
+    assert len(shop.placed) == 1
+    [text] = home.texts_since(0)
+    assert text.count(PAYMENT_LINK) == 1
+
+
+async def test_payment_message_is_only_for_the_group(
+    home: FakeTelegram, shop: CountingShop
+) -> None:
+    """The cook never sees it, and its link and prices are not kept in the short memory."""
+    await _open_cart(home)
+    home.private.clear()
+    shop.next_order = Ending.NEVER_PAID
+    await home.tap_label(AMAN, "Place order")
+    assert PAYMENT_LINK in home.last_text
+    assert home.private == []
+    kept = [
+        line.text
+        for conversation in home.app.bot_data["conversations"].values()
+        for line in conversation.recent()
+    ]
+    assert kept
+    assert not any("://" in text or "₹" in text or "please pay" in text for text in kept)
+
+
+async def test_payment_message_asks_for_a_login_that_has_ended(
+    home: FakeTelegram, shop: CountingShop, time: Clock
+) -> None:
+    await _open_cart(home)
+    shop.next_order = Ending.NEVER_PAID
+    home.refused_words = "please pay"
+    await home.tap_label(AMAN, "Place order")
+    async with get_session_factory().begin() as session:
+        await session.execute(update(ShopAccount).values(login_expires_at=time.time))
+    home.refused_words = ""
+    await tell_news(Speaker.for_flat(home.app, (await rows(Household))[0]), 1, [])
+    assert PAYMENT_LINK in home.last_text
+    assert "Your Practice shop login does not work any more." in home.last_text
+    assert home.last_labels == ["Connect"]
 
 
 async def test_nothing_private_is_logged(
@@ -1199,15 +1424,15 @@ async def test_news_that_comes_during_a_message_is_also_posted(
     home: FakeTelegram, shop: CountingShop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _open_cart(home)
-    normal = Speaker.tell
+    normal = Speaker.post
 
-    async def tell(speaker: Speaker, *arguments: Any) -> bool:
+    async def post(speaker: Speaker, *arguments: Any, **options: Any) -> bool:
         async with get_session_factory().begin() as session:
             await session.execute(update(Order).values(stage="needs_checking"))
-        return await normal(speaker, *arguments)
+        return await normal(speaker, *arguments, **options)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Speaker, "tell", tell)
+        patch.setattr(Speaker, "post", post)
         await home.tap_label(AMAN, "Place order")
     assert not (await rows(Order))[0].is_posted
 

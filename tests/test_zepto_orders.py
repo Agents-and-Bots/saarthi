@@ -25,16 +25,28 @@ from saarthi.shops import (
     ShopOrder,
     ShopUnavailable,
     ZeptoShop,
+    find_product_link,
     zepto,
     zepto_orders,
 )
+from tests import fake_zepto
 from tests.conftest import Clock
 from tests.fake_sarvam import add, item
-from tests.fake_telegram import AMAN, BELA, DIDI, FakeTelegram
-from tests.fake_zepto import ADDRESS, FEES, GEL, MILK, PAY_LINK, TOAST, PretendZepto
+from tests.fake_telegram import AMAN, BELA, DIDI, FakeTelegram, links_in
+from tests.fake_zepto import (
+    ADDRESS,
+    FEES,
+    GEL,
+    MILK,
+    PAY_LINK,
+    TOAST,
+    PretendZepto,
+    say_status,
+)
 from tests.helpers import approve, connect_account, rows
 
 ORDER_ID = "0b0b0b0b-1111-4222-8333-444444444444"
+OTHER_ID = "0c0c0c0c-1111-4222-8333-444444444444"
 EXAMPLE = CartPrice(233_00, 19_65)  # the real example: 2 x 50 + 133 + 13 + 6.65 = 252.65
 IN_THE_WAY = {("other", "other-store"): 3}
 
@@ -467,6 +479,57 @@ async def test_only_a_successful_payment_is_an_order(
     assert fake.confirmed == 0
 
 
+def _with_line(line: str) -> tuple[None, str]:
+    return None, f"{say_status(ORDER_ID, 'SUCCESS')[1]}\n{line}"
+
+
+@pytest.mark.parametrize(
+    ("payment", "state"),
+    [
+        (say_status(ORDER_ID, "PENDING"), OrderState.UNPAID),
+        (say_status(ORDER_ID, "SUCCESS"), OrderState.PLACED),
+        (say_status(ORDER_ID.upper(), "SUCCESS"), OrderState.PLACED),
+        (say_status(ORDER_ID, "FAILED"), OrderState.PAYMENT_REFUSED),
+        (say_status(ORDER_ID, "CANCELLED"), OrderState.PAYMENT_REFUSED),
+        (say_status(ORDER_ID, "ON_HOLD"), OrderState.PAYMENT_UNCLEAR),
+        (say_status(ORDER_ID, "SUCCESS EXPECTED"), OrderState.PAYMENT_UNCLEAR),
+        (say_status(ORDER_ID, ""), OrderState.PAYMENT_UNCLEAR),
+        (say_status(OTHER_ID, "SUCCESS"), OrderState.PAYMENT_UNCLEAR),
+        (_with_line(f"Order ID: {OTHER_ID}"), OrderState.PAYMENT_UNCLEAR),
+        (_with_line("Current Status: PENDING"), OrderState.PAYMENT_UNCLEAR),
+        (_with_line("Payment status: PENDING"), OrderState.PAYMENT_UNCLEAR),
+        (_with_line("Payment status: not known yet"), OrderState.PAYMENT_UNCLEAR),
+        (_with_line("Payment status: success"), OrderState.PLACED),
+        ((None, "Current Status:\nSUCCESS"), OrderState.PAYMENT_UNCLEAR),
+        ((None, "The current status: SUCCESS"), OrderState.PAYMENT_UNCLEAR),
+        (({"status": "SUCCESS"}, "Payment is pending."), OrderState.PAYMENT_UNCLEAR),
+    ],
+)
+async def test_payment_status_that_is_only_in_the_text(
+    fake: PretendZepto, time: Clock, payment: Any, state: OrderState
+) -> None:
+    _add(fake)
+    fake.payment = payment
+    answer = await _shop(fake).find_order(_saved(time, shop_order_id=ORDER_ID))
+    assert (answer.state, answer.shop_order_id) == (state, ORDER_ID)
+    # The text asks to call the tool again with poll: true, but it is only data.
+    asked = [arguments for name, arguments in fake.calls if name == "check_payment_status"]
+    assert asked == [{"orderId": ORDER_ID, "poll": False}]
+
+
+async def test_only_status_words_of_a_text_are_logged(
+    fake: PretendZepto, time: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    _add(fake)
+    for line in ("Payment status: ON_HOLD", "Payment status: call 98765 43210"):
+        fake.payment = _with_line(line)
+        await _shop(fake).find_order(_saved(time, shop_order_id=ORDER_ID))
+    assert "status from Zepto: ON_HOLD / SUCCESS (NoneType)" in caplog.text
+    assert "status from Zepto: SUCCESS / not one clear word (NoneType)" in caplog.text
+    for private in ("98765", ORDER_ID, "INSTRUCTION"):
+        assert private not in caplog.text
+
+
 async def test_only_the_word_of_an_unknown_status_is_logged(
     fake: PretendZepto, time: Clock, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -706,6 +769,35 @@ async def test_whole_order_in_the_group(
     assert fake.confirmed == 1
 
 
+async def test_whole_order_if_the_payment_status_is_only_a_text(
+    group: FakeTelegram, fake: PretendZepto, time: Clock
+) -> None:
+    await _open_cart(group)
+    fake.fails["get_order_detail"] = "refused"  # as the real Zepto while an order is not paid
+    await group.tap_label(AMAN, "Place order")
+    order_id = fake.orders[0]["id"]
+    fake.payment = say_status(order_id, "PENDING")
+    count = len(group.sent)
+    for _ in range(3):
+        time.forward(minutes=4)
+        await group.tick()
+    [order] = await rows(Order)
+    assert (order.stage, order.shop_order_id, order.is_watched) == (
+        "payment_pending",
+        order_id,
+        True,
+    )
+    assert group.texts_since(count) == []
+
+    fake.payment = say_status(order_id, "SUCCESS")
+    await group.tick()  # the total cannot be compared yet
+    assert await _stages() == ["payment_pending"]
+    fake.fails.clear()
+    await group.tick()
+    assert "Order placed. Aman paid ₹252.65." in group.last_text
+    assert (await _stages(), fake.confirmed) == (["placed"], 1)
+
+
 async def test_only_the_buyers_tap_orders(group: FakeTelegram, fake: PretendZepto) -> None:
     await _open_cart(group)
     await group.tap_label(BELA, "Place order")
@@ -748,6 +840,62 @@ async def test_new_price_before_the_check(group: FakeTelegram, fake: PretendZept
     await group.tap_label(AMAN, "Place order")
     assert (fake.confirmed, await _stages()) == (0, [])
     assert "₹259.65" in group.last_text
+
+
+MILK_ID = "0d0d0d0d-1111-4222-8333-444444444444"
+
+
+async def test_product_names_open_their_page(
+    group: FakeTelegram, fake: PretendZepto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    milk, toast = (MILK_ID, "s-milk", "Fresh 🥛 Milk", "500 ml", 50_00), (*TOAST[:2], "Toast 🍞")
+    monkeypatch.setitem(fake_zepto.PRODUCTS, "milk", milk)
+    monkeypatch.setitem(fake_zepto.PRODUCTS, "toast", (*toast, "1 pc", 133_00))
+    fake.products = {row[0]: row for row in fake_zepto.PRODUCTS.values()}
+    await _open_cart(group)
+    await group.tap_label(AMAN, "Place order")
+    message = group.sent[-1]
+    assert message["text"] == (
+        "Your Zepto cart: ₹252.65\n\n"
+        "Common: ₹233\n"
+        "- toast: 1 x Toast 🍞, 1 pc – ₹133\n"
+        "- milk: 2 x Fresh 🥛 Milk, 500 ml – ₹100\n\n"
+        "Fees: ₹19.65\n\n"
+        "Aman, please check this cart first. If it is right, please pay ₹252.65 here: "
+        f"{PAY_LINK}\n"
+        "If something is wrong, do not pay. Nothing is bought until somebody pays.\n"
+        "I will say here when Zepto confirms the order."
+    )
+    # The ID of the toast is no real one, so it has no link. An emoji counts as two units.
+    page = f"https://www.zepto.com/pn/item/pvid/{MILK_ID}"
+    assert links_in(message) == {"Fresh 🥛 Milk": page}
+    assert group.last_tagged == ["Aman"]
+    assert "parse_mode" not in message
+    assert message["link_preview_options"] == {"is_disabled": True}
+
+
+@pytest.mark.parametrize(
+    "product_id",
+    [
+        "",
+        "v-milk",
+        MILK_ID[:-1],
+        f"{MILK_ID}0",
+        f"{MILK_ID}\n",
+        f"{MILK_ID}?next=https://evil.example",
+        f"../{MILK_ID}",
+        f"@evil.example/{MILK_ID}",
+        MILK_ID.replace("0", "٠"),
+    ],
+)
+def test_product_id_that_is_not_valid_gives_no_link(product_id: str) -> None:
+    assert find_product_link("zepto", product_id) is None
+
+
+def test_only_zepto_has_product_links() -> None:
+    assert find_product_link("zepto", MILK_ID) == f"https://www.zepto.com/pn/item/pvid/{MILK_ID}"
+    for shop in ("practice", "swiggy", ""):
+        assert find_product_link(shop, MILK_ID) is None
 
 
 @pytest.mark.parametrize("matches", [0, 1, 2])

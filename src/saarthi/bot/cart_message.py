@@ -1,4 +1,4 @@
-"""Writes the priced cart. Everything that the total contains is shown."""
+"""Writes the priced cart, and the ordered cart. Everything that the total contains is shown."""
 
 from saarthi.bot.buttons import (
     CONFIRM,
@@ -10,17 +10,25 @@ from saarthi.bot.buttons import (
     remove_extra_button,
     try_again_button,
 )
-from saarthi.bot.drafts import Draft, Line, Section, write_drafts
+from saarthi.bot.drafts import Draft, Line, Link, Section, write_drafts
 from saarthi.bot.list_message import describe_purchase, describe_question, is_or_was
 from saarthi.bot.telegram_tools import that_fit
-from saarthi.db.models import Cart, CartItem, Member, Ownership, RecentCheck
+from saarthi.db.models import (
+    Cart,
+    CartItem,
+    Member,
+    Order,
+    OrderItem,
+    Ownership,
+    RecentCheck,
+)
 from saarthi.domain.amounts import describe_amount
 from saarthi.grocery_list import is_ready, waits_for_recent_answer
 from saarthi.money import format_rupees
 from saarthi.permissions import Role
 from saarthi.pricing.choosing import MAX_PACKS, Problem
 from saarthi.pricing.reprice import CartView
-from saarthi.shops import Shop
+from saarthi.shops import Shop, find_product_link
 
 TEST_MODE = "Test mode: this is a real {shop} cart, but ordering is switched off."
 QUESTION = "Does anyone want to add something? If not, the buyer can tap {button} now."
@@ -49,6 +57,38 @@ def write_cart(view: CartView, shop: Shop) -> list[Draft]:
     is_complete = bool(_found(view)) and _has_total(view)
     drafts[-1].buttons += cart_buttons(view.cart, _final_button(shop) if is_complete else None)
     return drafts
+
+
+def write_ordered_cart(
+    order: Order, items: list[OrderItem], shop: str, request: str
+) -> list[Draft]:
+    """Return everything that was ordered, and last what its buyer is asked to do.
+
+    The request is one line, so that it stays in one piece: only the last message has the payment
+    link and tags the buyer. Product names are complete, because the buyer pays for these products.
+    """
+    chosen = [item for item in items if not item.is_fee_filler]
+    groups = [("Common", [item for item in chosen if item.owner is None])]
+    for owner in {item.owner.id: item.owner for item in chosen if item.owner}.values():
+        own = [item for item in chosen if item.owner_member_id == owner.id]
+        groups.append((f"Personal, {owner.name}", own))
+    groups.append(("Extra item", [item for item in items if item.is_fee_filler]))
+
+    sections = [Section(Line(f"Your {shop} cart: {format_rupees(order.total_paise)}"))]
+    for heading, group in groups:
+        if group:
+            lines = [_ordered_line(item, order.shop) for item in group]
+            sections.append(Section(Line(f"{heading}: {_price_of(group)}"), lines))
+    sections.append(_fees(order))
+    sections.append(Section(Line("", order.buyer, f", {request}")))
+    return write_drafts(sections)
+
+
+def _ordered_line(item: OrderItem, shop_key: str) -> Line:
+    before, after = _around_product(item)
+    if url := find_product_link(shop_key, item.product_id):
+        return Line(before, text_after=after, link=Link(item.product_name, url))
+    return Line(before + item.product_name + after)
 
 
 def _final_button(shop: Shop) -> str:
@@ -192,7 +232,7 @@ def _comparison_note(view: CartView, shop: Shop) -> str:
     return f"Compared with {comparison.shop_name}: {format_rupees(other_total)} (same total)."
 
 
-def _price_of(items: list[CartItem]) -> str:
+def _price_of(items: list[CartItem] | list[OrderItem]) -> str:
     return format_rupees(sum(item.price_paise for item in items))
 
 
@@ -201,8 +241,14 @@ def _describe(item: CartItem, name_length: int) -> str:
     product = item.product_name
     if len(product) > name_length:
         product = f"{product[:name_length].strip()}…"
+    before, after = _around_product(item)
+    return before + product + after
+
+
+def _around_product(item: CartItem | OrderItem) -> tuple[str, str]:
+    """Return what is written before and after the name of the product."""
     size = f", {item.pack_size}" if item.pack_size else ""
-    return f"- {item.name}: {item.packs} x {product}{size} – {format_rupees(item.price_paise)}"
+    return f"- {item.name}: {item.packs} x ", f"{size} – {format_rupees(item.price_paise)}"
 
 
 def _reason(view: CartView) -> str:
@@ -220,7 +266,7 @@ def _reason(view: CartView) -> str:
     return f"Adding {format_rupees(price)} {view.extra.name} {effect}, so {result}."
 
 
-def _fees(cart: Cart) -> Section:
+def _fees(cart: Cart | Order) -> Section:
     fees = "not known yet"
     if cart.fees_paise is not None:
         fees = format_rupees(cart.fees_paise) if cart.fees_paise else "none"

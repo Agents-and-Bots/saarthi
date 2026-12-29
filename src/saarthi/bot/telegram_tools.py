@@ -176,3 +176,9 @@ def tag_person(user_id: int, name: str, offset: int = 0) -> MessageEntity:
     return MessageEntity(
         MessageEntity.TEXT_MENTION, offset=offset, length=telegram_length(name), user=user
     )
+
+
+def link_words(words: str, url: str, offset: int) -> MessageEntity:
+    """Let words in a message open a web page."""
+    length = telegram_length(words)
+    return MessageEntity(MessageEntity.TEXT_LINK, offset=offset, length=length, url=url)

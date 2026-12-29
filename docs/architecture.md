@@ -284,6 +284,7 @@ stateDiagram-v2
 - **Other items are safe.** If that cart already contains something, Saarthi changes nothing and tells the buyer. Only the buyer can tap **Empty the Zepto cart**.
 - **Checked just before the order.** The items, the number of packs, the address and the total in the last preview must be the same as in the group's cart. If not, nothing is ordered.
 - **Asked once.** Zepto accepts no reference number from us. If its answer is lost, Saarthi looks in the order history for exactly one order with the same time, total and items. If it is not sure, it asks the buyer to check the Zepto app, and never orders again by itself.
+- **The buyer checks the cart before paying.** Zepto gives no link to a filled cart. So the payment message shows everything that was ordered: common, personal and extra items, fees, discount and total. Each product name opens its page at Zepto. The payment link comes last, with the buyer tagged. Nothing is bought until somebody pays.
 - **Placed only when paid.** Zepto must say that the payment was successful. A status that Saarthi does not know never counts as paid.
 
 ### Swiggy Instamart MCP and Graceful Fallback
@@ -346,8 +347,8 @@ sequenceDiagram
     Buyer->>S: Taps Place order
     S->>Shops: Check price again, then place the order
     Shops-->>S: Payment link
-    S->>Group: Payment link, with the buyer tagged
-    Buyer->>Shops: Pays
+    S->>Group: The ordered cart, then the payment link with the buyer tagged
+    Buyer->>Shops: Checks the cart and pays
     Shops-->>S: Order confirmed
     S->>DB: Save order, stock and savings
     S->>Group: Order placed. Is this split right?
@@ -677,10 +678,10 @@ Checked on 28 December 2026.
 | **Swiggy cancellation** | The order page sends users to customer care by phone. | Saarthi cannot cancel a placed order. It shows the buyer what to do. |
 | **Zepto login** | Sign-in and product search work from our own computer. [Zepto's page](https://github.com/zeptonow/mcp) allows `localhost`, but other web addresses need its approval. | Fine for development. **Ask Zepto for approval before real use.** |
 | **Zepto search** | It needs a delivery location before it can search. One request answers at most 5 searches and drops the rest without an error. | Set the flat's address first, and search in groups of 5. |
-| **Zepto cart** | Zepto shows its fees only in the preview of a cart. [Zepto says](https://github.com/zeptonow/mcp) this cart is the same as in its app, but [developers report](https://github.com/zeptonow/mcp/issues/147) two separate carts. | The buyer sees the cart in Telegram, not in the Zepto app. See [Ordering from Zepto](#ordering-from-zepto). |
+| **Zepto cart** | Zepto shows its fees only in the preview of a cart. [Zepto says](https://github.com/zeptonow/mcp) this cart is the same as in its app, but [developers report](https://github.com/zeptonow/mcp/issues/147) two separate carts. None of its tools returns a link to a cart. | The buyer sees the cart in Telegram, not in the Zepto app. The payment message shows the whole cart again, before the payment link. See [Ordering from Zepto](#ordering-from-zepto). |
 | **Zepto accounts** | Zepto tells us the account's name, but not its phone number. | Saarthi shows the first name, so the flatmate can check that the right account is connected. |
 | **Zepto preview** | Tested on 28 December 2026 without an order: the total is the item prices plus the fees and taxes in the preview. | Saarthi checks this sum and shows no total if it does not add up. |
-| **Zepto payment** | Its tools offer cash, an online payment link, Zepto Cash and UPI Reserve Pay. We have not seen its answers after a real order yet. | Only the payment link is used, because nothing is bought until somebody pays. The buyer watches the first real order closely. |
+| **Zepto payment** | Its tools offer cash, an online payment link, Zepto Cash and UPI Reserve Pay. We have seen its answers to a new order and to a payment that is still pending (28-29 December 2026). The payment status came only as text, in a line such as "Current Status: PENDING". We have not seen its answer after a payment. "SUCCESS", "FAILED" and "CANCELLED" are only known from the tool's description. | Only the payment link is used, because nothing is bought until somebody pays. A status that Saarthi does not know never counts as paid. The buyer watches the first real order closely. |
 | **Zepto cancellation** | We found no tool to cancel an order. | Saarthi cannot cancel a placed order. |
 | **Zepto and price comparison** | Another developer [asked whether this is allowed](https://github.com/zeptonow/mcp/issues/127). There is no answer yet. | Confirm policy before broad production use. |
 | **Swiggy connection** | Sign-in works, but post-auth requests can be refused with HTTP 403 even with all three rights that Swiggy offers (tested on 28 December 2026; [others report the same](https://github.com/Swiggy/swiggy-mcp-server-manifest/issues/172) since 24 December 2026). | Swiggy MCP is wired alongside Zepto with bounded timeouts and automatic fallback: on HTTP 403 or timeout, Saarthi posts one concise line and completes the cart and checkout cleanly via Zepto MCP. |

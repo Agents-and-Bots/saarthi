@@ -189,7 +189,7 @@ class FakeTelegram(BaseRequest):
     @property
     def last_tagged(self) -> list[str]:
         """The people who are tagged in the newest message."""
-        return [tag["user"]["first_name"] for tag in self.sent[-1].get("entities", [])]
+        return tagged_in(self.sent[-1])
 
     @property
     def last_text(self) -> str:
@@ -257,6 +257,24 @@ class FakeTelegram(BaseRequest):
         raise AssertionError(f"The bot used an unexpected Telegram method: {name}")
 
 
+def tagged_in(message: dict[str, Any]) -> list[str]:
+    """Return the names of the people who are tagged in a message."""
+    tags = message.get("entities", [])
+    return [tag["user"]["first_name"] for tag in tags if tag["type"] == "text_mention"]
+
+
+def links_in(message: dict[str, Any]) -> dict[str, str]:
+    """Return the words that open a page, as Telegram cuts them out of the text."""
+    units = message["text"].encode("utf-16-le")
+    return {
+        units[tag["offset"] * 2 : (tag["offset"] + tag["length"]) * 2].decode("utf-16-le"): tag[
+            "url"
+        ]
+        for tag in message.get("entities", [])
+        if tag["type"] == "text_link"
+    }
+
+
 def chat_of(user: dict[str, Any]) -> int:
     """Return where this person normally writes."""
     return user["id"] if user in COOKS else GROUP
@@ -288,7 +306,12 @@ def _chat_member(user: dict[str, Any], status: str) -> dict[str, Any]:
 def _check_message(values: dict[str, Any]) -> None:
     """Check Telegram's own limits, that no text can be read as formatting, and the tags."""
     units = values["text"].encode("utf-16-le")
-    for tag in values.get("entities", []):
+    entities = values.get("entities", [])
+    assert len(entities) <= 100
+    for tag in entities:
+        if tag["type"] == "text_link":
+            assert values["chat_id"] < 0  # a private chat never has links
+            continue
         start, end = tag["offset"] * 2, (tag["offset"] + tag["length"]) * 2
         assert units[start:end].decode("utf-16-le") == tag["user"]["first_name"]
     assert 0 < len(values["text"].encode("utf-16-le")) // 2 <= 4096

@@ -36,6 +36,7 @@ from saarthi.shops.base import (
 from saarthi.shops.zepto_calls import (
     MAX_NAME_LENGTH,
     MAX_PACK_SIZE_LENGTH,
+    UUID,
     Session,
     ToolRefused,
     call,
@@ -66,6 +67,16 @@ class _FilledCart:
     session: Session
     price: CartPrice
     time_limit: asyncio.Timeout
+
+
+def find_product_page(product_id: str) -> str | None:
+    """Return the page of a product. Zepto accepts any word in place of "item".
+
+    The ID comes from Zepto's answer, so it only gets into a link if it looks like a real one.
+    """
+    if not re.fullmatch(UUID, product_id):
+        return None
+    return f"https://www.zepto.com/pn/item/pvid/{product_id}"
 
 
 class ZeptoShop:

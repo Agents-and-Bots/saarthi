@@ -10,7 +10,7 @@ from saarthi.bot.answers import NOTHING_TO_TRY
 from saarthi.bot.app import prepare
 from saarthi.bot.cart_message import _reason
 from saarthi.bot.drafts import Line as TextLine
-from saarthi.bot.drafts import Section, write_drafts
+from saarthi.bot.drafts import Link, Section, write_drafts
 from saarthi.bot.list_message import NOTHING_NEEDED
 from saarthi.bot.speaking import NOT_COMPLETE
 from saarthi.db.models import Cart, CartItem
@@ -232,6 +232,18 @@ def test_message_has_no_more_buttons_than_telegram_allows() -> None:
     drafts = write_drafts([Section(TextLine("Personal:"), lines)])
     assert [len(draft.buttons) for draft in drafts] == [90, 30]
     assert sum(draft.text.count("\n- ") for draft in drafts) == 120
+
+
+def test_message_has_no_more_tags_than_telegram_reads() -> None:
+    link = Link("🥛", "https://shop.example/milk")
+    lines = [TextLine("- ", text_after=f" {number}", link=link) for number in range(120)]
+    drafts = write_drafts([Section(TextLine("Common:"), lines)])
+    assert [len(draft.tags) for draft in drafts] == [90, 30]
+    for draft in drafts:
+        units = draft.text.encode("utf-16-le")
+        for tag in draft.tags:
+            start, end = tag.offset * 2, (tag.offset + tag.length) * 2
+            assert units[start:end].decode("utf-16-le") == "🥛"
 
 
 async def test_owner_is_named_again_in_the_next_message(home: FakeTelegram) -> None:

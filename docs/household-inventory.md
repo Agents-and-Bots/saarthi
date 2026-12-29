@@ -106,7 +106,7 @@ The extra item is **common**. Saarthi adds one only when the order already has a
    - **A question changes nothing:** *"do we have milk?"* does not mean that the milk is still needed.
 3. **The buyer gives the final yes** by tapping **Place order**. If the buyer is busy or has not seen the message, any flatmate can [change the buyer](splits-and-settlement.md#if-the-buyer-is-busy).
 4. **Saarthi checks the price once more.** If it changed, the buyer must confirm again.
-5. **The buyer pays the shop.** Any payment link is posted in the group with the buyer tagged.
+5. **The buyer pays the shop.** Saarthi posts the whole ordered cart in the group, and the payment link last, with the buyer tagged. The buyer checks the cart first, and does not pay if something is wrong.
 6. **After the shop confirms the order**, Saarthi updates the stock and savings, and posts each person's share in the group.
 7. **A flatmate approves the split.** Until then, nobody owes anything and the next order cannot be placed. See [Approving the split](splits-and-settlement.md#approving-the-split).
 

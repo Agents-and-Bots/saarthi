@@ -1,8 +1,9 @@
 """Reads what Zepto says about orders. Nothing here creates or changes an order.
 
-Nobody has seen Zepto's answers after a real order yet. So this code looks for the order ID, the
-payment link and the payment status with care, and never guesses between two of them. If something
-is not where it should be, only the names and types of the fields are logged.
+Its answers to a new order and to a payment that is still pending were seen on 28 and 29 December
+2026, but not yet its answer after a payment. So this code looks for the order ID, the payment link
+and the payment status with care, and never guesses between two of them. If something is not where
+it should be, only a status word and the names and types of the fields are logged.
 """
 
 import logging
@@ -23,6 +24,7 @@ from saarthi.shops.base import (
 from saarthi.shops.zepto_calls import (
     MAX_NAME_LENGTH,
     MAX_PACK_SIZE_LENGTH,
+    UUID,
     Session,
     call,
     call_for_all,
@@ -42,7 +44,7 @@ NEAR = timedelta(hours=1)
 ORDERS_ON_A_PAGE = 10
 MAX_PAGES = 3
 
-# The tool's description names the first three. "EXPIRED" and "PENDING" are guesses.
+# "PENDING" was seen. The tool's description names the first three, and "EXPIRED" is a guess.
 PAYMENT_STATES = {
     "SUCCESS": OrderState.PLACED,
     "FAILED": OrderState.PAYMENT_REFUSED,
@@ -57,14 +59,15 @@ ORDER_STATES = {
     "CANCELED": OrderState.CANCELLED,
 }
 
-_UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
-_ID_IN_TEXT = re.compile(rf"(?i)\border\s*id\W{{0,10}}({_UUID})")
+_ID_IN_TEXT = re.compile(rf"(?i)\border\s*id\W{{0,10}}({UUID})")
 _LINK_IN_TEXT = re.compile(r"https://[^\s<>()\[\]\"'`*]+")
-_STATUS_IN_TEXT = re.compile(r"(?im)^\W*payment\s+status\W*:\W*([a-z_]+)\W*$")
+# A line of its own, such as "Current Status: PENDING". Everything after the name is the status.
+_STATUS_IN_TEXT = re.compile(r"(?im)^[^\w\n]*(?:payment|current)[ \t]+status[^\w\n]*:(.*)$")
 _LINK_NAMES = {"paymentlink", "paymenturl", "paymentlinkurl"}
 _GENERAL_NAMES = {"link", "url"}  # can also belong to a picture or a help page
 _MAX_LOGGED_FIELDS = 60
 _MAX_LOGGED_ENTRIES = 1000
+_MAX_LOGGED_WORDS = 3
 
 # Only Zepto and standard Indian payment gateways may appear as bot-endorsed payment links.
 ZEPTO_PAYMENT_DOMAINS = (
@@ -202,21 +205,20 @@ async def _read_payment(session: Session, order_id: str) -> OrderState:
     arguments = {"orderId": order_id, "poll": False}
     data, text = await call_for_all(session, "check_payment_status", arguments)
     fields = [(simple_name(name), value) for name, value in list_fields(data)]
-    if {value for name, value in fields if name == "orderid"} - {order_id, None}:
+    is_other = bool({value for name, value in fields if name == "orderid"} - {order_id, None})
+    if is_other or {i.lower() for i in _ID_IN_TEXT.findall(text)} - {order_id.lower()}:
         _log_once(order_id, "Zepto answered about the payment of another order")
         return OrderState.PAYMENT_UNCLEAR
     words = {value for name, value in fields if name == "paymentstatus" and _is_text(value)}
-    words |= set(_STATUS_IN_TEXT.findall(text))
+    words |= {re.sub(r"^\W+|\W+$", "", status) for status in _STATUS_IN_TEXT.findall(text)}
     word = _only_one({word.upper() for word in words})
     if word in PAYMENT_STATES:
         return PAYMENT_STATES[word]
     if not words:
-        words = {value for name, value in fields if name in ("status", "state") and _is_text(value)}
-        word = _only_one(words)
-    _log_once(
-        order_id,
-        f"Unknown payment status from Zepto: {_clean_word(word)} ({_describe_fields(data)})",
-    )
+        general = {v for name, v in fields if name in ("status", "state") and _is_text(v)}
+        words = {_only_one(general)}
+    shown = " / ".join(sorted({_clean_word(word) for word in words})[:_MAX_LOGGED_WORDS])
+    _log_once(order_id, f"Unknown payment status from Zepto: {shown} ({_describe_fields(data)})")
     return OrderState.PAYMENT_UNCLEAR
 
 

@@ -177,7 +177,7 @@ See `.env.example` for the full template:
 With Zepto:
 
 - **Real orders are switched off by default.** With `REAL_ORDERS=false`, the cart has no **Place order** button, and the code refuses to order. Set `REAL_ORDERS=true` only if the buyer really wants to spend money.
-- **Only the buyer's tap on Place order creates an order.** Zepto then gives a payment link, Saarthi posts it in the group, and the buyer pays there. Saarthi never pays, and never uses cash on delivery, Zepto Cash or a tip.
+- **Only the buyer's tap on Place order creates an order.** Zepto then gives a payment link, but no link to the cart. So Saarthi posts the whole ordered cart in the group, with the payment link last, and the buyer checks it before paying. Saarthi never pays, and never uses cash on delivery, Zepto Cash or a tip.
 - To see the fees, Saarthi puts the items in a cart at Zepto, reads the total, and takes them out again. This cart is not the one in the Zepto app.
 - If something else is already in that cart, Saarthi changes nothing. It says how many items there are, and the buyer can tap **Empty the Zepto cart**.
 - If the price has changed just before the order, nothing is ordered.
@@ -239,7 +239,7 @@ As soon as an item is ready, Saarthi posts a cart with prices, and it updates th
 
 **The buyer.** Every Monday at 00:00 in India, the turn passes to the next flatmate with a connected account. Any flatmate can choose someone else with **Change buyer**, until the week ends.
 
-**Ordering.** Only the buyer can tap **Place order** or **Cancel**. Saarthi then checks the prices once more. If anything changed, it posts the new cart and the buyer must say yes again. Otherwise it orders once and posts the payment link. Only the shop's answer makes the order placed.
+**Ordering.** Only the buyer can tap **Place order** or **Cancel**. Saarthi then checks the prices once more. If anything changed, it posts the new cart and the buyer must say yes again. Otherwise it orders once and posts the ordered cart, with the payment link last. Only the shop's answer makes the order placed.
 
 - If the payment fails, or is not confirmed within 15 minutes, the buyer can choose **Try again** or **Stop**. A payment can still arrive for a day, and Saarthi keeps asking the shop about it. Until then, the list cannot be joined with a newer one, so the buyer must order or cancel the newer list first.
 - If a late payment means that something was paid twice, Saarthi warns the buyer. Both orders are split. If a bought item is on the open list again, it asks if the item is still needed.
@@ -342,7 +342,7 @@ src/saarthi/
 
 The bot sets up a flat, reads requests by text and Telegram voice note (with Saaras v4 ASR and Bulbul v4 Flash voice replies for the cook), asks its questions, answers when tagged, queries Swiggy Instamart MCP alongside Zepto MCP with automatic one-line fallback to Zepto, posts one open cart with prices, rotates the weekly buyer, orders in the practice shop or via Zepto MCP payment links, splits costs with flatmate approval, and settles on Sunday. Current operational limits and edge cases:
 
-- **No real Zepto order has been placed yet.** The cart and its total were tested with the real Zepto. But nobody has seen what Zepto answers after an order or after a payment, so that part is a careful guess. If Saarthi does not understand an answer, it says that the order is not clear, asks the buyer to look in the Zepto app, and does not order again. It then writes the names of the fields to its log, but no values.
+- **No real Zepto payment has been seen yet.** The cart, its total, a new order and a payment that is still pending were seen with the real Zepto. But nobody has seen what Zepto answers after a payment, so that part is a careful guess. If Saarthi does not understand an answer, it says that the order is not clear, asks the buyer to look in the Zepto app, and does not order again. It then writes the names of the fields and a short status word to its log, but no other values.
 - An order only counts as paid if Zepto clearly says that the payment was successful, or that the order was delivered, and if Zepto's total is the same as the saved one. If Zepto uses another word for the payment status, Saarthi waits 15 minutes and then says that the order is not clear. Its cart stays closed. The word is in the log, so that it can be added to the code.
 - If a Zepto payment fails, the buyer can pay again with the same link, or tap **Try again** and get a new one, but not both. Saarthi still asks about the old payment for 24 hours, and warns the group if something was paid twice.
 - Saarthi cannot cancel a Zepto order. The buyer must do that in the Zepto app.

@@ -1,7 +1,7 @@
 """A pretend Zepto with a cart, a preview and orders, as the real one answered on 28 December 2026.
 
-What it says after a real order (its answer to confirmOrder, and the payment status) is a guess,
-because nobody has seen that yet.
+Its answer after a payment is a guess, because nobody has seen that yet. say_status() answers like
+the real check_payment_status on 29 December 2026: only with a text, and without any data.
 """
 
 import asyncio
@@ -208,6 +208,15 @@ class PretendZepto:
         if isinstance(self.payment, str):
             return {"orderId": arguments["orderId"], "paymentStatus": self.payment}
         return self.payment
+
+
+def say_status(order_id: str, status: str) -> tuple[None, str]:
+    text = (
+        f"Payment is {status.lower()}.\n\nOrder ID: {order_id}\nCurrent Status: {status}\n\n"
+        f'INSTRUCTION: Call check_payment_status with orderId: "{order_id}" and poll: true to '
+        "monitor payment until completion."
+    )
+    return None, text
 
 
 def _confirm(order_id: str) -> tuple[Any, str]:

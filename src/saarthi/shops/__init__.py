@@ -22,7 +22,7 @@ from saarthi.shops.base import (
 )
 from saarthi.shops.practice import PracticeShop
 from saarthi.shops.swiggy import SwiggyInstamartShop
-from saarthi.shops.zepto import ZeptoShop
+from saarthi.shops.zepto import ZeptoShop, find_product_page
 
 __all__ = [
     "Account",
@@ -44,6 +44,7 @@ __all__ = [
     "SignedIn",
     "SwiggyInstamartShop",
     "ZeptoShop",
+    "find_product_link",
     "is_safe_link",
     "make_comparison_shop",
     "make_shop",
@@ -55,6 +56,11 @@ def make_shop(settings: Settings) -> Shop:
     if settings.shop == "zepto":
         return ZeptoShop(can_order=settings.real_orders)
     return PracticeShop()
+
+
+def find_product_link(shop_key: str, product_id: str) -> str | None:
+    """Return the page of an ordered product, or None if its shop has no such pages."""
+    return find_product_page(product_id) if shop_key == ZeptoShop.key else None
 
 
 def make_comparison_shop(settings: Settings) -> Shop | None:

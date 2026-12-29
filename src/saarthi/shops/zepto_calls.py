@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 MAX_ID_LENGTH = 64
 MAX_NAME_LENGTH = 120
 MAX_PACK_SIZE_LENGTH = 40
+UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 PAYMENT_TOOL = "create_online_payment_order"
 # Everything that Saarthi may ask Zepto to do. Zepto has more tools, such as one that orders with
 # cash on delivery, and Saarthi must never use them.

@@ -4,25 +4,41 @@ from dataclasses import dataclass, field
 
 from telegram import InlineKeyboardButton, MessageEntity
 
-from saarthi.bot.telegram_tools import tag_person, telegram_length
+from saarthi.bot.telegram_tools import link_words, tag_person, telegram_length
 from saarthi.db.models import Member
 
 MAX_LENGTH = 4000  # Telegram allows 4096 units. The rest is for "(Part 1 of 2)".
 MAX_BUTTONS = 90  # Telegram allows 100. The cart adds a few at the end.
+MAX_TAGS = 90  # of people and links. Telegram ignores all after the first 100.
+
+
+@dataclass(frozen=True)
+class Link:
+    """Words that open a web page. People see only the words."""
+
+    text: str
+    url: str
 
 
 @dataclass
 class Line:
-    """One line of text. If it is about a person, they are tagged between the two texts."""
+    """One line of text. Between its two texts, it can tag a person or have a link."""
 
     text: str
     person: Member | None = None
     text_after: str = ""
     button: InlineKeyboardButton | None = None
+    link: Link | None = None  # only without a person
+
+    @property
+    def middle(self) -> str:
+        if self.person:
+            return self.person.name
+        return self.link.text if self.link else ""
 
     @property
     def plain(self) -> str:
-        return self.text + (self.person.name + self.text_after if self.person else "")
+        return self.text + self.middle + self.text_after
 
     @property
     def length(self) -> int:
@@ -52,14 +68,17 @@ class Draft:
     def has_room_for(self, lines: list[Line]) -> bool:
         length = telegram_length(self.text) + sum(line.length for line in lines)
         buttons = len(self.buttons) + sum(line.button is not None for line in lines)
-        return length <= MAX_LENGTH and buttons <= MAX_BUTTONS
+        tags = len(self.tags) + sum(bool(line.person or line.link) for line in lines)
+        return length <= MAX_LENGTH and buttons <= MAX_BUTTONS and tags <= MAX_TAGS
 
     def add(self, line: Line, space_before: str = "\n") -> None:
         self.text += (space_before if self.text else "") + line.text
+        offset = telegram_length(self.text)
         if line.person:
-            offset = telegram_length(self.text)
             self.tags.append(tag_person(line.person.telegram_user_id, line.person.name, offset))
-            self.text += line.person.name + line.text_after
+        elif line.link:
+            self.tags.append(link_words(line.link.text, line.link.url, offset))
+        self.text += line.middle + line.text_after
         if line.button:
             self.buttons.append(line.button)
 

@@ -12,7 +12,8 @@ from telegram.ext import ContextTypes
 
 from saarthi import orders
 from saarthi.bot.access import Refused, require
-from saarthi.bot.buttons import CONFIRM, order_buttons, try_again_button
+from saarthi.bot.buttons import CONFIRM, connect_button, order_buttons, try_again_button
+from saarthi.bot.cart_message import write_ordered_cart
 from saarthi.bot.drafts import Line
 from saarthi.bot.list_message import NOTHING_NEEDED
 from saarthi.bot.speaking import MAX_ITEMS_LENGTH, Speaker
@@ -385,7 +386,26 @@ async def _post_refund(speaker: Speaker, order: Order) -> bool:
     )
 
 
+async def _post_payment(speaker: Speaker, order: Order) -> bool:
+    """Show the buyer what was ordered, and then where to pay for it.
+
+    Zepto gives no link to its cart, so this is the only place where the buyer can check it.
+    """
+    async with get_session_factory()() as session:
+        items = await OrderRepository(session).list_items(order.id)
+    needs_login = await _has_expired_login(order)
+    request = _describe(order, speaker.shop.name)
+    if needs_login:
+        request += SIGN_IN_AGAIN.format(shop=speaker.shop.name)
+    drafts = write_ordered_cart(order, items, speaker.shop.name, request)
+    if needs_login:
+        drafts[-1].buttons.append(connect_button())
+    return await speaker.post(drafts, must_arrive=True)
+
+
 async def _post_stage(speaker: Speaker, order: Order) -> bool:
+    if order.stage == OrderStage.PAYMENT_PENDING:
+        return await _post_payment(speaker, order)
     async with get_session_factory()() as session:
         cart = await session.get(Cart, order.cart_id)
         tries = await OrderRepository(session).list_for_cart(order.cart_id)
@@ -431,7 +451,11 @@ def _describe(order: Order, shop: str) -> str:
     match order.stage:
         case OrderStage.PAYMENT_PENDING:
             where = f"here: {order.payment_link}" if order.payment_link else f"in the {shop} app."
-            return f"please pay {total} {where}\nI will say here when {shop} confirms the order."
+            return (
+                f"please check this cart first. If it is right, please pay {total} {where}\n"
+                "If something is wrong, do not pay. Nothing is bought until somebody pays.\n"
+                f"I will say here when {shop} confirms the order."
+            )
         case OrderStage.NEEDS_CHECKING:
             return (
                 f"{shop} gave no clear answer about the order for {total}. The order may exist, so "

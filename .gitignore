@@ -225,5 +225,7 @@ __marimo__/
 # Saarthi local artifacts
 *.db
 *.db-journal
+*.db-shm
+*.db-wal
 graphify-out/
 
