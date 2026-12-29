@@ -5,6 +5,8 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from telegram import Chat
+from telegram.error import RetryAfter
 
 from saarthi.bot import typing
 from saarthi.sarvam import SarvamUnavailable
@@ -172,6 +174,44 @@ async def test_typing_that_telegram_refuses_changes_nothing(home: FakeTelegram) 
     home.failing = {"sendChatAction"}
     await ask_for(home, DEV, "milk", **FOR_ALL)
     assert "cart: ₹" in home.last_text
+
+
+async def test_typing_stops_if_telegram_gets_too_many_requests(
+    home: FakeTelegram, waiting_model: WaitingModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries = 0
+
+    async def send_action(*_: Any, **__: Any) -> None:
+        nonlocal tries
+        tries += 1
+        raise RetryAfter(30)
+
+    monkeypatch.setattr(Chat, "send_action", send_action)
+    work = asyncio.create_task(home.write(DIDI, "hello"))
+    await _until(lambda: tries)
+    await asyncio.sleep(0.05)
+    assert tries == 1
+    waiting_model.may_answer.set()
+    await work
+
+
+async def test_group_sees_typing_while_the_request_of_the_cook_gets_prices(
+    home: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shop = home.app.bot_data["shop"] = SlowShop(home)
+    search, during_search = shop.search, []
+
+    async def look(queries: list[str]) -> Any:
+        count = len(home.actions)
+        found = await search(queries)
+        during_search.extend(action["chat_id"] for action in home.actions[count:])
+        return found
+
+    monkeypatch.setattr(shop, "search", look)
+    await ask_for(home, DIDI, "milk")
+    assert home.actions[0]["chat_id"] == DIDI["id"]
+    assert set(during_search) == {GROUP}
+    assert await _has_stopped(home)
 
 
 async def test_slow_typing_does_not_delay_the_work(

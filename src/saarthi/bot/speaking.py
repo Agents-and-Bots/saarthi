@@ -37,6 +37,7 @@ from saarthi.bot.telegram_tools import (
     join_short,
     tag_person,
 )
+from saarthi.bot.typing import show_typing_in_group
 from saarthi.buyers import NoBuyer
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
@@ -182,7 +183,8 @@ class Speaker:
     async def post_cart(self, cart_id: int) -> None:
         """Get prices for everything that is ready, and post the cart or the list."""
         try:
-            view = await reprice(self.shop, self.chat_model, cart_id, self.comparison_shop)
+            async with show_typing_in_group(self.chat):
+                view = await reprice(self.shop, self.chat_model, cart_id, self.comparison_shop)
             if view is None:
                 return
             has_prices = view.cart.stage == CartStage.OPEN
