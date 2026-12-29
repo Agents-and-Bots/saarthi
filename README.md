@@ -208,7 +208,8 @@ Each flatmate sends `/connect`, signs in on the shop's own page, says in the gro
 | *"Add 2 packets coffee, and shampoo for Charu"* | Adds both, tags Charu, and asks if the coffee is common or personal |
 | *"Atta aur tamatar khatam ho gaye"* (the cook) | Adds both as common items |
 | *"The bread is mine"* (any flatmate) | Changes who an item on the list is for. While Saarthi's question about the item is open, only the person who was asked can do this. |
-| *"Remove the milk"* or *"Doodh mat mangwana"* | Takes the milk off the list, and says who removed it. A flatmate can remove any item, the cook only what they asked for. If there is more than one milk, Saarthi asks which one. |
+| *"Remove the milk"* or *"Doodh mat mangwana"* | Takes the milk off the list, and says who removed it. A flatmate can remove any item, the cook only what they asked for. If there is more than one milk, Saarthi asks which one. If only milk chocolate is on the list, it asks if you mean that. |
+| *"Make it 2 milk"* or *"one more milk"* | Changes the amount of the milk that you asked for. |
 | *"Mil gaya"* or *"Still needed"* | Answers Saarthi's question about a recently bought item |
 | *"@your_bot which address is set?"*, or a reply to a message of Saarthi (text or voice note) | Answers in the language of the question |
 | *"@your_bot add milk"* | The same as *"add milk"* |
@@ -310,6 +311,7 @@ src/saarthi/
 │   ├── graph.py      # Its steps: brain, tools, questions
 │   ├── prompt.py     # Everything the model reads
 │   ├── tools.py      # What each tool does
+│   ├── request_words.py # Reads "more", "only" and questions in the quoted words
 │   ├── quotes.py     # Checks the model's words against the real message
 │   ├── answering.py  # Answers a question when Saarthi is tagged, and checks the amounts
 │   ├── ownership.py  # Decides who an item is for, unless the quoted words disagree
@@ -374,6 +376,8 @@ The bot sets up a flat, reads requests by text and Telegram voice note (with Saa
 - After Saarthi asks which item to remove, *"the common one"* only works if the agent understands it from the question. *"Remove Charu's milk"* is always clear.
 - It cannot match a name written in two scripts, such as "Charu" and "चारू", so it asks who the item is for, or which item to remove.
 - It trusts the agent about who an item is for, unless the quoted words name another flatmate or have a word such as "not". So a wrong answer about *"for everyone"* or *"for me"* is not noticed by code. The cart and the split show who each item is for, and any flatmate can correct it.
+- It checks that the words that the agent gives for a change are really in the message, but not that they mean this item. So a wrong answer to *"yes"* is not noticed by code.
+- It knows words such as "more" and "only" from a short list in each language. With another word for "more", it leaves the amount as it is and asks for the total, or takes the amount as the new total.
 - It takes a flatmate's name in a request as the owner, even if the sentence means something else, such as "for Charu's friend". Charu can then tap **Not mine**.
 - A name used in passing, such as "Bela said we need shampoo", may also be taken as the owner. Bela can then tap **Not mine**.
 - If the sender asks for a guest, such as "for Ravi", the item may be marked as the sender's own.

@@ -1,9 +1,22 @@
 """Compares requested amounts, such as (5, "kg")."""
 
 from decimal import Decimal
+from enum import StrEnum
 
 Amount = tuple[Decimal, str]
 
+
+class AmountChange(StrEnum):
+    """What a new amount means for an item that already has one."""
+
+    SET = "set"  # a correction by the person who asked, otherwise the larger amount counts
+    ONLY = "only"  # "only 1, not 2": a correction, also by another person
+    MORE = "more"  # "1 more packet"
+    MORE_WITHOUT_UNIT = "more_without_unit"  # "one more"
+    UNCLEAR = "unclear"  # the model says that it is more, but the message does not
+
+
+_COUNTED = {"pack", "piece"}
 _BASE_UNITS = {"kg": ("g", 1000), "g": ("g", 1), "l": ("ml", 1000), "ml": ("ml", 1)}
 
 
@@ -28,6 +41,24 @@ def combine_amounts(
     first_size, first_unit = to_base_unit(*first)
     second_size, second_unit = to_base_unit(*second)
     return second if first_unit == second_unit and second_size > first_size else first
+
+
+def add_amounts(first: Amount | None, more: Amount, is_unit_said: bool) -> Amount | None:
+    """Return both amounts together, or None if they cannot be added.
+
+    "One more" has no unit of its own, so it is one more of the packs or pieces on the list. But
+    after 2 kg, it is not clear if it is a kilo or a packet.
+    """
+    if first is None:
+        return None
+    if not is_unit_said:
+        is_counted = {first[1], more[1]} <= _COUNTED
+        return (first[0] + more[0], first[1]) if is_counted else None
+    if first[1] == more[1]:
+        return first[0] + more[0], first[1]
+    first_size, first_unit = to_base_unit(*first)
+    more_size, more_unit = to_base_unit(*more)
+    return (first_size + more_size, first_unit) if first_unit == more_unit else None
 
 
 def describe_packs(packs: int, amount: Decimal, unit: str) -> str:

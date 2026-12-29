@@ -254,10 +254,13 @@ async def test_every_question_of_quick_messages_is_asked_once(quick: FakeTelegra
         quick, (DEV, "please add milk"), (BELA, "please add paneer"), (DEV, "please add bread")
     )
     texts = quick.texts_since(0)
-    names = ("Dev", "milk"), ("Bela", "paneer"), ("Dev", "bread")
-    assert texts[:3] == [f"{who}, is this {OWNER} {what}" for who, what in names]
+    assert texts[:3] == [
+        f"Dev, is this {OWNER} milk",
+        f"Bela, is this {OWNER} paneer",
+        f"Dev, are these {OWNER} milk, bread",  # one question for all of Dev's items
+    ]
     assert len(texts) == 4  # and one list
-    for user, nth in ((DEV, 0), (BELA, 1), (DEV, 2)):
+    for user, nth in ((BELA, 1), (DEV, 2)):
         await quick.tap_label(user, "Common", nth=nth)
     assert listed(quick.last_text, "Common") == ["milk", "paneer", "bread"]
 

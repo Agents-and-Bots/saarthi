@@ -13,6 +13,7 @@ from saarthi.sarvam import SarvamUnavailable
 
 Calls = list[tuple[str, dict[str, Any]]]
 
+QUOTING_TOOLS = ("add_items", "remove_item", "mark_item", "answer_recent_check")
 NOT_SAID = {"quantity": "null", "unit": "null", "amount_words": "null"} | {
     "ownership": "not_said",
     "owner": "null",
@@ -29,6 +30,25 @@ def add(*items: str | dict[str, Any], **arguments: Any) -> tuple[str, dict[str, 
     """An add_items call. The arguments count for every item that is only given as a name."""
     entries = [item(i, **arguments) if isinstance(i, str) else i for i in items]
     return "add_items", {"items": entries}
+
+
+def _with_request_words(args: dict[str, Any], message: str) -> dict[str, Any]:
+    """Quote the whole message as the request, like a model that follows the rules.
+
+    A test can give other request_words, or None if the model leaves them out.
+    """
+    words = {"request_words": message}
+    if "items" not in args:
+        return words | args if args else args
+    items = args["items"]
+    is_text = isinstance(items, str)
+    try:
+        entries = json.loads(items) if is_text else items
+    except ValueError:
+        return args
+    if isinstance(entries, list):
+        entries = [words | entry if isinstance(entry, dict) else entry for entry in entries]
+    return args | {"items": json.dumps(entries) if is_text else entries}
 
 
 def cut_off(*calls: tuple[str, dict[str, Any]]) -> AIMessage:
@@ -88,7 +108,13 @@ class ScriptedModel(BaseChatModel):
         self.seen.append(messages)
         answer = self.rounds.pop(0) if self.rounds else [("ignore", {})]
         if isinstance(answer, list):
-            return AIMessage("Thinking aloud, never shown.", tool_calls=_with_ids(answer))
+            newest = next(m.content for m in reversed(messages) if m.type == "human")
+            message = newest.partition("Message: ")[2]
+            calls = [
+                (name, _with_request_words(args, message) if name in QUOTING_TOOLS else args)
+                for name, args in answer
+            ]
+            return AIMessage("Thinking aloud, never shown.", tool_calls=_with_ids(calls))
         return AIMessage(answer) if isinstance(answer, str) else answer
 
     def _match(self, text: str, options: dict[str, Any]) -> AIMessage | Exception:

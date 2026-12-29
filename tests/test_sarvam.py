@@ -64,7 +64,7 @@ def _chat_answer(
 
 
 async def test_the_whole_agent_works_with_the_real_chat_package(home: FakeTelegram) -> None:
-    name, arguments = add("atta")
+    name, arguments = add("atta", request_words="atta khatam")
     answers = [
         _chat_answer((name, "{broken"), (name, json.dumps(arguments))),
         _chat_answer((name, json.dumps(arguments))),
