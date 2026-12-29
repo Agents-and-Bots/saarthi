@@ -517,6 +517,34 @@ async def test_payment_status_that_is_only_in_the_text(
     assert asked == [{"orderId": ORDER_ID, "poll": False}]
 
 
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        ("CANCELLED", OrderState.PAYMENT_REFUSED),
+        ("DELIVERED", OrderState.DELIVERED),
+        ("ON THE WAY", OrderState.PAYMENT_UNCLEAR),
+        (None, OrderState.PAYMENT_UNCLEAR),
+    ],
+)
+async def test_failed_payment_that_zepto_reports_as_an_error(
+    fake: PretendZepto, time: Clock, status: Any, state: OrderState
+) -> None:
+    """Seen on 29 December 2026: an unpaid order was cancelled after about 12 minutes."""
+    _add(fake, formattedStatus=status)
+    fake.fails["check_payment_status"] = "refused"
+    answer = await _shop(fake).find_order(_saved(time, shop_order_id=ORDER_ID))
+    assert (answer.state, answer.shop_order_id) == (state, ORDER_ID)
+
+
+async def test_refused_questions_say_nothing_about_an_order(
+    fake: PretendZepto, time: Clock
+) -> None:
+    _add(fake, formattedStatus="CANCELLED")
+    fake.fails |= {"check_payment_status": "refused", "get_order_detail": "refused"}
+    with pytest.raises(ShopUnavailable):
+        await _shop(fake).find_order(_saved(time, shop_order_id=ORDER_ID))
+
+
 async def test_only_status_words_of_a_text_are_logged(
     fake: PretendZepto, time: Clock, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -796,6 +824,21 @@ async def test_whole_order_if_the_payment_status_is_only_a_text(
     await group.tick()
     assert "Order placed. Aman paid ₹252.65." in group.last_text
     assert (await _stages(), fake.confirmed) == (["placed"], 1)
+
+
+async def test_order_that_zepto_cancels_because_nobody_paid(
+    group: FakeTelegram, fake: PretendZepto, time: Clock
+) -> None:
+    await _open_cart(group)
+    await group.tap_label(AMAN, "Place order")
+    fake.fails["check_payment_status"] = "refused"
+    fake.orders[0]["formattedStatus"] = "CANCELLED"
+    time.forward(minutes=12)
+    await group.tick()
+    assert await _stages() == ["payment_failed"]
+    assert "please pay" not in group.last_text
+    await group.tap_label(AMAN, "Try again")
+    assert fake.confirmed == 1  # a new order still needs a new tap on Place order
 
 
 async def test_only_the_buyers_tap_orders(group: FakeTelegram, fake: PretendZepto) -> None:

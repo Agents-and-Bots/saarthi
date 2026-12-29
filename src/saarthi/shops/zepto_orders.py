@@ -1,9 +1,9 @@
 """Reads what Zepto says about orders. Nothing here creates or changes an order.
 
-Its answers to a new order and to a payment that is still pending were seen on 28 and 29 December
-2026, but not yet its answer after a payment. So this code looks for the order ID, the payment link
-and the payment status with care, and never guesses between two of them. If something is not where
-it should be, only a status word and the names and types of the fields are logged.
+Its answers to a new order, and to a payment that is pending or ran out of time, were seen on 28 and
+29 December 2026, but not yet its answer after a payment. So this code looks for the order ID, the
+payment link and the payment status with care, and never guesses between two of them. If something
+is not where it should be, only a status word and the names and types of the fields are logged.
 """
 
 import logging
@@ -26,6 +26,7 @@ from saarthi.shops.zepto_calls import (
     MAX_PACK_SIZE_LENGTH,
     UUID,
     Session,
+    ToolRefused,
     call,
     call_for_all,
     is_count,
@@ -178,12 +179,17 @@ async def find_saved_order(session: Session, order: SavedOrder) -> ShopOrder:
         detail = await _read_detail(session, order_id)
         state = _read_state(detail, order_id)
     else:
-        payment = await _read_payment(session, order_id)
+        # Zepto also answers with an error if a payment failed or ran out of time.
+        is_refused = False
+        try:
+            payment = await _read_payment(session, order_id)
+        except ToolRefused:
+            is_refused, payment = True, OrderState.PAYMENT_UNCLEAR
         try:
             detail = await _read_detail(session, order_id)
         except ShopUnavailable:
-            if payment == OrderState.PLACED:
-                raise  # the total must be compared first
+            if is_refused or payment == OrderState.PLACED:
+                raise  # nothing is known, or the total must be compared first
             return ShopOrder(payment, order_id)
         state = _read_state(detail, order_id)
         # Something that was delivered was also paid, whatever the payment status is called.
