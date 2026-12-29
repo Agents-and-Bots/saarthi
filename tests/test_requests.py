@@ -979,7 +979,7 @@ async def test_brain_gets_the_situation_and_the_message_apart(home: FakeTelegram
     await ask_for(home, DEV, "bread")
     await ask_for(home, DEV, "shampoo", **FOR_CHARU)
     await home.write(BELA, "hello")
-    instructions, message = home.sarvam.model.seen[-1]
+    instructions, *_, message = home.sarvam.model.seen[-1]
     assert message.content == "Sender: Bela\nMessage: hello"
     for line in (
         'Flatmates: "Aman", "Bela", "Charu", "Dev"',

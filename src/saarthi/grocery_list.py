@@ -10,6 +10,7 @@ from enum import StrEnum
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi.db.cart_repository import CartRepository
+from saarthi.db.conversation_repository import ConversationRepository
 from saarthi.db.models import (
     Cart,
     CartItem,
@@ -604,6 +605,8 @@ class GroceryList:
         if self._changed:
             self.cart.stage = CartStage.COLLECTING if self.items else CartStage.CANCELLED
             self.cart.forget_prices()
+            if not self.items:
+                await ConversationRepository(self.carts.session).clear(self.household.id)
         await self.carts.session.flush()
         cart_id = self.cart.id if self.cart else None
         return ListUpdate(

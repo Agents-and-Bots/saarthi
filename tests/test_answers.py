@@ -819,11 +819,11 @@ async def test_quick_questions_are_answered_one_after_the_other(
     think = model._think
 
     def record_think(self: Any, messages: Any) -> Any:
-        steps.append(f"read {messages[1].content[-1]}")
+        steps.append(f"read {messages[-1].content[-1]}")
         return think(self, messages)
 
     def record_answer(self: Any, messages: Any) -> AIMessage:
-        steps.append(f"answer {messages[1].content[-1]}")
+        steps.append(f"answer {messages[-1].content[-1]}")
         return AIMessage(steps[-1])
 
     monkeypatch.setattr(model, "_think", record_think)

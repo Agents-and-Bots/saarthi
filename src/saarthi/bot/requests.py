@@ -22,6 +22,7 @@ from saarthi.bot.facts import collect_facts
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.tagging import is_tagged, without_tags
 from saarthi.bot.telegram_tools import that_fit
+from saarthi.db.conversation_repository import ConversationRepository, _clean_content, scope_for
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cook, Household
 from saarthi.db.repository import HouseholdRepository
@@ -176,7 +177,12 @@ async def _read(
 
     try:
         result = await read_message(
-            speaker.chat_model, person, message, show_typing, save_cook_news
+            speaker.chat_model,
+            person,
+            message,
+            show_typing,
+            save_cook_news,
+            is_addressed=sender.must_answer,
         )
     except SarvamUnavailable as error:
         await _say_sarvam_failed(update, context, sender, error)
@@ -210,12 +216,18 @@ async def _answer(
     try:
         async with get_session_factory().begin() as session:
             facts = await collect_facts(session, sender.household, person, speaker.shop)
+            scope = scope_for(person)
+            history = await ConversationRepository(session).list_active(sender.household.id, scope)
     except Exception as error:  # somebody who tagged Saarthi always hears something
         logger.error("The facts for an answer failed: %s", type(error).__name__)
         await _say_fixed(update, sender, NOT_ANSWERED_NOW)
         return
+    if history and history[-1].role == "user" and history[-1].content == _clean_content(question):
+        history = history[:-1]
     try:
-        answer = await write_answer(speaker.chat_model, facts.text, person, question)
+        answer = await write_answer(
+            speaker.chat_model, facts.text, person, question, history=history
+        )
     except SarvamUnavailable as error:
         await _say_sarvam_failed(update, context, sender, error, unusable_text=NOT_ANSWERED_NOW)
         return
@@ -225,6 +237,11 @@ async def _answer(
         is_sent = await speaker.say(person, NO_MONEY_HERE)
     elif has_only_known_amounts(answer, facts.text, question):
         is_sent = await speaker.answer(person, answer, message_id)
+        if is_sent:
+            async with get_session_factory().begin() as session:
+                await ConversationRepository(session).add_turn(
+                    sender.household.id, scope, "assistant", answer
+                )
     else:
         logger.warning("An answer had an amount that is not in the facts")
         if isinstance(person, Cook):

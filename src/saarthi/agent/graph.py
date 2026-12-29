@@ -31,6 +31,7 @@ MAX_ROUNDS = 3  # how often the brain may choose tools for one message
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     was_asked_again: bool  # after an answer that was cut off
+    rounds: int  # explicit tool-calling rounds for the current message
     update: ListUpdate
 
 
@@ -51,7 +52,11 @@ def build_graph(chat_model: BaseChatModel, tools: list[BaseTool]) -> CompiledSta
             was_asked_again = True
             answer = await ask(state)
         _require_complete(answer, names)
-        return {"messages": [answer], "was_asked_again": was_asked_again}
+        return {
+            "messages": [answer],
+            "was_asked_again": was_asked_again,
+            "rounds": state.get("rounds", 0) + 1,
+        }
 
     graph = StateGraph(AgentState, context_schema=Turn)
     graph.add_node("brain", think)
@@ -85,7 +90,7 @@ async def _use_tools(state: AgentState, runtime: Runtime[Turn]) -> dict[str, Any
     calls = state["messages"][-1].tool_calls
     if any(call["name"] != "ignore" for call in calls):
         await turn.on_tool_use()
-    rounds = sum(isinstance(message, AIMessage) for message in state["messages"])
+    rounds = state.get("rounds", 1)
     results = await use_tools(turn, calls, is_last_round=rounds == MAX_ROUNDS)
     return {
         "messages": [

@@ -17,6 +17,7 @@ from datetime import timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi import clock
+from saarthi.db.conversation_repository import ConversationRepository, scope_for
 from saarthi.db.cook_repository import CookRepository
 from saarthi.db.models import (
     CartItem,
@@ -229,6 +230,7 @@ async def _replace_cook(
     update = None
     if old:
         old.is_active = False
+        await ConversationRepository(session).clear(household.id, scope_for(old))
         grocery_list = await GroceryList.load(session, household, person=None)
         left_out = grocery_list.leave_out_questions_to(old)
         if left_out:
@@ -241,6 +243,8 @@ async def _replace_cook(
         session.add(new)
     new.name, new.language = change.name, change.language
     new.is_active = new.is_reachable = True
+    await session.flush()
+    await ConversationRepository(session).clear(household.id, scope_for(new))
     change.status = CookChangeStatus.DONE
     text = NEW_COOK.format(name=new.name)
     if old:

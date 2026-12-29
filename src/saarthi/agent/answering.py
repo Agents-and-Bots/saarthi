@@ -6,14 +6,17 @@ be in the facts or in the question.
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from decimal import Decimal
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from saarthi.agent.graph import is_cut_off
+from saarthi.agent.guards import looks_like_reasoning, strip_thinking
+from saarthi.agent.prompt import format_history
 from saarthi.agent.run import tracing_off
-from saarthi.db.models import Cook
+from saarthi.db.models import ConversationTurn, Cook
 from saarthi.grocery_list import Person
 from saarthi.sarvam import UnusableAnswer, sarvam_call
 from saarthi.sarvam.client import CALL_SECONDS
@@ -46,18 +49,29 @@ Facts about the flat:
 {facts}"""
 
 
-async def write_answer(chat_model: BaseChatModel, facts: str, asker: Person, question: str) -> str:
+async def write_answer(
+    chat_model: BaseChatModel,
+    facts: str,
+    asker: Person,
+    question: str,
+    *,
+    history: Iterable[ConversationTurn] = (),
+) -> str:
     """Raise SarvamUnavailable if Sarvam does not answer, or UnusableAnswer if it is not usable."""
     situation = WITH_THE_COOK if isinstance(asker, Cook) else IN_THE_GROUP
     messages = [
         SystemMessage(INSTRUCTIONS.format(situation=situation, facts=facts)),
+        *format_history(history),
         HumanMessage(f"Sender: {asker.name}\nMessage: {question}"),
     ]
     with tracing_off():
         async with sarvam_call(CALL_SECONDS):
             answer = await chat_model.bind(reasoning_effort="none").ainvoke(messages)
-    text = _without_formatting(answer.content) if isinstance(answer.content, str) else ""
-    if is_cut_off(answer) or not 0 < len(text) <= MAX_LENGTH:
+    raw = answer.content if isinstance(answer.content, str) else ""
+    if looks_like_reasoning(raw):
+        raise UnusableAnswer
+    text = _without_formatting(strip_thinking(raw))
+    if is_cut_off(answer) or looks_like_reasoning(text) or not 0 < len(text) <= MAX_LENGTH:
         raise UnusableAnswer
     return text
 

@@ -33,6 +33,7 @@ from saarthi import clock, splits, stock
 from saarthi.buyers import get_week, is_expired, open_account
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
+from saarthi.db.conversation_repository import ConversationRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import (
     LIST_STAGES,
@@ -128,6 +129,10 @@ async def claim_cart(session: AsyncSession, cart_id: int, version: int, buyer_id
         )
         .values(stage=CartStage.RECHECKING, is_posted=False)
     )
+    if result.rowcount == 1:
+        cart = await session.get(Cart, cart_id)
+        if cart is not None:
+            await ConversationRepository(session).clear(cart.household_id)
     return result.rowcount == 1
 
 
@@ -143,6 +148,8 @@ async def cancel_cart(session: AsyncSession, cart_id: int, version: int, by: Mem
         )
         .values(stage=CartStage.CANCELLED, closed_by_id=by.id, is_posted=False)
     )
+    if result.rowcount == 1:
+        await ConversationRepository(session).clear(by.household_id)
     return result.rowcount == 1
 
 
@@ -550,11 +557,13 @@ async def _follow_up(session: AsyncSession, order: Order, old_stage: str) -> Lis
     """Change the split, the savings, the stock and the lists together with the order's stage."""
     if order.stage == OrderStage.PLACED:
         await splits.start_split(session, order)
+        await ConversationRepository(session).clear(order.household_id)
     if old_stage not in AT_THE_SHOP and order.stage in (OrderStage.PLACED, OrderStage.CANCELLED):
         add_savings_of_order(session, order, is_cancelled=False)
     if order.stage == OrderStage.CANCELLED:
         await splits.reverse_split(session, order)
         add_savings_of_order(session, order, is_cancelled=True)
+        await ConversationRepository(session).clear(order.household_id)
     items = await OrderRepository(session).list_items(order.id)
     if order.stage == OrderStage.PLACED:
         for item in items:
@@ -648,6 +657,7 @@ async def stop_order(session: AsyncSession, order_id: int, by: Member) -> None:
     cart = await session.get(Cart, order.cart_id)
     cart.closed_by_id = by.id
     cart.is_posted = False
+    await ConversationRepository(session).clear(by.household_id)
 
 
 async def _get_failed(

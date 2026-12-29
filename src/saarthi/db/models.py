@@ -203,6 +203,31 @@ class News(Base):
     text: Mapped[str] = mapped_column(Text)  # in English, and translated when it is sent
 
 
+class ConversationTurn(Base):
+    """One turn in an active conversation, kept until the order ends or expires."""
+
+    __tablename__ = "conversation_turns"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="conversation_turn_role"),
+        Index("conversation_turns_lookup", "household_id", "scope", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"))
+    # "group" for the flat's group chat, or "cook:<cook_id>" for a cook's private chat.
+    scope: Mapped[str] = mapped_column(String(32))
+    role: Mapped[str] = mapped_column(String(16))
+    sender_name: Mapped[str | None] = mapped_column(String(128))
+    sender_member_id: Mapped[int | None] = mapped_column(
+        ForeignKey("members.id", ondelete="SET NULL")
+    )
+    sender_cook_id: Mapped[int | None] = mapped_column(
+        ForeignKey("cooks.id", ondelete="SET NULL")
+    )
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=lambda: clock.now())
+
+
 class ShopAccount(Base):
     """One flatmate's login for one shop. Only the owner's yes in the group makes it usable."""
 

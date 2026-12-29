@@ -9,12 +9,14 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
+from saarthi.agent.guards import looks_like_reasoning, strip_thinking
 from saarthi.agent.ownership import find_flatmates, read_ownership
 from saarthi.agent.quotes import find_quote, read_amount, read_item_name, read_text
-from saarthi.db.models import CartItem, Member, Ownership, RecentCheck
+from saarthi.db.models import CartItem, ConversationTurn, Cook, Member, Ownership, RecentCheck
 from saarthi.domain.inventory import is_standard_name, normalize_item_name, plain_words
 from saarthi.grocery_list import GroceryList, waits_for_owner, waits_for_recent_answer
 from saarthi.permissions import Refused
+from saarthi.sarvam import UnusableAnswer
 
 MAX_STEPS = 30  # for one message
 MAX_REPLY_LENGTH = 300
@@ -53,6 +55,10 @@ NO_ENGLISH_NAME = (
     "Sorry, I do not know the English name of {name}, so it is not on the list. "
     "Please ask for it again with another word."
 )
+NO_REASONING_IN_REPLY = (
+    "Do not write internal reasoning in reply. Call add_items for the items now, "
+    "or ignore if no items are needed."
+)
 
 # What each step is about, such as ("add_items", "milk", ...), and the step itself.
 Steps = dict[tuple, Callable[[], Awaitable[None]]]
@@ -70,6 +76,7 @@ class Turn:
     grocery_list: GroceryList
     flatmates: list[Member]
     on_tool_use: Callable[[], Awaitable[None]]
+    history: list[ConversationTurn] = field(default_factory=list)
     needs_correction: bool = False
     understood: set[tuple] = field(default_factory=set)  # what steps were about, in all rounds
     was_asked_for_items: bool = False  # after it only asked a question, see NAME_ITEMS_FIRST
@@ -99,6 +106,11 @@ async def use_tools(turn: Turn, calls: list[dict[str, Any]], is_last_round: bool
     if is_last_round:  # the model cannot answer a hint any more
         turn.was_told_not_there = turn.was_told_open_question = turn.was_told_english = True
     names = {call["name"] for call in calls}
+    if names == {"reply"} and _is_reasoning_reply(calls):
+        if is_last_round:
+            raise UnusableAnswer
+        turn.needs_correction = True
+        return [f"Not done. {NO_REASONING_IN_REPLY}"] * len(calls)
     if names == {"reply"} and not turn.was_asked_for_items and not is_last_round:
         turn.was_asked_for_items = turn.needs_correction = True
         turn.first_question = _read_question(turn, calls[0]["args"])
@@ -111,6 +123,13 @@ async def use_tools(turn: Turn, calls: list[dict[str, Any]], is_last_round: bool
     results = []
     for call in calls:
         steps_of_calls.append({})
+        if (
+            len(names) > 1
+            and call["name"] == "reply"
+            and looks_like_reasoning(str(call["args"].get("text") or ""))
+        ):
+            results.append("Ignored internal reasoning.")
+            continue
         try:
             if call["name"] not in _TOOLS:
                 raise WrongCall("There is no such tool.")
@@ -215,7 +234,7 @@ def _add_items(turn: Turn, arguments: dict[str, Any]) -> Steps:
         if read_text(entry.get("wish")) == "do_not_buy":  # anything else is a normal request
             steps |= _remove_item(turn, entry)
             continue
-        amount = read_amount(entry, turn.message)
+        amount = _read_amount(turn, entry)
         ownership, owner = _read_ownership(turn, entry)
         if is_for_everyone and _is_called_common_without_words(turn, entry):
             ownership, owner = Ownership.COMMON, None
@@ -291,10 +310,48 @@ def _read_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
+def _same_sender_messages(turn: Turn, item_name: str | None = None) -> list[str]:
+    """Return current and relevant prior active user turns by the same sender, newest first."""
+    sender = turn.grocery_list.person
+    messages = [turn.message]
+    item_tokens = set(plain_words(item_name or "").split())
+    for prior in reversed(turn.history):
+        if prior.role != "user":
+            continue
+        is_same = (
+            prior.sender_cook_id == sender.id
+            if isinstance(sender, Cook)
+            else isinstance(sender, Member) and prior.sender_member_id == sender.id
+        )
+        if not is_same:
+            continue
+        if item_tokens and not (item_tokens & set(plain_words(prior.content).split())):
+            continue
+        messages.append(prior.content)
+    return messages
+
+
+def _read_amount(turn: Turn, entry: dict[str, Any]) -> Any:
+    """Resolve quoted amount from current message first, then prior turns mentioning the item."""
+    name = read_text(entry.get("name"))
+    for message in _same_sender_messages(turn, name):
+        if amount := read_amount(entry, message):
+            return amount
+    return None
+
+
 def _read_ownership(
     turn: Turn, arguments: dict[str, Any], *, is_removal: bool = False
 ) -> tuple[Ownership, Member | None]:
     sender = turn.grocery_list.person
+    owner_words = arguments.get("owner_words")
+    if owner_words and find_quote(owner_words, turn.message) is None:
+        name = read_text(arguments.get("name"))
+        for message in _same_sender_messages(turn, name)[1:]:
+            if find_quote(owner_words, message) is not None:
+                return read_ownership(
+                    arguments, message, sender, turn.flatmates, is_removal=is_removal
+                )
     return read_ownership(arguments, turn.message, sender, turn.flatmates, is_removal=is_removal)
 
 
@@ -360,7 +417,16 @@ def _pick_item(
     return items[0]
 
 
+def _is_reasoning_reply(calls: list[dict[str, Any]]) -> bool:
+    return any(
+        call["name"] == "reply" and looks_like_reasoning(str(call["args"].get("text") or ""))
+        for call in calls
+    )
+
+
 def _reply(turn: Turn, arguments: dict[str, Any]) -> Steps:
+    if looks_like_reasoning(str(arguments.get("text") or "")):
+        raise WrongCall(NO_REASONING_IN_REPLY)
     text = _read_question(turn, arguments)
     if text is None:
         raise WrongCall("Give a question in text. Do not repeat the message.")
@@ -372,8 +438,13 @@ def _reply(turn: Turn, arguments: dict[str, Any]) -> Steps:
 
 
 def _read_question(turn: Turn, arguments: dict[str, Any]) -> str | None:
-    text = read_text(arguments.get("text"), MAX_REPLY_LENGTH)
-    is_repeated = text and text.casefold() == " ".join(turn.message.split()).casefold()
+    raw = str(arguments.get("text") or "")
+    if looks_like_reasoning(raw):
+        return None
+    text = read_text(strip_thinking(raw), MAX_REPLY_LENGTH)
+    if not text or looks_like_reasoning(text):
+        return None
+    is_repeated = text.casefold() == " ".join(turn.message.split()).casefold()
     return None if is_repeated else text
 
 

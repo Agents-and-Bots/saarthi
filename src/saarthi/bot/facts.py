@@ -91,7 +91,6 @@ CANNOT = Section(
     [
         Line("- Move money, set reminders, call people or look at photos."),
         Line("- Say what a full address, a phone number or a login is. It does not know them."),
-        Line("- Remember earlier questions. Every message must say what it is about."),
     ],
 )
 HOW_TO_FOR_COOK = Section(
@@ -110,7 +109,6 @@ CANNOT_FOR_COOK = Section(
         Line("- Anything about prices, costs, money or the address. Flatmates can answer that."),
         Line("- Order. One of the flatmates orders and pays."),
         Line("- Set reminders, call people or look at photos."),
-        Line("- Remember earlier questions. Every message must say what it is about."),
     ],
 )
 ORDER_STATES = {

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from saarthi import clock
+from saarthi.db.conversation_repository import ConversationRepository
 from saarthi.db.models import (
     LIST_STAGES,
     Cart,
@@ -41,6 +42,7 @@ class CartRepository:
     async def close_old(self, cart: Cart) -> None:
         cart.stage = CartStage.CANCELLED
         cart.is_posted = False  # the timer tells the group
+        await ConversationRepository(self.session).clear(cart.household_id)
         await self.session.flush()
 
     async def list_unfinished(self, household_id: int) -> list[Cart]:

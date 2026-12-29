@@ -7,11 +7,11 @@ import json
 from collections.abc import Iterable
 from typing import Literal
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
 
-from saarthi.db.models import CartItem, Cook, Member, Ownership
+from saarthi.db.models import CartItem, ConversationTurn, Cook, Member, Ownership
 from saarthi.grocery_list import (
     GroceryList,
     waits_for_owner,
@@ -35,6 +35,13 @@ amount_words or owner_words.
 - If the message does not say who an item is for, use not_said. The sender's name alone does not \
 say it.
 - The owner is always a flatmate's name. For "for me" or "mine", it is the sender's name.
+- When the sender directly addresses Saarthi with product names (even without a verb like "add" or \
+an amount), call add_items right away and leave quantity/unit null if not stated. Never ask \
+"Should I add these?" or "How many units?".
+- Earlier messages in this conversation may name items, amounts or owners that the newest message \
+refers to (for example "yeah please order this for me", "1 each", "for me"). Use those earlier \
+turns to fill in add_items and copy the exact amount_words/owner_words from the sender's message.
+- Never write your reasoning, analysis or tool names in reply.
 
 Examples:
 Sender: Ravi, Message: "teen nimbu aur haldi" -> add_items: lemon, 3 piece, amount_words "teen", \
@@ -42,6 +49,11 @@ not_said; turmeric, no amount, not_said
 Sender: Ravi, Message: "get 2 kg sugar for all of us, and mere liye ek deo" -> add_items: sugar, \
 2 kg, amount_words "2 kg", common, owner_words "for all of us"; deodorant, 1 piece, amount_words \
 "ek", personal, owner Ravi, owner_words "mere liye"
+Sender: Ravi, Message: "detol handwash refill, nivia body lotion aloe hydration 500 ml" \
+(directly addressed) -> add_items: detol handwash refill, no amount, not_said; nivia body lotion \
+aloe hydration, 500 ml, amount_words "500 ml", not_said
+Sender: Ravi, Message: "yeah please order this for me" (after naming items earlier) -> add_items \
+for those items with personal, owner Ravi, owner_words "for me"
 Sender: Ravi, Message: "घर के लिए नमक" -> add_items: salt, no amount, common, owner_words "घर के लिए"
 Sender: Ravi, Message: "soap is over" -> add_items: soap, no amount, not_said
 Sender: Ravi, Message: "doodh mat mangwana, bread le aana" -> add_items: milk, do_not_buy, \
@@ -163,13 +175,28 @@ def choose_tools(grocery_list: GroceryList) -> list[BaseTool]:
     return [*tools, reply, ignore]
 
 
+def format_history(history: Iterable[ConversationTurn]) -> list[HumanMessage | AIMessage]:
+    """Turn saved conversation turns into alternating LangChain messages."""
+    messages: list[HumanMessage | AIMessage] = []
+    for turn in history:
+        if turn.role == "user":
+            sender = quote_name(turn.sender_name or "Someone")
+            messages.append(HumanMessage(f"Sender: {sender}\nMessage: {turn.content}"))
+        else:
+            messages.append(AIMessage(turn.content))
+    return messages
+
+
 def first_messages(
     message: str,
     grocery_list: GroceryList,
     flatmates: list[Member],
     cook: Cook | None,
     tools: list[BaseTool],
-) -> list[SystemMessage | HumanMessage]:
+    *,
+    history: Iterable[ConversationTurn] = (),
+    is_addressed: bool = False,
+) -> list[SystemMessage | HumanMessage | AIMessage]:
     """Return the start of the conversation for one Telegram message."""
     is_cook = isinstance(grocery_list.person, Cook)
     items = [
@@ -180,6 +207,7 @@ def first_messages(
     situation = [
         f"Flatmates: {_quoted(person.name for person in flatmates)}",
         f"Cook: {_quoted([cook.name] if cook else [])}",
+        *(["The sender directly addressed Saarthi."] if is_addressed else []),
         "List now:",
         *(
             [
@@ -194,6 +222,7 @@ def first_messages(
     rules = "\n".join(f"- {tool.name}: {_RULES[tool.name]}" for tool in tools)
     return [
         SystemMessage(INSTRUCTIONS.format(rules=rules) + "\n" + "\n".join(situation)),
+        *format_history(history),
         HumanMessage(f"Sender: {_one_line(grocery_list.person.name)}\nMessage: {message}"),
     ]
 

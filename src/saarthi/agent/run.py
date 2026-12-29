@@ -16,9 +16,11 @@ from saarthi.agent.graph import MAX_ROUNDS, build_graph
 from saarthi.agent.prompt import choose_tools, first_messages
 from saarthi.agent.tools import Turn
 from saarthi.db.cart_repository import CartRepository
+from saarthi.db.conversation_repository import ConversationRepository, scope_for
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import Household
+from saarthi.db.models import Cook, Household, Member
 from saarthi.db.repository import HouseholdRepository
+from saarthi.domain.amounts import describe_amount
 from saarthi.grocery_list import GroceryList, ListUpdate, Person
 from saarthi.sarvam import SarvamUnavailable
 
@@ -55,6 +57,8 @@ async def read_message(
     message: str,
     on_tool_use: Callable[[], Awaitable[None]] = _nothing,
     before_saving: Callable[[AsyncSession, Person, ListUpdate], None] = _save_nothing_more,
+    *,
+    is_addressed: bool = False,
 ) -> AgentResult:
     """Let the agent read one message. Everything it did is saved at the end, or nothing is.
 
@@ -74,13 +78,62 @@ async def read_message(
         grocery_list = await GroceryList.load(session, household, sender)
         flatmates = await people.list_flatmates(household.id)
         cook = await people.cooks.find_of_flat(household.id)
-        turn = Turn(message, grocery_list, flatmates, on_tool_use)
+        convs = ConversationRepository(session)
+        scope = scope_for(sender)
+        history = await convs.list_active(household.id, scope)
+        turn = Turn(message, grocery_list, flatmates, on_tool_use, history=history)
         tools = choose_tools(grocery_list)
-        start = first_messages(message, grocery_list, flatmates, cook, tools)
+        start = first_messages(
+            message,
+            grocery_list,
+            flatmates,
+            cook,
+            tools,
+            history=history,
+            is_addressed=is_addressed,
+        )
         update = await _run_graph(build_graph(chat_model, tools), start, turn)
         before_saving(session, sender, update)
+        result = AgentResult(sender, update, turn.reply, turn.refusals, turn.is_incomplete)
+        cart_emptied = update.must_post and not update.items and update.cart_id is not None
+        if not cart_emptied and (is_addressed or not result.did_nothing):
+            await convs.add_turn(
+                household.id,
+                scope,
+                "user",
+                message,
+                sender_name=sender.name,
+                sender_member_id=sender.id if isinstance(sender, Member) else None,
+                sender_cook_id=sender.id if isinstance(sender, Cook) else None,
+            )
+            assistant_text = _assistant_summary(sender, turn.reply, update)
+            if assistant_text:
+                await convs.add_turn(household.id, scope, "assistant", assistant_text)
 
-    return AgentResult(sender, update, turn.reply, turn.refusals, turn.is_incomplete)
+    return result
+
+
+def _assistant_summary(sender: Person, reply: str | None, update: ListUpdate) -> str | None:
+    if reply:
+        if isinstance(sender, Cook):
+            from saarthi.agent.answering import names_money
+
+            if names_money(reply):
+                return None
+        return reply
+    parts = []
+    if update.added:
+        names = ", ".join(
+            f"{item.name}{describe_amount(item.quantity, item.unit)}" for item in update.added
+        )
+        parts.append(f"Added to list: {names}.")
+    if update.removed:
+        parts.append(f"Removed: {', '.join(item.name for item in update.removed)}.")
+    if update.found:
+        parts.append(f"Marked as found: {', '.join(item.name for item in update.found)}.")
+    if update.still_needed:
+        parts.append(f"Kept on list: {', '.join(item.name for item in update.still_needed)}.")
+    return " ".join(parts) or None
 
 
 async def _run_graph(graph: CompiledStateGraph, start: list, turn: Turn) -> ListUpdate:
