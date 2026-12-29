@@ -56,11 +56,17 @@ async def bot_status_changed(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if user is None or user.is_bot:
+        return
     await _set_up_flat(update.effective_chat)
 
 
 async def warn_if_not_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Runs after every command in a group, because a command is all that the bot can see then."""
+    user = update.effective_user
+    if user is None or user.is_bot:
+        return
     if not _needs_admin_right(context.bot):
         return
     chat = update.effective_chat

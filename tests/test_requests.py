@@ -1079,13 +1079,13 @@ async def test_outage_is_not_tried_again(home: FakeTelegram) -> None:
 
 # --- Items are only saved with their English name ---
 
-RICE_AND_SALT = add(item("चावल", **FOR_ALL), item("salt", **FOR_ALL))
+RICE_AND_SALT = add(item("मसाला", **FOR_ALL), item("salt", **FOR_ALL))
 
 
 async def test_name_in_another_script_is_sent_back_once(home: FakeTelegram) -> None:
     home.sarvam.will([RICE_AND_SALT], [add(item("Rice", **FOR_ALL), item("salt", **FOR_ALL))])
     await home.write(DEV, "rice and salt for everyone")
-    assert ENGLISH_NAME.format(name="चावल") in home.sarvam.model.tool_results
+    assert ENGLISH_NAME.format(name="मसाला") in home.sarvam.model.tool_results
     assert [item.name for item in await rows(CartItem)] == ["rice", "salt"]
     assert not any("English name" in text for text in home.texts_since(0))
 
@@ -1095,7 +1095,7 @@ async def test_sender_is_asked_for_another_word(home: FakeTelegram) -> None:
     await home.write(DEV, "rice and salt for everyone")
     assert [item.name for item in await rows(CartItem)] == ["salt"]
     [said] = [text for text in home.texts_since(0) if "English name" in text]
-    assert "चावल" in said and "another word" in said
+    assert "मसाला" in said and "another word" in said
 
 
 async def test_item_that_is_forgotten_the_second_time_is_not_lost(home: FakeTelegram) -> None:
@@ -1109,11 +1109,11 @@ async def test_nothing_is_removed_by_a_name_in_another_script(home: FakeTelegram
     await ask_for(home, DEV, "rice", **FOR_ALL)
     count = len(home.sent)
     not_said = {"ownership": "not_said", "owner": "null", "owner_words": "null"}
-    remove = ("remove_item", {"name": "चावल"} | not_said)
+    remove = ("remove_item", {"name": "मसाला"} | not_said)
     home.sarvam.will([remove], [remove], [remove])  # it is sent back for two reasons
     await home.write(DEV, "no rice please")
     assert [item.name for item in await rows(CartItem)] == ["rice"]
-    assert any("there is no चावल on the list" in text for text in home.texts_since(count))
+    assert any("there is no मसाला on the list" in text for text in home.texts_since(count))
 
 
 @pytest.mark.parametrize(
@@ -1171,7 +1171,7 @@ async def test_kept_item_does_not_answer_an_open_question(
     """They say that the oil was found. The model adds it again, and then drops it."""
     await buy_recently("mustard oil")
     await ask_for(home, who, "mustard oil", **FOR_ALL)
-    home.sarvam.will([add(item("चावल", **FOR_ALL), item("mustard oil", **FOR_ALL))], then, then)
+    home.sarvam.will([add(item("मसाला", **FOR_ALL), item("mustard oil", **FOR_ALL))], then, then)
     await home.write(who, "tel mil gaya, rice for everyone")
     assert ("mustard oil", "asked", "common") in await item_states()
 

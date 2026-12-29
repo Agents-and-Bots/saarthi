@@ -86,6 +86,19 @@ _SYNONYMS: dict[str, str] = {
     "hara matar": "pea",
     "hare matar": "pea",
     "green pea": "pea",
+    "दूध": "milk",
+    "आटा": "atta",
+    "तेल": "cooking oil",
+    "टमाटर": "tomato",
+    "प्याज": "onion",
+    "प्याज़": "onion",
+    "आलू": "potato",
+    "दाल": "dal",
+    "नमक": "salt",
+    "चीनी": "sugar",
+    "चावल": "rice",
+    "दही": "curd",
+    "पनीर": "paneer",
 }
 
 # Items that go bad soon, so they are never added only to avoid a fee.
@@ -215,10 +228,11 @@ def names_match(first: str, second: str) -> bool:
 
 def is_part_of(short: str, long: str) -> bool:
     """Check if a name contains another one: "oil" is a part of "mustard oil"."""
-    return any(
-        f" {simplify(short)} " in f" {simplify(long)} "
-        for simplify in (normalize_item_name, plain_words)
-    )
+    for simplify in (normalize_item_name, plain_words):
+        s_short, s_long = simplify(short), simplify(long)
+        if s_short and s_long and f" {s_short} " in f" {s_long} ":
+            return True
+    return False
 
 
 def _ensure_aware(dt: datetime) -> datetime:

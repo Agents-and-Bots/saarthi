@@ -106,7 +106,7 @@ class HouseholdRepository:
             cook = await self.cooks.find_of_flat(to_id)
             if cook and cook.telegram_user_id == member.telegram_user_id:
                 member.is_active = False
-            if await self.find_admin(to_id):
+            if not member.is_active or await self.find_admin(to_id):
                 member.role = Role.FLATMATE
             member.buyer_order = await self._next_buyer_order(to_id)
             member.household_id = to_id
@@ -206,9 +206,14 @@ class HouseholdRepository:
     # --- People ---
 
     async def find_role(self, household_id: int, telegram_user_id: int) -> Role:
-        """Return the role in the group. The cook is not part of it, so there they are a visitor."""
-        member = await self.find_flatmate(household_id, telegram_user_id)
-        return Role(member.role) if member else Role.VISITOR
+        """Return the role in the group."""
+        cook = await self.cooks.find_of_flat(household_id)
+        if cook and cook.telegram_user_id == telegram_user_id:
+            return Role.COOK
+        member = await self.find_member(household_id, telegram_user_id)
+        if member is None:
+            return Role.VISITOR
+        return Role(member.role) if member.is_active else Role.FORMER_FLATMATE
 
     async def find_flatmate(self, household_id: int, telegram_user_id: int) -> Member | None:
         """Return the active flatmate with this Telegram ID, or None for anyone else."""

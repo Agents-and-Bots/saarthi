@@ -73,7 +73,7 @@ async def test_staples_are_saved_with_their_english_name(flat: FakeTelegram) -> 
     assert len(await rows(RecurringStaple)) == before + 5
 
 
-@pytest.mark.parametrize("name", ["चीनी", "Basmati चावल", "12", "молоко"])
+@pytest.mark.parametrize("name", ["मसाला", "Basmati चावल", "12", "молоко"])
 @pytest.mark.parametrize("change", ["add", "remove"])
 async def test_staples_in_other_letters_are_refused(
     flat: FakeTelegram, change: str, name: str

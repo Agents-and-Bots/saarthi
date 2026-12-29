@@ -6,6 +6,7 @@ answers. In the cook's private chat, every message is for Saarthi, so it always 
 
 import logging
 from dataclasses import dataclass
+from datetime import timedelta
 
 from telegram import Update, Voice
 from telegram.constants import ChatAction
@@ -25,7 +26,7 @@ from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cook, Household
 from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import Person
-from saarthi.permissions import Action
+from saarthi.permissions import Action, Role, refusal
 from saarthi.sarvam import SarvamUnavailable, UnusableAnswer
 
 logger = logging.getLogger(__name__)
@@ -84,7 +85,13 @@ async def voice_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if voice.file_size is None:
         await speaker.say(person, VOICE_WITHOUT_SIZE)
         return
-    if voice.duration > MAX_VOICE_SECONDS or voice.file_size > MAX_VOICE_BYTES:
+    raw_duration = getattr(voice, "_duration", None)
+    if raw_duration is None:
+        raw_duration = voice.duration
+    duration = (
+        raw_duration.total_seconds() if isinstance(raw_duration, timedelta) else raw_duration
+    )
+    if duration > MAX_VOICE_SECONDS or voice.file_size > MAX_VOICE_BYTES:
         await speaker.say(person, VOICE_TOO_LONG)
         return
     try:
@@ -132,6 +139,8 @@ async def _find_sender(update: Update, context: ContextTypes.DEFAULT_TYPE) -> _S
         repo = HouseholdRepository(session)
         if must_answer:
             household, person = await require_person(repo, chat_id, user.id, Action.ASK_QUESTIONS)
+            if person is None:
+                raise Refused(refusal(Role.VISITOR, Action.ASK_QUESTIONS))
         else:
             household = await repo.find_household(chat_id)
             person = await repo.find_flatmate(household.id, user.id) if household else None
@@ -208,10 +217,13 @@ async def _answer(
     try:
         answer = await write_answer(speaker.chat_model, facts.text, person, question)
     except SarvamUnavailable as error:
-        await _say_sarvam_failed(update, context, sender, error)
+        await _say_sarvam_failed(update, context, sender, error, unusable_text=NOT_ANSWERED_NOW)
         return
     message_id = update.message.message_id
-    if has_only_known_amounts(answer, facts.text, question):
+    if isinstance(person, Cook) and names_money(answer):
+        logger.warning("An answer for the cook named money")
+        is_sent = await speaker.say(person, NO_MONEY_HERE)
+    elif has_only_known_amounts(answer, facts.text, question):
         is_sent = await speaker.answer(person, answer, message_id)
     else:
         logger.warning("An answer had an amount that is not in the facts")
@@ -230,6 +242,8 @@ async def _say_fixed(update: Update, sender: _Sender, english: str) -> None:
     """
     speaker, person = sender.speaker, sender.person
     words = await put_in_words(speaker.chat_model, english, person.language)
+    if isinstance(person, Cook) and names_money(words):
+        words = english
     text = f"{person.name}, {words}"
     if not await speaker.answer(person, text, update.message.message_id):
         await speaker.answer_later(person)
@@ -240,6 +254,8 @@ async def _say_sarvam_failed(
     context: ContextTypes.DEFAULT_TYPE,
     sender: _Sender,
     error: SarvamUnavailable,
+    *,
+    unusable_text: str = NOT_READ,
 ) -> None:
     """Tell the chat that a message was not read.
 
@@ -249,13 +265,14 @@ async def _say_sarvam_failed(
     speaker, person, is_down = sender.speaker, sender.person, not isinstance(error, UnusableAnswer)
     was_down = context.chat_data.get("sarvam_is_down", False)
     context.chat_data["sarvam_is_down"] = is_down
-    text = SARVAM_IS_DOWN if is_down else NOT_READ
+    text = SARVAM_IS_DOWN if is_down else unusable_text
     if not sender.must_answer:
         if not (is_down and was_down):
             await update.message.reply_text(text)
         return
     if isinstance(person, Cook) and not is_down:
-        text = await put_in_words(speaker.chat_model, text, person.language)
+        words = await put_in_words(speaker.chat_model, text, person.language)
+        text = text if names_money(words) else words
     if not await speaker.answer(person, text, update.message.message_id):
         await speaker.answer_later(person)
 

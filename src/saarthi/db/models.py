@@ -81,6 +81,7 @@ class Member(Base):
         UniqueConstraint("household_id", "telegram_user_id"),
         UniqueConstraint("household_id", "buyer_order"),
         CheckConstraint("role IN ('admin', 'flatmate')", name="member_role"),
+        CheckConstraint("is_active OR role = 'flatmate'", name="inactive_member_not_admin"),
         CheckConstraint(
             "leaving_news IN ('left_flat', 'left_group', 'lost_login')", name="member_leaving_news"
         ),

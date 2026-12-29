@@ -20,6 +20,7 @@ from telegram import (
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackContext, ContextTypes
 
+from saarthi.agent.answering import names_money
 from saarthi.agent.wording import put_in_words
 from saarthi.bot.buttons import connect_button, owner_buttons, recent_buttons, try_again_button
 from saarthi.bot.cart_message import write_cart
@@ -43,7 +44,14 @@ from saarthi.db.cook_repository import CookRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, CartItem, CartStage, Cook, Household, News
 from saarthi.domain.amounts import describe_amount
-from saarthi.grocery_list import ListUpdate, Person, Question, QuestionKind, is_ready
+from saarthi.grocery_list import (
+    ListUpdate,
+    Person,
+    Question,
+    QuestionKind,
+    is_ready,
+    waits_for_recent_answer,
+)
 from saarthi.languages import DEFAULT_MEMBER_LANGUAGE
 from saarthi.pricing.reprice import put_back, reprice
 from saarthi.sarvam import SarvamClient, SarvamUnavailable
@@ -98,6 +106,7 @@ class Speaker:
         self.chat_model: BaseChatModel | None = context.bot_data["chat_model"]
         self.sarvam: SarvamClient = context.bot_data["sarvam"]
         self.shop: Shop = context.bot_data["shop"]
+        self.comparison_shop: Shop | None = context.bot_data.get("comparison_shop")
         self.bot = context.bot
         self.sign_ins: dict[int, asyncio.Task] = context.bot_data.setdefault("sign_ins", {})
         self.was_refused = False  # by Telegram, for any message
@@ -113,6 +122,12 @@ class Speaker:
         """Say what was removed or already listed, ask the questions, and post the list."""
         if isinstance(person, Cook):
             await self.post_news(person.household_id)  # see save_cook_news()
+            if _only_unresolved_cook_items(update):
+                are_asked = [await self._ask(question) for question in update.questions]
+                if update.cart_id is not None:
+                    async with get_session_factory().begin() as session:
+                        await CartRepository(session).set_posted(update.cart_id, all(are_asked))
+                return
             await self.ask_and_post(update)
             return
         if update.removed:
@@ -167,7 +182,7 @@ class Speaker:
     async def post_cart(self, cart_id: int) -> None:
         """Get prices for everything that is ready, and post the cart or the list."""
         try:
-            view = await reprice(self.shop, self.chat_model, cart_id)
+            view = await reprice(self.shop, self.chat_model, cart_id, self.comparison_shop)
             if view is None:
                 return
             has_prices = view.cart.stage == CartStage.OPEN
@@ -263,6 +278,8 @@ class Speaker:
         if person is None:
             return await self.announce(f"Flatmates, {english}", buttons)
         words = await put_in_words(self.chat_model, english, person.language)
+        if isinstance(person, Cook) and names_money(words):
+            words = english
         return await self.tell(person, words, buttons)
 
     async def tell(
@@ -364,6 +381,8 @@ class Speaker:
             cook = await CookRepository(session).find_by_user(news.telegram_user_id)
         words = await put_in_words(self.chat_model, news.text, news.language)
         if cook and cook.household_id == news.household_id:
+            if names_money(words):
+                words = news.text
             return await self._write_to_cook(cook, words)
         try:
             await self._write_privately(news.telegram_user_id, words)
@@ -411,6 +430,15 @@ class Speaker:
 def _reply_to(message_id: int | None) -> ReplyParameters | None:
     # The message that it replies to can be deleted in the meantime.
     return ReplyParameters(message_id, allow_sending_without_reply=True) if message_id else None
+
+
+def _only_unresolved_cook_items(update: ListUpdate) -> bool:
+    """True when the cook only added items waiting for their own recent-purchase answer."""
+    if not update.added:
+        return False
+    if update.removed or update.found or update.still_needed:
+        return False
+    return all(waits_for_recent_answer(item) for item in update.added)
 
 
 def _with_owner(item: CartItem) -> str:

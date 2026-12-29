@@ -56,13 +56,22 @@ def is_group_admin(person: ChatMember | None) -> bool:
     return person is not None and person.status in (ChatMember.OWNER, ChatMember.ADMINISTRATOR)
 
 
+MAX_ALERT_LENGTH = 200
+
+
 async def answer_tap(query: CallbackQuery, text: str | None = None, popup: bool = False) -> None:
     """Show a short note only to the person who tapped. A popup stays until they close it."""
+    if text and len(text) > MAX_ALERT_LENGTH:
+        text = text[: MAX_ALERT_LENGTH - 1] + "…"
     try:
         await query.answer(text, show_alert=popup)
-    except BadRequest:
-        # Telegram refuses answers to old taps, for example after Saarthi was offline.
-        logger.info("A button tap was too old to answer")
+    except BadRequest as error:
+        message = error.message.lower()
+        if "query is too old" in message or "query id is invalid" in message:
+            # Telegram refuses answers to old taps, for example after Saarthi was offline.
+            logger.info("A button tap was too old to answer")
+        else:
+            logger.warning("Telegram refused a button tap answer: %s", error.message)
 
 
 async def replace_message(
