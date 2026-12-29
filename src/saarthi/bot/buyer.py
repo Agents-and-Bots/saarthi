@@ -15,6 +15,7 @@ from saarthi.bot.telegram_tools import (
     continue_after_refusal,
     replace_buttons,
 )
+from saarthi.bot.typing import show_typing
 from saarthi.buyers import change_buyer, get_week, in_turn, open_account
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.database import get_session_factory
@@ -186,5 +187,6 @@ async def new_buyer_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     with continue_after_refusal():
         await answer_tap(update.callback_query, "Saved.")
     await replace_buttons(update.callback_query, None)
-    await announce_buyer(speaker, household.id)
-    await speaker.post_update(list_update, person)
+    async with show_typing(update):
+        await announce_buyer(speaker, household.id)
+        await speaker.post_update(list_update, person)

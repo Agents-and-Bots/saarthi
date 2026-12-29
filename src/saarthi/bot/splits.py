@@ -13,6 +13,7 @@ from saarthi.bot.ordering import tell_news
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.split_message import ask_for_owner, ask_which_item
 from saarthi.bot.telegram_tools import answer_tap, continue_after_refusal, replace_buttons
+from saarthi.bot.typing import show_typing
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Member, Order, OrderItem
 from saarthi.db.order_repository import OrderRepository
@@ -112,4 +113,5 @@ async def _show_result(
     with continue_after_refusal():
         await answer_tap(query, "Saved." if is_current else SPLIT_HAS_CHANGED, not is_current)
     await replace_buttons(query, None)
-    await tell_news(Speaker(update.effective_chat, context), order.household_id, [news])
+    async with show_typing(update):
+        await tell_news(Speaker(update.effective_chat, context), order.household_id, [news])

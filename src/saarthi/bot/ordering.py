@@ -23,6 +23,7 @@ from saarthi.bot.telegram_tools import (
     join_short,
     replace_buttons,
 )
+from saarthi.bot.typing import show_typing
 from saarthi.buyers import get_week, is_expired, open_account
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
@@ -97,7 +98,8 @@ async def cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     with continue_after_refusal():
         await answer_tap(update.callback_query)
     if choice == "place":
-        await _place(speaker, household, cart_id, version, buyer)
+        async with show_typing(update):
+            await _place(speaker, household, cart_id, version, buyer)
     else:
         await tell_about_closed_lists(speaker, household.id)
 
@@ -118,12 +120,13 @@ async def empty_cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         account = await BuyerRepository(session).find_account(buyer.id, speaker.shop.key)
     with continue_after_refusal():
         await answer_tap(update.callback_query, "OK, I will empty it and get new prices.")
-    try:
-        await speaker.shop.for_account(open_account(account)).empty_cart()
-    except ShopUnavailable as error:
-        await speaker.post_without_prices(cart_id, await speaker.explain(cart_id, error))
-        return
-    await speaker.post_cart(cart_id)
+    async with show_typing(update):
+        try:
+            await speaker.shop.for_account(open_account(account)).empty_cart()
+        except ShopUnavailable as error:
+            await speaker.post_without_prices(cart_id, await speaker.explain(cart_id, error))
+            return
+        await speaker.post_cart(cart_id)
 
 
 def _names(items: list[CartItem]) -> str:
@@ -220,7 +223,8 @@ async def failed_order_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE
         text = "OK, this list is closed."
     else:
         try:
-            list_news = await orders.check_earlier_orders(speaker.shop, order.cart_id)
+            async with show_typing(update):
+                list_news = await orders.check_earlier_orders(speaker.shop, order.cart_id)
         except ShopUnavailable:
             raise Refused(CANNOT_CHECK) from None
         await tell_news(speaker, household.id, list_news)
@@ -233,7 +237,8 @@ async def failed_order_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE
     if choice == "stop":
         await tell_about_closed_lists(speaker, household.id)
     else:
-        await post_open_list(speaker, household.id)
+        async with show_typing(update):
+            await post_open_list(speaker, household.id)
 
 
 # --- What the group hears ---

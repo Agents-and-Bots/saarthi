@@ -15,6 +15,7 @@ from saarthi.bot.buyer import announce_buyer
 from saarthi.bot.cook import finish_cook_change
 from saarthi.bot.ordering import tell_news
 from saarthi.bot.speaking import Speaker
+from saarthi.bot.typing import show_typing
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Household, LeavingNews, Member
 from saarthi.db.repository import HouseholdRepository
@@ -66,7 +67,8 @@ async def leave_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         text = SETTLE_FIRST.format(name=member.name, reasons=" and ".join(reasons))
         await speaker.announce(text, InlineKeyboardMarkup([[settle_now_button()]]))
         return
-    await _tell_group(speaker, household, member, list_update)
+    async with show_typing(update):
+        await _tell_group(speaker, household, member, list_update)
 
 
 async def person_left(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

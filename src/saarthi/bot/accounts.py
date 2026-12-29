@@ -18,6 +18,7 @@ from saarthi.bot.buttons import account_buttons, address_buttons, address_code
 from saarthi.bot.buyer import announce_buyer
 from saarthi.bot.speaking import Speaker
 from saarthi.bot.telegram_tools import answer_tap, continue_after_refusal, replace_buttons
+from saarthi.bot.typing import show_typing
 from saarthi.buyers import is_expired, remove_accounts
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.database import get_session_factory
@@ -72,9 +73,10 @@ async def connect(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.callback_query:
         with continue_after_refusal():
             await answer_tap(update.callback_query)
-    if account and await _ask_for_address(speaker, account):
-        return  # the login still works
-    await _sign_in(speaker, context.application, member)
+    async with show_typing(update):
+        if account and await _ask_for_address(speaker, account):
+            return  # the login still works
+        await _sign_in(speaker, context.application, member)
 
 
 async def _find_flatmate(session: AsyncSession, update: Update) -> tuple[Household, Member]:
@@ -238,8 +240,10 @@ async def account_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     with continue_after_refusal():
         await answer_tap(update.callback_query, text)
     await replace_buttons(update.callback_query, None)
-    if answer == "yes" and not await _ask_for_address(speaker, account):
-        await speaker.tell(account.member, NOT_FINISHED)
+    if answer == "yes":
+        async with show_typing(update):
+            if not await _ask_for_address(speaker, account):
+                await speaker.tell(account.member, NOT_FINISHED)
 
 
 async def _refuse_other_account(session: AsyncSession, new: ShopAccount) -> None:
@@ -283,7 +287,8 @@ async def address_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if not account.is_confirmed:
             raise Refused(OLD_BUTTON)
     try:
-        addresses = await _open(shop, account).list_addresses()
+        async with show_typing(update):
+            addresses = await _open(shop, account).list_addresses()
     except ShopUnavailable:
         raise Refused(f"I cannot reach {shop.name} right now. Please try again later.") from None
     address = next((one for one in addresses if address_code(one) == code), None)
@@ -300,9 +305,10 @@ async def address_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await replace_buttons(update.callback_query, None)
     label = address.safe_label or "the one you chose"
     text = f"{account.member.name}'s {shop.name} account is ready. Address: {label}."
-    await speaker.announce(text)
-    await announce_buyer(speaker, household.id)
-    await speaker.post_update(list_update, account.member)
+    async with show_typing(update):
+        await speaker.announce(text)
+        await announce_buyer(speaker, household.id)
+        await speaker.post_update(list_update, account.member)
 
 
 async def _price_again(session: AsyncSession, household: Household, buyer: Member) -> ListUpdate:
@@ -326,9 +332,10 @@ async def disconnect_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await stop_sign_in(speaker, member)
     if list_update is None:
         raise Refused("You have no connected account.")
-    await speaker.announce(f"I deleted {member.name}'s login.")
-    await announce_buyer(speaker, household.id)
-    await speaker.post_update(list_update, member)
+    async with show_typing(update):
+        await speaker.announce(f"I deleted {member.name}'s login.")
+        await announce_buyer(speaker, household.id)
+        await speaker.post_update(list_update, member)
 
 
 async def refuse_while_paying(session: AsyncSession, member: Member) -> None:

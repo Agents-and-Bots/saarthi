@@ -21,6 +21,7 @@ from saarthi.bot.telegram_tools import (
     tag_person,
     telegram_length,
 )
+from saarthi.bot.typing import show_typing
 from saarthi.cooks import (
     OpenQuestion,
     answer_question,
@@ -88,7 +89,8 @@ async def cook_change_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE)
     with continue_after_refusal():
         await answer_tap(query, "Saved.")
     speaker = Speaker(update.effective_chat, context)
-    await finish_cook_change(speaker, household.id)
+    async with show_typing(update):
+        await finish_cook_change(speaker, household.id)
     async with get_session_factory()() as session:
         question = await read_question(session, household.id)
     if question:
@@ -171,8 +173,9 @@ async def private_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             text, buttons = OPENED, cook_language_buttons(change.id)
             if change.language:
                 text, buttons = WAIT_FOR_THE_FLAT, None
-    words = await put_in_words(context.bot_data["chat_model"], text, language)
-    await message.reply_text(words, reply_markup=buttons)
+    async with show_typing(update):
+        words = await put_in_words(context.bot_data["chat_model"], text, language)
+        await message.reply_text(words, reply_markup=buttons)
 
 
 async def cook_language_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -190,16 +193,18 @@ async def cook_language_tapped(update: Update, context: ContextTypes.DEFAULT_TYP
     with continue_after_refusal():
         await answer_tap(update.callback_query)
     speaker = Speaker.for_flat(context.application, household)
-    words = await put_in_words(speaker.chat_model, text, code)
-    await replace_message(update.callback_query, words)
-    await finish_cook_change(speaker, household.id)
+    async with show_typing(update):
+        words = await put_in_words(speaker.chat_model, text, code)
+        await replace_message(update.callback_query, words)
+        await finish_cook_change(speaker, household.id)
 
 
 async def private_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Answer everything that is not a text or a voice note, such as a photo."""
     async with get_session_factory().begin() as session:
         household, cook = await _require_cook(session, update)
-    await Speaker.for_flat(context.application, household).say(cook, ONLY_TEXT_AND_VOICE)
+    async with show_typing(update):
+        await Speaker.for_flat(context.application, household).say(cook, ONLY_TEXT_AND_VOICE)
 
 
 async def _require_cook(session: AsyncSession, update: Update) -> tuple[Household, Cook]:

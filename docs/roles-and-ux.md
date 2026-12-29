@@ -13,6 +13,7 @@ Saarthi should make shared groceries easy for everyone. The flatmates and Saarth
 - **One question for several items:** Saarthi does not send a separate message for each unclear item.
 - **Tag the right person:** when Saarthi needs an answer from one person, it tags them. Only that person's tap counts.
 - **Silent, unless it is needed:** Saarthi does not answer normal chat in the group. If someone tags it or replies to its message, it always answers. In the cook's private chat, it answers every message.
+- **Show that it is working:** Telegram shows "typing…" for as long as Saarthi works on a message, a slow button or a slow command, also between two messages. In normal group chat it only starts when Saarthi has found a request.
 - **No secrets in chat:** passwords and one-time codes are typed only on the shop's own page.
 
 ---
