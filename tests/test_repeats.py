@@ -1,5 +1,6 @@
 """Tests that Saarthi does not send the same message again and again, and still loses nothing."""
 
+import asyncio
 from collections import Counter
 from typing import Any
 
@@ -7,10 +8,14 @@ import httpx
 import pytest
 from telegram.error import NetworkError, TimedOut
 
+from saarthi.bot import processor, requests
+from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, ShopAccount
+from saarthi.sarvam import SarvamUnavailable
 from saarthi.shops.practice import PAYMENT_LINK, Ending
-from tests.fake_telegram import AMAN, BELA, DEV, DIDI, FakeTelegram
-from tests.helpers import ExampleShop, ask_for, buy_recently, rows
+from tests.fake_sarvam import ScriptedModel, add
+from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, FakeTelegram
+from tests.helpers import ExampleShop, ask_for, buy_recently, item_states, listed, rows
 from tests.test_accounts import LINK, LinkShop
 from tests.test_orders import CountingShop
 
@@ -142,3 +147,195 @@ async def test_sign_in_link_with_a_late_answer_still_works(
     assert len(links) == (2 if arrives else 1)
     await shop.person_signs_in()
     assert len(await rows(ShopAccount)) == 1
+
+
+# --- One question is refused ---
+
+
+async def test_only_the_refused_question_is_asked_again(
+    home: FakeTelegram, example_shop: ExampleShop
+) -> None:
+    await ask_for(home, DEV, "milk")
+    await ask_for(home, BELA, "soap")
+    home.refused_words = f"{OWNER} paneer"
+    await ask_for(home, CHARU, "paneer")
+    count = len(home.sent)
+    await _wait_minutes(home, 3)
+    assert home.texts_since(count) == []
+    home.refused_words = ""
+    await _wait_minutes(home)
+    assert home.texts_since(count) == [f"Charu, is this {OWNER} paneer"]
+    await home.tap_label(DEV, "Common", nth=0)  # the questions before it still count
+    await home.tap_label(BELA, "Common", nth=1)
+    await home.tap_label(CHARU, "Common")
+    assert {state[2] for state in await item_states()} == {"common"}
+
+
+async def test_new_change_does_not_repeat_the_questions_that_were_seen(
+    home: FakeTelegram, example_shop: ExampleShop
+) -> None:
+    await ask_for(home, DEV, "milk")
+    home.refused_words = f"{OWNER} soap"
+    await ask_for(home, BELA, "soap")
+    home.refused_words = ""
+    count = len(home.sent)
+    await ask_for(home, CHARU, "paneer", **FOR_ALL)
+    questions = [text for text in home.texts_since(count) if OWNER in text]
+    assert questions == [f"Bela, is this {OWNER} soap"]
+
+
+async def test_list_that_changed_after_a_refused_question_is_posted(
+    home: FakeTelegram, example_shop: ExampleShop
+) -> None:
+    home.refused_words = OWNER
+    await ask_for(home, DEV, "milk")
+    home.refused_words = "cart: ₹"
+    await ask_for(home, BELA, "paneer", **FOR_ALL)
+    home.refused_words = ""
+    count = len(home.sent)
+    await _wait_minutes(home)
+    assert "paneer" in home.last_text
+    assert "cart: ₹" in home.last_text
+    assert len(home.texts_since(count)) <= 2
+
+
+# --- Several quick messages ---
+
+
+class NamingModel(ScriptedModel):
+    """Adds what the message names after "add", and fails for "broken"."""
+
+    async def _agenerate(self, messages: Any, *args: Any, **options: Any) -> Any:
+        tools = options.get("tools", [])
+        if tools and tools[0]["function"]["name"] != "mark_matches":
+            await asyncio.sleep(0.01)
+            text = messages[-1].content
+            words = text.split("please add ")[-1].split()
+            self.rounds = []
+            if "broken" in text:
+                self.rounds = [SarvamUnavailable()]
+            elif "please add " in text:
+                common = FOR_ALL if "for everyone" in text else {}
+                self.rounds = [[add(words[0], **common)]]
+        return await super()._agenerate(messages, *args, **options)
+
+
+@pytest.fixture
+def quick(home: FakeTelegram) -> FakeTelegram:
+    home.sarvam.model = home.app.bot_data["chat_model"] = NamingModel()
+    home.app.bot_data["shop"] = ExampleShop()
+    return home
+
+
+def _carts(home: FakeTelegram, count: int = 0) -> list[str]:
+    return [text for text in home.texts_since(count) if "cart: ₹" in text]
+
+
+async def _write_quickly(home: FakeTelegram, *messages: tuple[Any, str]) -> None:
+    await asyncio.gather(*(home.write(user, text) for user, text in messages))
+
+
+async def test_quick_messages_get_one_cart(quick: FakeTelegram) -> None:
+    await _write_quickly(
+        quick,
+        (DEV, "please add milk for everyone"),
+        (BELA, "please add paneer for everyone"),
+        (DEV, "please add bread for everyone"),
+    )
+    [cart] = _carts(quick)
+    assert listed(cart, "Common") == ["milk", "paneer", "bread"]
+    assert quick.last_text == cart
+    [saved] = await rows(Cart)
+    assert (saved.version, saved.is_posted) == (1, True)  # the shop was only asked once
+
+
+async def test_every_question_of_quick_messages_is_asked_once(quick: FakeTelegram) -> None:
+    await _write_quickly(
+        quick, (DEV, "please add milk"), (BELA, "please add paneer"), (DEV, "please add bread")
+    )
+    texts = quick.texts_since(0)
+    names = ("Dev", "milk"), ("Bela", "paneer"), ("Dev", "bread")
+    assert texts[:3] == [f"{who}, is this {OWNER} {what}" for who, what in names]
+    assert len(texts) == 4  # and one list
+    for user, nth in ((DEV, 0), (BELA, 1), (DEV, 2)):
+        await quick.tap_label(user, "Common", nth=nth)
+    assert listed(quick.last_text, "Common") == ["milk", "paneer", "bread"]
+
+
+@pytest.mark.parametrize("last", ["good morning", "broken", "/brands", "/unknown"])
+async def test_cart_is_posted_if_the_last_message_changes_nothing(
+    quick: FakeTelegram, last: str
+) -> None:
+    await _write_quickly(quick, (DEV, "please add milk for everyone"), (BELA, last))
+    assert len(_carts(quick)) == 1
+    await _wait_minutes(quick, 2)
+    assert len(_carts(quick)) == 1
+    assert (await rows(Cart))[0].is_posted
+
+
+async def test_cart_is_posted_if_the_last_message_has_an_unexpected_error(
+    quick: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = requests.read_message
+
+    async def fail(model: Any, person: Any, message: str, *args: Any) -> Any:
+        if "crash" in message:
+            raise KeyError("secret")
+        return await read(model, person, message, *args)
+
+    monkeypatch.setattr(requests, "read_message", fail)
+    await _write_quickly(quick, (DEV, "please add milk for everyone"), (BELA, "crash"))
+    assert len(_carts(quick)) == 1
+
+
+async def test_buttons_of_the_old_cart_are_refused_between_quick_messages(
+    quick: FakeTelegram,
+) -> None:
+    await quick.write(DEV, "please add milk for everyone")
+    old = quick.sent[-1]["reply_markup"]["inline_keyboard"]
+    [place] = [b["callback_data"] for row in old for b in row if b["text"] == "Place order"]
+    await asyncio.gather(
+        quick.write(DEV, "please add paneer for everyone"),
+        quick.tap(AMAN, place),
+        quick.write(BELA, "please add bread for everyone"),
+    )
+    assert quick.app.bot_data["shop"].orders == {}
+    assert listed(quick.last_text, "Common") == ["milk", "paneer", "bread"]
+    assert len(_carts(quick)) == 2
+
+
+async def test_question_to_the_cook_does_not_hide_a_list_that_waits(quick: FakeTelegram) -> None:
+    await buy_recently("salt")
+    await _write_quickly(
+        quick,
+        (DEV, "please add milk for everyone"),
+        (DIDI, "please add salt"),
+        (BELA, "good morning"),
+    )
+    assert _carts(quick)
+    assert (await rows(Cart))[0].is_posted
+    assert len(quick.private) >= 1
+
+
+async def test_busy_group_still_gets_a_cart(
+    quick: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(processor, "MAX_POSTPONED_SECONDS", -1)
+    await _write_quickly(
+        quick, (DEV, "please add milk for everyone"), (DEV, "please add paneer for everyone")
+    )
+    assert len(_carts(quick)) == 2
+
+
+async def test_waiting_list_is_posted_after_a_restart(quick: FakeTelegram) -> None:
+    """Saarthi can stop between two quick messages. The database still knows what is missing."""
+    first = asyncio.create_task(quick.write(DEV, "please add milk for everyone"))
+    second = asyncio.create_task(quick.write(BELA, "please add paneer for everyone"))
+    await first
+    second.cancel()
+    await asyncio.gather(second, return_exceptions=True)
+    assert _carts(quick) == []
+    async with get_session_factory()() as session:
+        assert not (await session.get(Cart, 1)).is_posted
+    await quick.tick()
+    assert len(_carts(quick)) == 1

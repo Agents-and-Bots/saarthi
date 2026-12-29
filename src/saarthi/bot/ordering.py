@@ -440,9 +440,25 @@ async def post_open_list(
         if cart is None or cart.is_posted:
             return
         was_open = cart.stage == CartStage.OPEN
-        update = await grocery_list.ask_again()
+        only_questions = note is None and speaker.has_posted(cart, grocery_list.items)
+        list_update = await grocery_list.ask_again()
+        if only_questions:  # one of them was refused, but the group has the list
+            list_update.must_post = False
+            cart.is_posted = not list_update.questions
     # If Saarthi stopped while it asked for prices, trying that again could stop it again.
-    is_risky = after_restart and not was_open and any(map(is_ready, update.items))
+    is_risky = after_restart and not was_open and any(map(is_ready, list_update.items))
     if is_risky:
         note = Line(RESTARTED, button=try_again_button())
-    await speaker.ask_and_post(update, note)
+    await speaker.ask_and_post(list_update, note)
+
+
+async def post_waiting_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs after every update. After the last of several quick messages, post one list for all."""
+    chat = update.effective_chat
+    if chat is None or not context.application.update_processor.take_postponed(chat.id):
+        return
+    async with get_session_factory()() as session:
+        household = await HouseholdRepository(session).find_household(chat.id)
+    if household:
+        async with show_typing(update):
+            await post_open_list(Speaker(chat, context), household.id)

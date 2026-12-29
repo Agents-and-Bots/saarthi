@@ -761,7 +761,7 @@ async def test_unusable_answer_is_announced_again_after_a_message_that_was_read(
     home: FakeTelegram,
 ) -> None:
     for _ in range(2):
-        home.sarvam.will("", "")
+        home.sarvam.will("")
         await home.write(DEV, "atta khatam")
         await home.write(DEV, "good morning")
     assert [message["text"] for message in home.sent] == [NOT_READ, NOT_READ]

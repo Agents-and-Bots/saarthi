@@ -257,9 +257,8 @@ async def test_question_that_telegram_refused_is_asked_again(home: FakeTelegram)
     home.sent.clear()
     await home.tick()
     await home.tick()
-    question, grocery_list = home.texts_since(0)
+    [question] = home.texts_since(0)  # the group has already seen the list
     assert question == "Dev, is this common (for the whole flat) or personal? coffee"
-    assert grocery_list.startswith("Grocery list")
 
 
 async def test_empty_list_is_closed_with_a_message(home: FakeTelegram) -> None:

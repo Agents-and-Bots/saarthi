@@ -30,6 +30,8 @@ from saarthi.bot.list_message import (
     is_or_was,
     write_list,
 )
+from saarthi.bot.processor import ChatProcessor
+from saarthi.bot.seen import describe_list, get_seen_carts
 from saarthi.bot.telegram_tools import (
     continue_after_refusal,
     is_blocked,
@@ -50,6 +52,7 @@ from saarthi.grocery_list import (
     Person,
     Question,
     QuestionKind,
+    is_on_list,
     is_ready,
     waits_for_recent_answer,
 )
@@ -111,6 +114,8 @@ class Speaker:
         self.comparison_shop: Shop | None = context.bot_data.get("comparison_shop")
         self.bot = context.bot
         self.sign_ins: dict[int, asyncio.Task] = context.bot_data.setdefault("sign_ins", {})
+        self.seen = get_seen_carts(context.bot_data)
+        self.processor: ChatProcessor = context.application.update_processor
         self.was_refused = False  # by Telegram, for any message
 
     @classmethod
@@ -124,11 +129,13 @@ class Speaker:
         """Say what was removed or already listed, ask the questions, and post the list."""
         if isinstance(person, Cook):
             await self.post_news(person.household_id)  # see save_cook_news()
-            if _only_unresolved_cook_items(update):
-                are_asked = [await self._ask(question) for question in update.questions]
+            is_list_awaited = self.processor.has_postponed(self.chat.id)
+            if _only_unresolved_cook_items(update) and not is_list_awaited:
+                is_all_asked = await self._ask_all(update)
                 if update.cart_id is not None:
                     async with get_session_factory().begin() as session:
-                        await CartRepository(session).set_posted(update.cart_id, all(are_asked))
+                        await CartRepository(session).set_posted(update.cart_id, is_all_asked)
+                    self.seen[update.cart_id].is_pending = not is_all_asked
                 return
             await self.ask_and_post(update)
             return
@@ -145,16 +152,58 @@ class Speaker:
         await self.ask_and_post(update)
 
     async def ask_and_post(self, update: ListUpdate, note: Line | None = None) -> None:
-        """Ask the open questions, and post the list if needed. With a note, it has no prices."""
-        are_asked = [await self._ask(question) for question in update.questions]
+        """Ask the open questions, and post the list if needed. With a note, it has no prices.
+
+        If the next message of the group already waits, only the last one posts the list.
+        """
+        is_all_asked = await self._ask_all(update)
         if note:
             await self.post_without_prices(update.cart_id, note)
         elif update.must_post:
+            if update.items and self.processor.postpone(self.chat.id):
+                return  # the list is not posted yet, and post_waiting_list() looks for it
             await self._post_list(update)
-        if update.questions and (not update.must_post or not all(are_asked)):
+        if update.questions and (not update.must_post or not is_all_asked):
             # If a question was refused, the timer asks it again.
             async with get_session_factory().begin() as session:
-                await CartRepository(session).set_posted(update.cart_id, all(are_asked))
+                carts = CartRepository(session)
+                cart = await session.get(Cart, update.cart_id)
+                if not is_all_asked and (cart.is_posted or not update.must_post):
+                    items = [i for i in await carts.list_items(cart) if not i.is_fee_filler]
+                    shown = describe_list(cart, [item for item in items if is_on_list(item)])
+                    self.seen[cart.id].posted_list = shown
+                await carts.set_posted(cart.id, is_all_asked)
+        if update.cart_id is not None:
+            async with get_session_factory()() as session:
+                cart = await session.get(Cart, update.cart_id)
+                self.seen[cart.id].is_pending = not cart.is_posted
+
+    def has_posted(self, cart: Cart, items: list[CartItem]) -> bool:
+        """Check if the group has seen exactly this list, and only a question was refused."""
+        return self.seen[cart.id].posted_list == describe_list(cart, items)
+
+    async def _ask_all(self, update: ListUpdate) -> bool:
+        """Ask the questions that are not in the chat yet. Return False if one was refused."""
+        if update.cart_id is None:
+            return True
+        seen = self.seen[update.cart_id]
+        if update.must_post:
+            seen.posted_list = None
+        is_all_asked = True
+        to_ask = [question for question in update.questions if not seen.shows(question)]
+        seen.is_pending = True  # until everything is sent
+        for question in to_ask:
+            is_asked = await self._ask(question)
+            is_heard = is_asked and not await self._is_unreachable(question.person)
+            seen.remember(question, is_heard)
+            is_all_asked = is_all_asked and is_asked
+        return is_all_asked
+
+    async def _is_unreachable(self, person: Person | None) -> bool:
+        if not isinstance(person, Cook):
+            return False
+        async with get_session_factory()() as session:
+            return not (await session.get(Cook, person.id)).is_reachable
 
     async def _ask(self, question: Question) -> bool:
         items = question.items
@@ -235,6 +284,7 @@ class Speaker:
         """The cart is ordered or closed, so its buttons do nothing any more."""
         async with get_session_factory().begin() as session:
             old_ids = await CartRepository(session).replace_messages(cart_id, [])
+        self.seen.pop(cart_id, None)
         await self._remove_buttons(old_ids)
 
     async def _remove_buttons(self, message_ids: list[int]) -> None:

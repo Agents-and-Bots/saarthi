@@ -139,6 +139,8 @@ def add_handlers(app: Application) -> None:
         app.add_handler(CommandHandler(name, command, in_group))
     # Also in a group of its own, so it runs after the command, even if that was refused.
     app.add_handler(CommandHandler(list(commands), group.warn_if_not_admin, in_group), group=1)
+    # After everything else, also after an error.
+    app.add_handler(TypeHandler(Update, ordering.post_waiting_list), group=2)
 
     # Commands are never sent to Sarvam, not even ones Saarthi does not know.
     text = filters.TEXT & ~filters.COMMAND
