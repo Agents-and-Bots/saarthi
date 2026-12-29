@@ -17,7 +17,6 @@ from saarthi.bot.group import WELCOME
 from saarthi.bot.requests import (
     ANONYMOUS,
     NOT_ANSWERED_NOW,
-    NOT_READ,
     ONLY_TAGGED,
     ONLY_TAGGED_FOR_COOK,
     SARVAM_IS_DOWN,
@@ -684,7 +683,7 @@ async def test_answer_that_is_not_usable(
     home: FakeTelegram, caplog: pytest.LogCaptureFixture, answer: Any
 ) -> None:
     home.sarvam.model.answer = answer
-    assert await _tag(home, DEV, f"{TAG} what is my secret?") == [NOT_READ]
+    assert await _tag(home, DEV, f"{TAG} what is my secret?") == [NOT_ANSWERED_NOW]
     assert "private" not in caplog.text and "secret" not in caplog.text
 
 

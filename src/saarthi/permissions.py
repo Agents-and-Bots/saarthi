@@ -13,10 +13,9 @@ class Refused(Exception):
 class Role(StrEnum):
     ADMIN = "admin"
     FLATMATE = "flatmate"
+    FORMER_FLATMATE = "former_flatmate"  # left the flat, may still see money and settle open debts
     COOK = "cook"
-    VISITOR = (
-        "visitor"  # in the group, but has not joined the flat. Also the cook, if they are there
-    )
+    VISITOR = "visitor"  # in the group, but has not joined the flat
 
 
 class Action(StrEnum):
@@ -42,7 +41,7 @@ class Action(StrEnum):
 
 
 _ALLOWED: dict[Action, set[Role]] = {
-    Action.JOIN: {Role.VISITOR, Role.FLATMATE, Role.ADMIN},
+    Action.JOIN: {Role.VISITOR, Role.FORMER_FLATMATE, Role.FLATMATE, Role.ADMIN},
     Action.SET_OWN_PREFERENCES: {Role.FLATMATE, Role.ADMIN},
     Action.SEE_LISTS: set(Role),
     Action.ADD_FIRST_COOK: {Role.ADMIN},
@@ -58,8 +57,8 @@ _ALLOWED: dict[Action, set[Role]] = {
     Action.CHECK_SPLIT: {Role.FLATMATE, Role.ADMIN},
     Action.SETTLE_NOW: {Role.FLATMATE, Role.ADMIN},
     # A late refund can also be for someone who has left. Payments are only in the group.
-    Action.ANSWER_PAYMENT: {Role.VISITOR, Role.FLATMATE, Role.ADMIN},
-    Action.SEE_MONEY: {Role.VISITOR, Role.FLATMATE, Role.ADMIN},
+    Action.ANSWER_PAYMENT: {Role.FORMER_FLATMATE, Role.FLATMATE, Role.ADMIN},
+    Action.SEE_MONEY: {Role.FORMER_FLATMATE, Role.FLATMATE, Role.ADMIN},
     Action.LEAVE: {Role.FLATMATE, Role.ADMIN},
     Action.ORDER: {Role.FLATMATE, Role.ADMIN},
 }

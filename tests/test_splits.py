@@ -629,6 +629,8 @@ async def test_debts_follow_a_new_group_id_and_are_joined(
     }
     assert len(await rows(LedgerEntry)) == before
     await home.write(DIDI, "/balance", new)
+    assert home.last_text == "Sorry, this is only for flatmates, in the flat's group."
+    await home.write(AMAN, "/balance", new)
     assert "- Bela gets ₹41.66 back" in home.last_text
     # The payments of the newer flat are still there too, and can be finished.
     assert "- Aman pays Bela ₹73.33 (marked as paid, waiting for Bela)" in home.last_text

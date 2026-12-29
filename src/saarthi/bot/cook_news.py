@@ -27,16 +27,16 @@ def save_cook_news(
     if not isinstance(person, Cook):
         return
     news = CookRepository(session)
+    confirmed_added = [item for item in update.added if not waits_for_recent_answer(item)]
     for_group = _join(
-        (f"{person.name} (cook) asked for", update.added, _describe),
+        (f"{person.name} (cook) asked for", [*confirmed_added, *update.still_needed], _describe),
         (f"{person.name} (cook) has found", update.found, _name),
         (f"{person.name} (cook) removed from the list", update.removed, _describe),
     )
     if for_group:
         news.tell_group(person.household_id, for_group)
-    noted = [item for item in update.added if not waits_for_recent_answer(item)]
     for_cook = _join(
-        ("I have noted", noted, _describe),
+        ("I have noted", confirmed_added, _describe),
         ("You still need this, so it stays on the list", update.still_needed, _name),
         ("You have found this, so it is not on the list any more", update.found, _name),
         ("I have removed", update.removed, _describe),

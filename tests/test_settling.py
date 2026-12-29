@@ -233,7 +233,7 @@ async def test_two_timers_at_the_same_time_settle_once(
 async def test_only_the_payer_can_say_i_paid(settled: FakeTelegram, who: dict[str, Any]) -> None:
     count = len(settled.sent)
     await settled.tap_label(who, DEV_PAID_AMAN)
-    assert settled.last_answer.startswith("Sorry, only ")
+    assert settled.last_answer.startswith("Sorry, ")
     assert (await payments())[1][3] == "open"
     assert len(settled.sent) == count
 
@@ -246,7 +246,7 @@ async def test_only_the_receiver_can_answer(
     await settled.tap_label(DEV, DEV_PAID_AMAN)
     entries = len(await rows(LedgerEntry))
     await settled.tap_label(who, label)
-    assert settled.last_answer.startswith("Sorry, only ")
+    assert settled.last_answer.startswith("Sorry, ")
     assert (await payments())[1][3] == "marked_paid"
     assert len(await rows(LedgerEntry)) == entries
 
@@ -581,10 +581,12 @@ async def test_balance_shows_debts_payments_and_orders(settled: FakeTelegram) ->
     assert settled.last_labels == [CHARU_PAID, DEV_PAID_BELA]
 
 
-@pytest.mark.parametrize("who", [AMAN, DIDI, STRANGER])
-async def test_everyone_can_see_the_balance(settled: FakeTelegram, who: dict[str, Any]) -> None:
-    await settled.write(who, "/balance", GROUP)
+async def test_everyone_can_see_the_balance(settled: FakeTelegram) -> None:
+    await settled.write(AMAN, "/balance", GROUP)
     assert settled.last_text.startswith("Balance now\n- Aman gets ₹385 back")
+    for who in (DIDI, STRANGER):
+        await settled.write(who, "/balance", GROUP)
+        assert settled.last_text == "Sorry, this is only for flatmates, in the flat's group."
 
 
 async def test_balance_of_a_new_flat(home: FakeTelegram) -> None:

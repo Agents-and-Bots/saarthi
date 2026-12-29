@@ -579,15 +579,15 @@ async def test_split_that_appears_during_the_price_check_comes_first(
         await orders._save_answer(1, paid)
         return lines
 
-    monkeypatch.setattr(orders, "recheck", pay_first_order)
-    count = len(home.sent)
-    await home.tap_label(AMAN, "Place order")
+    with monkeypatch.context() as patch:
+        patch.setattr(orders, "recheck", pay_first_order)
+        count = len(home.sent)
+        await home.tap_label(AMAN, "Place order")
     reason, cart, split = home.texts_since(count)
     assert reason.startswith("Aman, please check the split of the last order first.")
     assert "curd" in cart and "₹" in cart  # still with its prices
     assert split.endswith(QUESTION)
     assert len(await rows(Order)) == len(example_shop.orders) == 1
-    monkeypatch.undo()
     await approve(home)
     await home.tap_label(AMAN, "Place order")
     assert len(await rows(Order)) == 2

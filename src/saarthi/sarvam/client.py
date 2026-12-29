@@ -6,6 +6,7 @@ import io
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from langchain_sarvam import ChatSarvam
@@ -21,7 +22,27 @@ KEY_OR_LIMIT_PROBLEMS = (401, 402, 403, 408, 429)  # HTTP status codes
 MAX_KEY_TERMS = 50  # Sarvam's own limits
 MAX_KEY_TERM_LENGTH = 64
 MAX_SPEECH_LENGTH = 2400
-SPEAKER = "kavya_hi_conversational"
+V3_SPEAKER = "kavya"
+V4_SPEAKERS: dict[str, str] = {
+    "en-IN": "roopa_en_conversational",
+    "hi-IN": "kavya_hi_conversational",
+    "bn-IN": "roopa_bn_conversational",
+    "gu-IN": "pooja_gu_conversational",
+    "kn-IN": "chaitra_kn_conversation",
+    "mr-IN": "ishita_mr_conversational",
+    "pa-IN": "anand_pa_conversation",
+    "ta-IN": "gokul_ta_narration",
+    "te-IN": "kavitha_te_conversation",
+}
+
+
+def speaker_for(model: str, language: str) -> str | None:
+    """Return a speaker compatible with the TTS model and language, or None for model default."""
+    if model.startswith("bulbul:v3"):
+        return V3_SPEAKER
+    if model.startswith("bulbul:v4"):
+        return V4_SPEAKERS.get(language)
+    return None
 
 
 class SarvamUnavailable(Exception):
@@ -102,13 +123,15 @@ class SarvamClient:
     async def speak(self, text: str, language: str) -> bytes:
         """Turn text into a voice note with Bulbul, in the Opus format that Telegram needs."""
         client = self._get_client()
+        kwargs: dict[str, Any] = {
+            "text": text[:MAX_SPEECH_LENGTH],
+            "language_code": language,
+            "model": self.settings.sarvam_tts_model,
+            "output_audio_codec": "opus",
+            "speech_sample_rate": 24000,
+        }
+        if speaker := speaker_for(self.settings.sarvam_tts_model, language):
+            kwargs["speaker"] = speaker
         async with sarvam_call(SPEECH_SECONDS):
-            response = await client.text_to_speech.convert(
-                text=text[:MAX_SPEECH_LENGTH],
-                language_code=language,
-                model=self.settings.sarvam_tts_model,
-                speaker=SPEAKER,
-                output_audio_codec="opus",
-                speech_sample_rate=24000,
-            )
+            response = await client.text_to_speech.convert(**kwargs)
             return base64.b64decode(response.audios[0])

@@ -88,7 +88,7 @@ _PAISE = r"(?P<paise>pais[ae]|पैस)"
 # In "₹105 or 500", both numbers are money. In "₹540 - 28 Dec" and "₹20 + 2 packets", one is not.
 _NOT_MONEY = (
     r"(?!\s*(?:x|kg|g|ml|l|packets?|packs?|pieces?|items?|people|days?"
-    r"|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)(?![a-z]))"
+    r"|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?![a-z]))"
 )
 _MORE = rf"(?P<more>(?:\s*(?:[-–—/+]|to|or)\s*{_NUMBER}{_NOT_MONEY})*)"
 
