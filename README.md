@@ -185,7 +185,7 @@ With Zepto:
 
 Each flatmate sends `/connect`, signs in on the shop's own page, says in the group that this is the right account, and chooses the flat's address. The group only sees the first name of the account's owner. The practice shop needs no sign-in.
 
-- **For Zepto, open the sign-in link in a browser on the computer that runs Saarthi.** Zepto sends the browser back to `http://localhost:8787/callback`, and only that computer can receive it. The link works once, for 10 minutes. Only one person can sign in at a time.
+- **For Zepto, open the sign-in link in a browser on the computer that runs Saarthi.** Zepto sends the browser back to `http://localhost:8787/callback`, and only that computer can receive it. The link works once, for 3 minutes. Only one person can sign in at a time.
 - **A Zepto login from an older version can only search.** Saarthi then asks its owner to tap **Connect** and sign in again, because a login must now also allow carts and orders.
 - Logins are encrypted with `SHOP_LOGIN_KEY`. If you lose the key, everyone must connect again.
 - On a Mac, the key can be in the Keychain instead. Leave `SHOP_LOGIN_KEY` empty, and paste the key when this command asks for it: `security add-generic-password -a saarthi -s saarthi-database-key -w`
