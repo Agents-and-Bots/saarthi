@@ -14,6 +14,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from saarthi.agent.conversation import Line
 from saarthi.agent.graph import is_cut_off
+from saarthi.agent.guards import looks_like_reasoning, strip_thinking
 from saarthi.agent.prompt import quote_name, write_message
 from saarthi.agent.run import tracing_off
 from saarthi.db.models import Cook
@@ -91,8 +92,9 @@ async def write_answer(
     with tracing_off():
         async with sarvam_call(CALL_SECONDS):
             answer = await chat_model.bind(reasoning_effort="none").ainvoke(messages)
-    text = _without_formatting(answer.content) if isinstance(answer.content, str) else ""
-    if is_cut_off(answer) or not 0 < len(text) <= MAX_LENGTH:
+    raw = strip_thinking(answer.content) if isinstance(answer.content, str) else ""
+    text = _without_formatting(raw)
+    if is_cut_off(answer) or not 0 < len(text) <= MAX_LENGTH or looks_like_reasoning(text):
         raise UnusableAnswer
     return text
 

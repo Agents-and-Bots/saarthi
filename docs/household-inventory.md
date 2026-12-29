@@ -8,7 +8,7 @@ Saarthi solves these in Telegram chat. It checks recent orders, compares **Zepto
 
 ## 1. Joining and Shared Stock
 
-**Flatmates** join in the Telegram group. Saarthi learns how many people live in the flat, which brands they prefer and which language each person uses.
+**Flatmates** join in the Telegram group. Saarthi learns how many people live in the flat, which brands they prefer and which language each person uses. Each flatmate connects their own shop account with `/connect` (0-click automatic callback on the computer running Saarthi, or on a phone by copying the final `http://localhost:8787/callback?...` URL after phone + OTP login and sending it privately to Saarthi or via `/finishconnect <url>`).
 
 **The cook** is not in the group. The cook has a private chat with Saarthi:
 

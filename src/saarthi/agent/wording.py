@@ -7,6 +7,7 @@ depends on the model. If that fails, the English text is used.
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from saarthi.agent.guards import looks_like_reasoning, strip_thinking
 from saarthi.agent.run import tracing_off
 from saarthi.languages import LANGUAGES
 from saarthi.sarvam import SarvamUnavailable, sarvam_call
@@ -37,5 +38,8 @@ async def put_in_words(chat_model: BaseChatModel | None, english: str, language:
                 )
     except SarvamUnavailable:
         return english
-    text = " ".join(str(answer.content).split())
-    return text if 0 < len(text) <= MAX_LENGTH else english
+    cleaned = strip_thinking(answer.content) if isinstance(answer.content, str) else ""
+    text = " ".join(cleaned.split())
+    if not 0 < len(text) <= MAX_LENGTH or looks_like_reasoning(text):
+        return english
+    return text
