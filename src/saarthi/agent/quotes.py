@@ -68,7 +68,7 @@ def find_quotes(quote: Any, message: str) -> list[tuple[str, str, str]]:
 
     Case and spacing do not matter, but the quote must not start or end inside a word.
     """
-    letters = _simplify(read_text(quote, MAX_QUOTE_LENGTH) or "").strip("\"'“”‘’.,!?;:()")
+    letters = _simplify(_read_quote(quote)).strip("\"'“”‘’.,!?;:()")
     letters = "".join(letters.split())
     if not any(character.isalnum() for character in letters):
         return []
@@ -79,6 +79,12 @@ def find_quotes(quote: Any, message: str) -> list[tuple[str, str, str]]:
         for found in re.finditer(pattern, message)
         if not any(_is_inside_word(message, end) for end in found.span())
     ]
+
+
+def _read_quote(quote: Any) -> str:
+    """Return the start of a quote, without a word that was cut in the middle."""
+    text = read_text(quote, MAX_QUOTE_LENGTH + 1) or ""
+    return text if len(text) <= MAX_QUOTE_LENGTH else text.rpartition(" ")[0]
 
 
 def _simplify(text: str) -> str:
@@ -111,13 +117,18 @@ def read_amount(arguments: dict[str, Any], message: str) -> tuple[Decimal, str] 
         return None
     if not Decimal("0.001") <= quantity <= _MAX_QUANTITY.get(unit, _MAX_OTHER_QUANTITY):
         return None
-    words = re.sub(r"\d", " ", plain_words(quote)).split()  # "2kg" has the word "kg"
-    quoted_units = {_UNIT_BY_WORD[word] for word in words if word in _UNIT_BY_WORD}
+    quoted_units = find_units(quote)
     if quoted_units and unit not in quoted_units:
         return None
     if unit == "pack" and quantity > _MAX_DIGITLESS_QUANTITY and "pack" not in quoted_units:
         return None
     return (round(quantity, 3), unit) if _is_quoted_number(quantity, quote, is_dozen) else None
+
+
+def find_units(text: str) -> set[str]:
+    """Return the units that these words name."""
+    words = re.sub(r"\d", " ", plain_words(text)).split()  # "2kg" has the word "kg"
+    return {_UNIT_BY_WORD[word] for word in words if word in _UNIT_BY_WORD}
 
 
 def _is_quoted_number(quantity: Decimal, quote: str, is_dozen: bool) -> bool:

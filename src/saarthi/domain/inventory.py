@@ -113,6 +113,32 @@ _SPOILS_SOON = set(
 )
 
 
+# These end with the name of another item, but nobody calls them only by that name.
+_OTHER_ITEMS = (
+    "coconut milk",
+    "almond milk",
+    "soy milk",
+    "oat milk",
+    "condensed milk",
+    "peanut butter",
+    "almond butter",
+    "cocoa butter",
+    "body butter",
+    "sweet potato",
+    "sweet corn",
+    "ice cream",
+    "shaving cream",
+    "face cream",
+    "hair oil",
+    "coconut water",
+    "rose water",
+    "tonic water",
+    "black salt",
+    "bath salt",
+    "spring onion",
+    "dish soap",
+)
+
 # Words that only look like a plural, and names of brands.
 _KEEP_THEIR_S = (
     "fries molasses shoulders lays vicks pampers huggies snickers pringles doritos whiskas "
@@ -232,6 +258,19 @@ def is_part_of(short: str, long: str) -> bool:
         s_short, s_long = simplify(short), simplify(long)
         if s_short and s_long and f" {s_short} " in f" {s_long} ":
             return True
+    return False
+
+
+def is_kind_of(item: str, name: str) -> bool:
+    """Check if an item can be meant with a shorter name: "dove shampoo" is a shampoo.
+
+    An English name ends with what the thing is. So "milk chocolate" is not milk.
+    """
+    for simplify in (normalize_item_name, plain_words):
+        long, short = f" {simplify(item)}", f" {simplify(name)}"
+        if short.strip() and long.endswith(short):
+            others = [f" {other}" for other in _OTHER_ITEMS]
+            return not any(len(o) > len(short) and long.endswith(o) for o in others)
     return False
 
 

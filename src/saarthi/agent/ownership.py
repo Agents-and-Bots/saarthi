@@ -20,7 +20,7 @@ def _phrases(text: str) -> tuple[str, ...]:
 
 
 # Words for "not" in the supported languages, also in English letters.
-_NOT = _phrases(
+NOT_WORDS = _phrases(
     "not, no, never, except, without, isnt, dont, nahi, nahin, nai, na, naa, mat, "
     "नहीं, नही, ना, न, मत, nako, nahit, नाही, नको, নয়, না, illai, illa, vendam, இல்லை, இல்ல, "
     "அல்ல, வேண்டாம், kaadu, kadu, vaddu, కాదు, లేదు, వద్దు, nathi, નથી, નહીં, નહિ, ના, "
@@ -95,12 +95,17 @@ def _contains(words: str, phrases: tuple[str, ...]) -> bool:
 
 def _is_negated(before: str, quote: str, after: str, distance: int) -> bool:
     """Check for a word such as "not" in the quote, or at most this many words away from it."""
+    after = _NOT_AN_AMOUNT.sub(" ", after)
     before, quote, after = (
         # "Charu's" and "don't" are one word here.
         [words for part in text.split() if (words := plain_words(_write_not(part)))]
         for text in (before, quote, after)
     )
-    return _contains(" ".join(before[-distance:] + quote + after[:distance]), _NOT)
+    return _contains(" ".join(before[-distance:] + quote + after[:distance]), NOT_WORDS)
+
+
+# In "1 milk for everyone, not 2", the "not" is about the amount.
+_NOT_AN_AMOUNT = re.compile(r"^\W*not\s+\d+")
 
 
 def _write_not(word: str) -> str:
