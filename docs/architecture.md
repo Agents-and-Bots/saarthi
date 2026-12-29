@@ -144,12 +144,13 @@ flowchart TD
 | `answer_recent_check` | Saves "found it" or "still needed" | Only the person who was asked can answer |
 | `mark_item` | Changes who an item is for | Only flatmates can do this, not the cook |
 | `remove_item` | Takes an item off the open list | A flatmate can remove any item. The cook can remove only what they asked for. |
-| `reply` | Asks a short question when a request is unclear | Sends only to the chat where the request was written |
+| `reply` | Asks a short question when it is unclear which item is meant | Sends only to the chat where the request was written, and never an amount of money that the sender did not say |
+| `answer_question` | Asks for an answer to a question, which is [written afterwards from facts](#answering-when-tagged) | Only offered when someone tags Saarthi, replies to it, or writes in the cook's private chat |
 | `ignore` | Does nothing, because the message is normal chat | – |
 
 **The agent only gets the tools that make sense now.** For example, if no question about a recent order is open, it does not get `answer_recent_check`. For every message it must choose a tool, so a request cannot be lost silently.
 
-**The agent must quote the message.** When it gives an amount or says who an item is for, it must copy the exact words that say so. Code checks two things:
+**The agent must quote the newest message.** When it gives an amount or says who an item is for, it must copy the exact words that say so. Code checks two things:
 
 1. The words are really in the message.
 2. Nothing in the quoted words disagrees with the agent.
@@ -181,7 +182,7 @@ If a check fails, the amount stays empty, or Saarthi asks who the item is for. C
 Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` and the bot's name) or **replies to one of its messages**, Saarthi always answers.
 
 1. The message goes through the normal steps first. *"@Saarthi add milk"* is a normal request.
-2. If it contains no request and no answer to an open question, Sarvam gets the question again, this time with **facts about the flat**, and writes a short answer in the language of the question.
+2. If the message also asks something, or contains no request and no answer to an open question, Sarvam gets it again, this time with **facts about the flat**, and writes one short answer in the language of the question. So *"add milk, and who is the buyer?"* does both.
 
 | Question about | Where the answer comes from |
 | :--- | :--- |
@@ -189,7 +190,7 @@ Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` 
 | Anything else, such as a recipe | What Sarvam knows |
 
 - **In the cook's private chat, no tag is needed.** Every message there is meant for Saarthi, so it always answers. The facts for the cook contain no money and no address.
-- **It can only answer.** In this step the agent has no tools, so it cannot order, pay, approve, or change anything. If someone asks for that, it says which button or command to use. It never says that it did something.
+- **It can only answer.** In this step the agent has no tools, so it cannot order, pay, approve, or change anything. If someone asks for that, it says which button or command to use. Code tells it what was just done for this message, and it never says that anything else was done.
 - **Money comes from code.** Every amount written with ₹ or a word for rupees must be in the facts or in the question. Otherwise Saarthi sends the facts themselves, as plain text. Code cannot check a number without a currency, or a right amount next to the wrong name.
 - **No guessing about the flat.** If the facts do not contain the answer, Saarthi says that it does not know.
 - **The address** is only the short name that was chosen, such as "Home". The full address is never shown in the group or sent to Sarvam.
@@ -198,8 +199,13 @@ Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` 
 
 ### How the agent remembers
 
-- After every message, the items, the open questions and the answers are saved in Saarthi's own database. This is the only record.
-- For each new message, the agent gets a fresh summary from the database: who lives in the flat, what is on the list and which questions are open. It does not keep old chat messages.
+- After every message, the items, the open questions and the answers are saved in Saarthi's own database. This is the only lasting record.
+- For each new message, the agent gets a fresh summary from the database: who lives in the flat, what is on the list, how much, who asked for it, and which questions are open.
+- **Recent messages:** the agent also gets the last messages of the same chat, so it understands *"make it 2"*, *"yes"* or *"remove it"*. These are what flatmates or the cook wrote or said, Saarthi's questions and answers, and one short line about each change. Saarthi keeps **up to 12 per chat, for up to 60 minutes, and only in memory**. They are never saved or logged. A restart or `/reset` clears them.
+- **Only the newest message can cause an action.** Earlier messages only explain it. If they disagree with the summary from the database, the summary is right. A message that could not be read is not kept, so it never looks as if it was handled.
+- **The group and the cook's private chat are kept apart.** Neither sees the messages of the other.
+- Saarthi's carts and prices, and all links, are never kept in this memory. Of the address, it only ever knows the short name, such as "Home".
+- If someone replies to a message, the agent also gets the text of that message, but only if Saarthi, a flatmate or the cook wrote it. Links in it are hidden.
 - Waiting is safe. While Saarthi waits for an answer, nothing is running. If Saarthi restarts, it continues from what is saved.
 - A message is saved completely or not at all. If something fails halfway, nothing changes.
 - Each request has a limit on how many tools it can use, so the agent cannot run forever.
@@ -644,7 +650,7 @@ Saarthi still answers each person in their own language. The words are translate
 5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it.
 6. **Saarthi never holds money.** The buyer pays the shop, and flatmates pay each other directly.
 7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group, with the name of the flatmate who approved or corrected a split.
-8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. When somebody tags Saarthi, it also sends the facts about the flat that are needed for the answer, such as names, the list and who owes what. It says so when it joins the group and when a cook opens the private chat. Forwarded messages and messages from people who have not joined are not sent. Messages are not saved, only the grocery items from them.
+8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. When somebody tags Saarthi, it also sends the facts about the flat that are needed for the answer, such as names, the list and who owes what. It says so when it joins the group and when a cook opens the private chat. Forwarded messages and messages from people who have not joined are not sent. Messages are not saved, only the grocery items from them. Up to 12 recent messages of each chat stay in memory for up to 60 minutes and are sent to Sarvam again with the next message, so that it understands short answers. See [How the agent remembers](#how-the-agent-remembers).
 9. **Outside text is not trusted.** Product names, shop replies and chat messages can never change permissions or rules.
 
 ---

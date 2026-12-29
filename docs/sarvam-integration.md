@@ -61,10 +61,11 @@ The bread is marked `not_said`, so code makes sure Saarthi asks whether it is co
 | Notes who an item is for, **if the message says so** | Asks when the message does not say so |
 | Understands answers such as "found it" or "still needed" | Checks who is allowed to do each action |
 | Writes short, polite replies in the person's language | Splits costs and places orders |
-| Answers questions when Saarthi is tagged | Gives it the facts, and checks the amounts in the answer |
+| Answers questions when Saarthi is tagged, also next to a request | Gives it the facts, and checks the amounts in the answer |
 
 **The agent never decides who pays, calculates a split or places an order.** It has no tools for these actions. See [Agent Design](architecture.md#agent-design).
 
+- **Follow-ups:** with each message, Sarvam also gets the last few messages of the same chat, so it understands *"make it 2"*. Only the newest message can cause an action. See [How the agent remembers](architecture.md#how-the-agent-remembers).
 - **Amounts:** if a message gives no amount, code chooses the pack size for the flat. The agent must not guess.
 - **Speed:** Sarvam-105B can "think" before it answers. In our trials, this took up to 18 seconds and sometimes cut off the answer. We turn it off, and an answer now takes about half a second.
 - **Cut-off answers:** if an answer is incomplete, Saarthi treats it as an error and says so. It never ignores a request silently.

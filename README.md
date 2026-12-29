@@ -212,6 +212,8 @@ Each flatmate sends `/connect`, signs in on the shop's own page, says in the gro
 | *"Mil gaya"* or *"Still needed"* | Answers Saarthi's question about a recently bought item |
 | *"@your_bot which address is set?"*, or a reply to a message of Saarthi (text or voice note) | Answers in the language of the question |
 | *"@your_bot add milk"* | The same as *"add milk"* |
+| *"@your_bot add milk, and who is the buyer?"* | Adds the milk, and answers the question |
+| *"Make it 2"*, *"yes"* or *"remove it"*, soon after another message | Understands it from the last messages in the same chat |
 | Normal chat without a tag, or a forwarded message | Nothing. Saarthi stays silent. |
 
 Saarthi's questions also have buttons, and each personal item has a **Not mine** button. A list closes after 24 hours.
@@ -220,9 +222,11 @@ Saarthi's questions also have buttons, and each personal item has a **Not mine**
 
 **Changing the cook.** Any flatmate can send `/cook` and forward the new link. When the new person has opened it, **every flatmate must tap Approve**, also the one who suggested them. One **No** stops the change. Until everyone has approved, the old cook stays. Only the first cook is confirmed by the admin alone.
 
-**One language in the database.** Each item is saved with one English name, in small letters and singular: *"doodh"* and *"दूध"* are both `milk`. Sarvam translates, and code checks that the name has only English letters, numbers and simple signs. If the name is still not in English the second time, Saarthi asks for another word. The stock has the number of packs and the size of a pack in `g`, `ml` or `piece`. Messages are not saved. Saarthi still answers each person in their own language.
+**One language in the database.** Each item is saved with one English name, in small letters and singular: *"doodh"* and *"दूध"* are both `milk`. Sarvam translates, and code checks that the name has only English letters, numbers and simple signs. If the name is still not in English the second time, Saarthi asks for another word. The stock has the number of packs and the size of a pack in `g`, `ml` or `piece`. Messages are not saved in it. Saarthi still answers each person in their own language.
 
-**Asking Saarthi.** Flatmates can tag Saarthi and ask it anything, and the cook can ask in the private chat. A message with a request is handled as usual. Any other message gets an answer.
+**Follow-ups.** Saarthi remembers up to 12 recent messages of each chat for up to 60 minutes, and sends them to Sarvam again with the next message. They are only kept in memory, never saved or logged, and a restart or `/reset` clears them. The group and the cook's private chat are kept apart, and carts, prices and links are never remembered. Only the newest message can change something.
+
+**Asking Saarthi.** Flatmates can tag Saarthi and ask it anything, and the cook can ask in the private chat. A request is handled as usual. If the message also asks something, or has no request at all, it gets an answer.
 
 - For a question about the flat, Sarvam gets facts that code reads from the database: names, the list, the buyer, the short name of the address, stock, orders, splits and who owes what. If the answer is not in them, Saarthi should say that it does not know. For other questions, such as a recipe, Sarvam uses what it knows.
 - While it answers, Saarthi cannot change anything. It only says which button or command to use.
@@ -357,7 +361,8 @@ The bot sets up a flat, reads requests by text and Telegram voice note (with Saa
 - If Saarthi cannot send the cook a private message, for example because they blocked it, it says so once in the group. Its questions wait until the cook writes again.
 - The short messages that open after a tap on a button are always in English, also for the cook.
 - Saarthi does not read a message again after somebody has edited it.
-- When somebody tags Saarthi, it does not know earlier questions and answers, or the text of the message they reply to. So each question must say what it is about.
+- Saarthi only knows the last 12 messages of a chat, from the last 60 minutes. After a longer break or a restart, a message must say what it is about.
+- It does not remember its own answers that had amounts of money, or the texts of its carts. The amounts are in the facts for the next answer.
 - Saarthi does not read photos, or the text under a photo, also not with a tag.
 - Code only checks the rupee amounts in an answer. It does not notice a number without a currency, a correct amount next to the wrong name, an amount in words, or a wrong name or date. `/balance`, `/buyer` and `/stock` always show what is saved.
 - An answer with a price that is not saved, such as *"about ₹300"* for saffron, is not sent either.
@@ -366,7 +371,7 @@ The bot sets up a flat, reads requests by text and Telegram voice note (with Saa
 - If a flatmate's name is part of an item's name, such as *"rose water"* when Rose lives in the flat, Saarthi asks who the item is for, unless somebody wants it for themselves or for another flatmate.
 - A word such as "not" near a flatmate's name also counts if it belongs to something else, as in *"no milk, shampoo for Charu"*. Saarthi then asks who the shampoo is for.
 - One message cannot remove an item and add the same item again, for example *"remove Charu's milk and add milk for me"*. Saarthi then only removes it. It says that nothing was added only if the message names an owner, or if the removed item belongs to somebody. In the other cases, the new list shows it.
-- Saarthi does not remember its question which item to remove. So the answer must name the item again, such as *"remove Charu's milk"*.
+- After Saarthi asks which item to remove, *"the common one"* only works if the agent understands it from the question. *"Remove Charu's milk"* is always clear.
 - It cannot match a name written in two scripts, such as "Charu" and "चारू", so it asks who the item is for, or which item to remove.
 - It trusts the agent about who an item is for, unless the quoted words name another flatmate or have a word such as "not". So a wrong answer about *"for everyone"* or *"for me"* is not noticed by code. The cart and the split show who each item is for, and any flatmate can correct it.
 - It takes a flatmate's name in a request as the owner, even if the sentence means something else, such as "for Charu's friend". Charu can then tap **Not mine**.
