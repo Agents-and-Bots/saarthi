@@ -6,27 +6,30 @@ from typing import Any
 import pytest
 from sqlalchemy import update
 
+from saarthi import orders
 from saarthi.agent.conversation import conversation_of
 from saarthi.bot.access import NOT_A_COOK, NOT_SET_UP
+from saarthi.bot.accounts import STILL_PAYING
 from saarthi.bot.answers import NOTHING_TO_TRY
 from saarthi.bot.app import prepare
 from saarthi.bot.requests import SARVAM_IS_DOWN
 from saarthi.bot.reset import (
     ASK_AGAIN,
     COOK_RESET_DONE,
+    NOT_PAID,
     ORDER_IS_FOLLOWED,
     RESET_DONE,
     SPLIT_WAITS,
     WHAT_NEXT,
 )
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import Base, Cart, Household, News, Order
+from saarthi.db.models import Base, Cart, Household, InventoryItem, News, Order
 from saarthi.grocery_list import NOT_ON_LIST
 from saarthi.orders import CART_CHANGED, ORDER_IS_DECIDED
 from saarthi.permissions import Action, Role, refusal
 from saarthi.sarvam import SarvamUnavailable
-from saarthi.shops import OrderState, PracticeShop
-from saarthi.shops.practice import Ending
+from saarthi.shops import LoginExpired, OrderState, PracticeShop, ShopOrder, ShopUnavailable
+from saarthi.shops.practice import PAYMENT_LINK, Ending
 from tests.conftest import Clock
 from tests.fake_sarvam import add
 from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, GROUP, FakeTelegram, person
@@ -35,17 +38,21 @@ from tests.helpers import (
     ask_for,
     buy_recently,
     connect_account,
+    item_states,
     listed,
     order_example_1,
     rows,
     start_week,
 )
+from tests.test_orders import CountingShop
 
 OTHER_GROUP = -200
 STRANGER = person(60, "Stranger")
 DONE = f"{RESET_DONE} {WHAT_NEXT}"
 ORDER = ORDER_IS_FOLLOWED.format(buyer="Aman", total="₹284")  # atta 249 and the fee 35
 DONE_WITH_ORDER = f"{RESET_DONE} {ORDER} {WHAT_NEXT}"
+UNPAID = NOT_PAID.format(buyer="Aman", total="₹284")
+DONE_WITH_UNPAID_ORDER = f"{RESET_DONE} {UNPAID} {WHAT_NEXT}"
 
 
 async def _snapshot(*without: str) -> dict[str, list[tuple[Any, ...]]]:
@@ -252,14 +259,19 @@ async def test_split_can_still_be_approved(home: FakeTelegram, example_shop: Exa
 
 
 @pytest.mark.parametrize(
-    ("ending", "stage"), [(Ending.PAID, "placed"), (Ending.REQUEST_LOST, "needs_checking")]
+    ("ending", "stage"),
+    [(Ending.REQUEST_LOST, "needs_checking"), (Ending.NEVER_PAID, "payment_pending")],
 )
 async def test_order_that_may_exist_is_not_touched(
     home: FakeTelegram, ending: Ending, stage: str
 ) -> None:
+    """The shop gave no clear answer, or Saarthi stopped before it could save the order's ID."""
     await ask_for(home, DIDI, "atta")
     home.app.bot_data["shop"].next_order = ending
     await home.tap_label(AMAN, "Place order")
+    if stage == "payment_pending":
+        async with get_session_factory().begin() as session:
+            await session.execute(update(Order).values(shop_order_id=None))
     await ask_for(home, DIDI, "poha")  # on a newer list
     ordering, *_ = (await _snapshot())["carts"]
     before = await _snapshot("carts", "news")
@@ -268,8 +280,244 @@ async def test_order_that_may_exist_is_not_touched(
     assert await _snapshot("carts", "news") == before
     assert (await _snapshot())["carts"][0] == ordering
     assert await _stages() == ["ordering", "cancelled"]
+    await ask_for(home, DEV, "atta", ownership="common", owner_words="for all")
+    assert "atta (1 x 5 kg) is being ordered right now" in home.sent[-2]["text"]
     await home.tick()
     assert (await rows(Order))[0].stage == stage
+
+
+async def test_list_of_an_unpaid_order_is_closed(home: FakeTelegram) -> None:
+    """The order itself does not change, so a payment that is on its way still counts."""
+    await ask_for(home, DIDI, "atta")
+    await home.tap_label(AMAN, "Place order")
+    await ask_for(home, DIDI, "poha")  # on a newer list
+    before, count = await _snapshot("carts", "news"), len(home.private)
+    await home.write(DEV, "/reset")
+    assert home.last_text == DONE_WITH_UNPAID_ORDER
+    assert await _snapshot("carts", "news") == before
+    assert await _stages() == ["cancelled", "cancelled"]
+    assert {(cart.closed_by.name, cart.is_posted) for cart in await rows(Cart)} == {("Dev", True)}
+    assert [m["text"] for m in home.private[count:]] == [f"[{ASK_AGAIN}]"]
+    count = len(home.sent)
+    await home.tick()
+    [text] = home.texts_since(count)
+    assert text.startswith("Order placed. Aman paid ₹284") and "poha" not in text
+    assert (await rows(Order))[0].stage == "placed"
+    assert [item.name for item in await rows(InventoryItem)] == ["atta"]
+    assert await _stages() == ["cancelled", "cancelled"]
+
+
+async def _order_and_reset(home: FakeTelegram, *names: str) -> CountingShop:
+    """Aman orders and does not pay, and Dev starts again. Return the shop."""
+    shop = home.app.bot_data["shop"] = CountingShop()
+    shop.next_order = Ending.NEVER_PAID
+    await ask_for(home, DEV, *(names or ["atta"]), ownership="common", owner_words="for all")
+    await home.tap_label(AMAN, "Place order")
+    await home.write(DEV, "/reset")
+    assert "is not paid. Please do not pay its old link." in home.last_text
+    return shop
+
+
+async def test_same_items_can_be_asked_for_again(home: FakeTelegram) -> None:
+    """This happened live: the bot asked if everything was still needed after /reset."""
+    names = ["milk", "onion", "curd"]
+    await _order_and_reset(home, *names)
+    count = len(home.sent)
+    await ask_for(home, DEV, *names, ownership="common", owner_words="for all")
+    [text] = home.texts_since(count)
+    assert listed(text, "Common") == names
+    assert "being ordered" not in text and "still needed" not in text
+    assert (await item_states())[-3:] == [(name, "clear", "common") for name in names]
+    assert await _stages() == ["cancelled", "open"]
+
+
+async def test_nobody_hears_that_an_order_from_before_was_not_paid(
+    home: FakeTelegram, time: Clock
+) -> None:
+    await _order_and_reset(home)
+    await _assert_silent(home)
+    time.forward(minutes=16)
+    await _assert_silent(home)
+    [order] = await rows(Order)
+    assert (order.stage, order.is_watched, order.is_posted) == ("payment_failed", True, True)
+    await home.write(BELA, "/reset")
+    assert home.last_text == DONE_WITH_UNPAID_ORDER  # its link may still work
+    time.forward(days=1)
+    await _assert_silent(home)
+    await home.write(BELA, "/reset")
+    assert home.last_text == DONE
+
+
+async def test_old_payment_message_is_not_posted_any_more(home: FakeTelegram) -> None:
+    """Telegram refused it before the reset."""
+    home.refused_words = "please pay"
+    await _order_and_reset(home)
+    home.refused_words = ""
+    await _assert_silent(home)
+    assert not any(PAYMENT_LINK in message["text"] for message in home.sent)
+
+
+async def test_old_failure_is_not_posted_any_more(home: FakeTelegram, time: Clock) -> None:
+    home.app.bot_data["shop"].next_order = Ending.NEVER_PAID
+    await ask_for(home, DIDI, "atta")
+    await home.tap_label(AMAN, "Place order")
+    time.forward(minutes=16)
+    home.refused_words = "did not confirm"
+    await home.tick()
+    home.refused_words = ""
+    assert (await rows(Order))[0].stage == "payment_failed"
+    home.app.bot_data.pop("timer_flats")  # do not wait after a refusal
+    await home.write(DEV, "/reset")
+    assert home.last_text == DONE_WITH_UNPAID_ORDER
+    await _assert_silent(home)
+
+
+async def test_payment_link_that_comes_after_the_reset(home: FakeTelegram) -> None:
+    await _order_and_reset(home)
+    async with get_session_factory().begin() as session:
+        await session.execute(update(Order).values(payment_link=None))
+    await _assert_silent(home)
+    [order] = await rows(Order)
+    assert (order.stage, order.payment_link) == ("payment_pending", PAYMENT_LINK)
+
+
+async def test_other_total_is_still_said(home: FakeTelegram) -> None:
+    shop = await _order_and_reset(home)
+    [order] = await rows(Order)
+    shop.answers = [ShopOrder(OrderState.OTHER_TOTAL, order.shop_order_id)]
+    count = len(home.sent)
+    await home.tick()
+    [text] = home.texts_since(count)
+    assert "was paid, but it shows another total" in text
+
+
+async def test_order_that_becomes_unclear_after_the_reset(home: FakeTelegram, time: Clock) -> None:
+    """The group hears it, its items count again, and the promised end is said too."""
+    shop = await _order_and_reset(home)
+    time.forward(minutes=16)
+    shop.answers = [ShopUnavailable()]
+    count = len(home.sent)
+    await home.tick()
+    [text] = home.texts_since(count)
+    assert "gave no clear answer about the order for ₹284" in text
+    await home.ask(DEV, "what about the order?")
+    facts = home.sarvam.model.questions[-1][0].content
+    assert '- the order of "Aman" for ₹284: the shop gave no clear answer' in facts
+    await ask_for(home, DEV, "atta", ownership="common", owner_words="for all")
+    assert "atta (1 x 5 kg) is being ordered right now" in home.sent[-2]["text"]
+
+    count = len(home.sent)
+    await home.tick()
+    [message] = home.sent[count:]
+    assert "Its list is closed, so please do not use the old payment link" in message["text"]
+    assert "Try again" not in str(message)
+    await _assert_silent(home)
+
+
+async def test_lost_login_is_still_said(home: FakeTelegram, time: Clock) -> None:
+    """Without the login, Saarthi cannot see if somebody pays the old link."""
+    shop = await _order_and_reset(home)
+    time.forward(minutes=16)
+    await _assert_silent(home)
+    shop.answers = [LoginExpired()]
+    await home.tick()
+    assert "Its list is closed" in home.last_text and "sign in to the same" in home.last_text
+    assert home.last_labels == ["Connect"]
+
+
+async def test_facts_do_not_have_the_unpaid_order(home: FakeTelegram) -> None:
+    await _order_and_reset(home)
+    await home.ask(DEV, "what is on the list?")
+    facts = home.sarvam.model.questions[-1][0].content
+    assert "The open grocery list is empty." in facts and "atta" not in facts
+    assert "waits for the buyer's payment" not in facts
+
+
+@pytest.mark.parametrize("minutes", [0, 16])
+async def test_buttons_of_the_unpaid_order_do_nothing(
+    home: FakeTelegram, time: Clock, minutes: int
+) -> None:
+    await _order_and_reset(home)
+    cart = (await rows(Cart))[0]
+    time.forward(minutes=minutes)
+    await home.tick()
+    await ask_for(home, DIDI, "salt")  # a newer list must not be joined with the old one
+    before, count = await _snapshot(), len(home.log)
+    for label, answer in (
+        ("order:again:1", ORDER_IS_DECIDED),
+        ("order:stop:1", ORDER_IS_DECIDED),
+        (f"cart:place:{cart.id}:{cart.version}", CART_CHANGED),
+        (f"cart:cancel:{cart.id}:{cart.version}", CART_CHANGED),
+    ):
+        await home.tap(AMAN, label)
+        assert home.last_answer == answer, label
+    assert await _snapshot() == before
+    assert home.log[count:] == []
+
+
+async def test_unpaid_order_and_two_resets(home: FakeTelegram) -> None:
+    await _order_and_reset(home)
+    before = await _snapshot()
+    await home.write(BELA, "/reset")
+    assert home.last_text == DONE_WITH_UNPAID_ORDER
+    assert await _snapshot() == before  # also who closed the list
+    await _assert_silent(home)
+
+
+async def test_buyer_of_the_unpaid_order_is_still_needed(home: FakeTelegram) -> None:
+    """They cannot leave or delete the login, but somebody else can be the buyer."""
+    await _order_and_reset(home)
+    await connect_account(BELA)
+    for command in ("/leave", "/disconnect"):
+        await home.write(AMAN, command)
+        assert home.last_text == STILL_PAYING.format(name="Aman")
+    await home.tap(DEV, "buyer:2")
+    await ask_for(home, DIDI, "salt")
+    old, new = await rows(Cart)
+    assert (old.buyer.name, new.buyer.name) == ("Aman", "Bela")
+    assert (await rows(Order))[0].buyer.name == "Aman"
+
+
+@pytest.mark.parametrize("is_ordered_again", [True, False])
+async def test_old_link_is_paid_although_the_items_were_asked_for_again(
+    home: FakeTelegram, time: Clock, is_ordered_again: bool
+) -> None:
+    shop = await _order_and_reset(home)
+    time.forward(minutes=1)
+    await ask_for(home, DEV, "atta", ownership="common", owner_words="for all")
+    if is_ordered_again:
+        await home.tap_label(AMAN, "Place order")
+        await home.tick()
+        await home.tap_label(DEV, "Approve")
+    shop.set_state(next(iter(shop.orders)), OrderState.PLACED)
+    count = len(home.sent)
+    await home.tick()
+    texts = "\n".join(home.texts_since(count))
+    assert "Order placed. Aman paid ₹284" in texts
+    assert ("were paid twice: atta" in texts) == is_ordered_again
+    if not is_ordered_again:
+        assert (await item_states())[-1] == ("atta", "asked", "common")
+
+
+async def test_reset_while_an_order_is_sent(
+    home: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saarthi stopped before it could save the shop's answer, so the order is not clear."""
+
+    def stop(*_: Any, **__: Any) -> Any:
+        raise asyncio.CancelledError
+
+    home.app.bot_data["shop"].next_order = Ending.NEVER_PAID
+    await ask_for(home, DIDI, "atta")
+    with monkeypatch.context() as patch:
+        patch.setattr(orders, "_save_answer", stop)
+        with pytest.raises(asyncio.CancelledError):
+            await home.tap_label(AMAN, "Place order")
+    await home.write(DEV, "/reset")
+    assert home.last_text == DONE_WITH_ORDER
+    assert await _stages() == ["ordering"]
+    await home.tick()
+    assert PAYMENT_LINK in home.last_text  # it was only not saved, so the buyer can pay now
 
 
 async def test_list_with_a_failed_payment_is_closed(home: FakeTelegram) -> None:
@@ -305,7 +553,8 @@ async def test_late_payment_for_a_list_that_was_reset(
         await home.tap_label(AMAN, "Try again")
     await ask_for(home, DIDI, "poha")
     await home.write(DEV, "/reset")
-    assert home.last_text == DONE_WITH_ORDER
+    assert home.last_text == DONE_WITH_UNPAID_ORDER
+    await ask_for(home, DIDI, "salt")  # so there is a newer list, with which it is never joined
     await home.tap(AMAN, "order:again:1")
     assert home.last_answer == ORDER_IS_DECIDED
     shop.set_state(next(iter(shop.orders)), OrderState.PLACED)
@@ -313,7 +562,8 @@ async def test_late_payment_for_a_list_that_was_reset(
     await home.tick()
     [text] = home.texts_since(count)  # what was paid is split, and the poha does not come back
     assert text.startswith("Order placed. Aman paid") and "poha" not in text
-    assert set(await _stages()) == {"cancelled"}
+    *old, new = await _stages()
+    assert (set(old), new) == ({"cancelled"}, "open")
 
 
 # --- Who can do it, and where ---

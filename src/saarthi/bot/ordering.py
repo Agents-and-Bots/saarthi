@@ -68,6 +68,10 @@ APPROVE_FIRST = (
     "order again. I post it again now."
 )
 CANNOT_CHECK = "I cannot ask the shop about the earlier payment right now. Please try again later."
+CLOSED_AND_NOT_PAID = (
+    "{shop} did not confirm the order for {total} in time, or the payment did not work. Its list "
+    "is closed, so please do not use the old payment link any more."
+)
 TOO_OLD = "The grocery list is older than 24 hours, so I closed it."
 RESTARTED = "I was restarted, so there are no prices yet. The list is saved. Please tap Try again."
 SIGN_IN_AGAIN = (
@@ -414,6 +418,11 @@ async def _post_stage(speaker: Speaker, order: Order) -> bool:
     if order.stage == OrderStage.DELIVERED:
         return await speaker.announce(text)
     is_failed = order.stage == OrderStage.PAYMENT_FAILED
+    may_be_paid_late = is_failed and order.shop_order_id and order.may_still_be_paid
+    if may_be_paid_late and cart.stage == CartStage.CANCELLED and not order.is_paid_otherwise:
+        # There is no button Try again. This is only said after an unclear answer or a lost login.
+        total = format_rupees(order.total_paise)
+        text = CLOSED_AND_NOT_PAID.format(shop=speaker.shop.name, total=total)
     if order.is_paid_otherwise and order.is_watched:
         if any(one.stage in IN_PAYMENT and one.id != order.id for one in tries):
             text += "\nPlease do not pay the other link for these items."

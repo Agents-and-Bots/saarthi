@@ -20,6 +20,8 @@ from saarthi.bot import settling as settling_messages
 from saarthi.bot import splits as split_buttons
 from saarthi.bot.app import prepare
 from saarthi.bot.speaking import Speaker
+from saarthi.db.cart_repository import CartRepository
+from saarthi.db.database import get_session_factory
 from saarthi.db.models import (
     LIST_STAGES,
     Cart,
@@ -28,6 +30,7 @@ from saarthi.db.models import (
     Cook,
     CookApproval,
     CookChange,
+    Household,
     InventoryItem,
     LedgerEntry,
     Member,
@@ -171,6 +174,18 @@ class Life:
             now = {cart.id for cart in await rows(Cart) if self._is_closed_and_told(cart)}
             self.reset_carts |= now - told
 
+    async def _check_reset_carts(self) -> None:
+        """The items of a list that was reset only count if its order is not clear."""
+        [household, *_] = await rows(Household)
+        orders_by_id = {order.id: order for order in self.orders}
+        async with get_session_factory()() as session:
+            for owner_id in [None, *(member.id for member in await rows(Member))]:
+                carts = CartRepository(session)
+                for item in await carts.list_being_ordered(household.id, owner_id):
+                    order = orders_by_id[item.order_id]
+                    is_unclear = order.stage == "needs_checking" or order.shop_order_id is None
+                    assert is_unclear or order.cart_id not in self.reset_carts
+
     def _is_closed_and_told(self, cart: Cart) -> bool:
         return cart.stage == CartStage.CANCELLED and cart.is_posted
 
@@ -311,6 +326,7 @@ class Life:
         self.people = await rows(SplitPerson)
         self.corrected |= {i.id for i in self.ordered if i.owner_member_id != i.listed_owner_id}
         self._check_that_splits_are_approved_first()
+        await self._check_reset_carts()
         await self._check_money()
         await self._check_stock()
         await self._check_cook()
@@ -502,6 +518,9 @@ class Life:
         await self.check()
         texts = [message["text"] for message in self.home.sent]
         for order in self.orders:
+            if order.cart_id in self.reset_carts and order.stage.startswith("payment_"):
+                assert order.is_posted  # so nothing is said about it any more
+                continue
             words = {
                 "payment_pending": "please pay",
                 "needs_checking": "no clear answer",

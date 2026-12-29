@@ -282,7 +282,7 @@ If you ask for the same item again with another amount, the new amount counts. I
 | `/buyer` | Shows this week's buyer and the next turns, with a button to change the buyer | Everyone. Only flatmates can change the buyer. |
 | `/balance` | Shows who owes what, the open payments and the newest orders, and posts the splits that wait for an approval again | Everyone. Only flatmates can approve or change a split, and only the payer and the receiver can tap the buttons of a payment. |
 | `/leave` | Leaves the flat, after everything is approved and settled | Flatmates |
-| `/reset` | For testing. In the group: forgets the conversation and closes the open list, and a list whose payment failed. Orders, stock and money stay. In the private chat: only forgets that chat. | Flatmates, and the cook in their private chat |
+| `/reset` | For testing. In the group: forgets the conversation and closes the open list, and a list that nobody has paid. Orders, stock and money stay. In the private chat: only forgets that chat. | Flatmates, and the cook in their private chat |
 | `/cook` | Makes a link for a new cook, or shows the open question about a new cook again | Admin for the first cook, then every flatmate |
 | `/stock` | Shows common and personal stock | Everyone |
 | `/staples` | Shows the regular items | Everyone |

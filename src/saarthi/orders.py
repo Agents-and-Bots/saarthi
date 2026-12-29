@@ -528,6 +528,10 @@ async def _save_answer(order_id: int, answer: ShopOrder | None) -> ListNews | No
         values["is_watched"] = _must_ask_again(order, stage, answer, values.get("placed_at"))
         stops_asking = has_other_total and order.is_watched and not values["is_watched"]
         has_news = (has_changed and not is_known) or can_pay_now or stops_asking
+        if order.waits_for_payment and stage in (old_stage, OrderStage.PAYMENT_FAILED):
+            # After /reset, nobody needs the payment link or hears that nobody has paid.
+            cart = await session.get(Cart, order.cart_id)
+            has_news = has_news and cart.stage != CartStage.CANCELLED
         values["is_posted"] = order.is_posted and not has_news
         if stage == OrderStage.DELIVERED:  # only a refund can still come, and it has time
             values["ask_again_at"] = clock.now() + TIME_BETWEEN_REFUND_CHECKS
@@ -680,6 +684,8 @@ async def reopen_cart(
     """
     order = await _get_failed(session, order_id, household.id, buyer_id=buyer_id)
     cart = await session.get(Cart, order.cart_id)
+    if cart.stage != CartStage.ORDERING:
+        raise Refused(ORDER_IS_DECIDED)
     newer = await CartRepository(session).find_open_cart(household.id)
     if newer:
         repo = OrderRepository(session)

@@ -88,7 +88,7 @@ HOW_TO = Section(
             "/brands Amul, Tata saves a flatmate's own preferred brands.",
             "/leave lets a flatmate leave the flat, after everything is approved and settled.",
             "/reset lets a flatmate start again: Saarthi forgets the conversation and closes the "
-            "open list. Orders, stock and money stay.",
+            "open list, and a list that nobody has paid. Orders, stock and money stay.",
             "/cook makes a link that works once and for 24 hours. Forward it to the cook. They "
             "open it, and then ask for groceries in a private chat with Saarthi. The admin adds "
             "the first cook. Any flatmate can suggest a new one, and then all must approve.",
@@ -263,8 +263,16 @@ async def _list_being_ordered(
 
 
 async def _find_open_orders(session: AsyncSession, household: Household) -> list[Order]:
-    """Return the newest try of each cart that is being ordered, if its end can still come."""
-    newest = []
+    """Return the newest try of each cart that is being ordered, if its end can still come.
+
+    An order that is not clear also counts if /reset has closed its list, because it may exist.
+    """
+    newest = [
+        order
+        for order in await OrderRepository(session).list_unpaid(household.id)
+        if order.stage == OrderStage.NEEDS_CHECKING
+        and (await session.get(Cart, order.cart_id)).stage == CartStage.CANCELLED
+    ]
     for cart in await CartRepository(session).list_unfinished(household.id):
         if cart.stage == CartStage.ORDERING:
             newest += (await OrderRepository(session).list_for_cart(cart.id))[-1:]

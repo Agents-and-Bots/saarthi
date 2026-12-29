@@ -76,12 +76,17 @@ This command is for testing. If a conversation went wrong, any flatmate sends `/
 
 | | What happens |
 | :--- | :--- |
-| **Cleared** | The recent conversation of the group and of the cook's private chat, the open list with its items and questions, a list whose payment failed, and news that Telegram still refuses |
+| **Cleared** | The recent conversation of the group and of the cook's private chat, the open list with its items and questions, a list whose order nobody has paid, and news that Telegram still refuses |
 | **Kept** | Flatmates, the cook, the buyer, shop accounts, stock, regular items, every order, splits, savings and debts |
 
 > Reset done. I have forgotten our conversation and closed the open list. Flatmates, stock, past orders and money records are unchanged. What do you need?
 
-- If an order may still be paid, `/reset` does not change it. Saarthi names it in the answer and still follows it.
+- If an order is not paid yet, its list is closed too, and its items can be asked for again without a question. Saarthi names the order in the answer:
+
+  > The order of Aman for ₹284 is not paid. Please do not pay its old link. If somebody pays it anyway, I will say it here.
+
+- After that, the group hears nothing more about the payment link, or that nobody has paid. It still hears if the order was paid after all, was paid with another total, or is not clear. If it was not clear, the group also hears how it ended.
+- If it is not clear whether an order exists, `/reset` does not touch it. Saarthi names it in the answer, still follows it, and still asks before the same items are bought again.
 - A split that waits for an approval still stops the next order. Saarthi says so in the answer.
 - Stock is kept, so Saarthi still asks about items that were bought recently.
 - If the cook had asked for something on the closed list, Saarthi asks them in the private chat to say again what is needed.

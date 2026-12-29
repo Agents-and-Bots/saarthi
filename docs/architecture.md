@@ -215,7 +215,7 @@ Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` 
 - If Telegram takes a message but answers too late, Saarthi does not send it again, because the group would see it twice. Payment links, sign-in links, news about an order that needs action, and the split are the exceptions: for them, twice is better than never.
 - A message is saved completely or not at all. If something fails halfway, nothing changes.
 - Each request has a limit on how many tools it can use, so the agent cannot run forever.
-- **`/reset` starts again, for testing.** Any flatmate can send it in the group. Saarthi forgets the recent conversation of the group and of the cook's private chat, closes the open list in any stage and a list whose payment failed, and deletes news that Telegram still refuses. Household data, stock, orders and money do not change, and a cart whose order may exist is not touched. The closed list stays in the database as cancelled, so its old buttons can never change a new item. In the cook's private chat, `/reset` only forgets that conversation.
+- **`/reset` starts again, for testing.** Any flatmate can send it in the group. Saarthi forgets the recent conversation of the group and of the cook's private chat, closes the open list in any stage and a list whose order nobody has paid, and deletes news that Telegram still refuses. Household data, stock, orders and money do not change. A cart whose order is not clear is not touched, because the shop may have it. The closed list stays in the database as cancelled, so its old buttons can never change a new item. In the cook's private chat, `/reset` only forgets that conversation.
 - LangSmith, an online service that can record an agent's messages, stays switched off to protect the flat's privacy.
 
 ---
@@ -253,6 +253,7 @@ stateDiagram-v2
     Rechecking --> PaymentPending: price is the same
     PaymentPending --> Placed: the shop confirms the order
     PaymentPending --> PaymentFailed: payment failed or timed out
+    PaymentPending --> Cancelled: /reset, while nobody has paid
     PaymentPending --> NeedsChecking: no clear answer from the shop
     NeedsChecking --> Placed: order found at the shop
     NeedsChecking --> PaymentFailed: no order found
@@ -266,6 +267,7 @@ stateDiagram-v2
 
 - A cart closes 24 hours after it was opened if nobody places the order.
 - `/reset` closes the open list in every stage before the order: Collecting, Comparing, Open or Rechecking. After a failed payment, it closes the list like **Stop**. It does not contact the shop.
+- `/reset` also closes a list whose order waits for the payment, if the shop has confirmed that it created the order. Only the list is cancelled: the order does not change, and Saarthi still watches it. Its items no longer count as being ordered. If somebody pays the old link anyway, the order becomes Placed, with its split and stock. An order that is not clear is not touched.
 - A button tap in Telegram never marks an order as paid. Only the shop's own answer does.
 - If the shop's answer is unclear, Saarthi looks for the order at the shop before doing anything else. It never repeats an order automatically.
 - Tapping **Place order** twice still creates only one order.

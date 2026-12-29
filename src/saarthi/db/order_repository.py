@@ -13,6 +13,10 @@ AT_THE_SHOP = (OrderStage.PLACED, OrderStage.DELIVERED)
 
 # The same as Order.waits_for_approval, for a query.
 WAITS_FOR_APPROVAL = and_(Order.stage.in_(AT_THE_SHOP), Order.split_approved_at.is_(None))
+# The same as Order.waits_for_payment, for a query.
+WAITS_FOR_PAYMENT = and_(
+    Order.stage == OrderStage.PAYMENT_PENDING, Order.shop_order_id.is_not(None)
+)
 _HAS_SPLIT_NEWS = or_(
     and_(Order.stage.in_(AT_THE_SHOP), Order.posted_split_version != Order.split_version),
     and_(Order.split_approved_by_id.is_not(None), Order.is_approval_posted.is_(False)),

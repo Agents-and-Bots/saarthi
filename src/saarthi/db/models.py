@@ -579,6 +579,11 @@ class Order(Base):
         return is_at_the_shop and self.split_approved_at is None
 
     @property
+    def waits_for_payment(self) -> bool:
+        """The shop has created the order and only waits for the money, so nothing is unclear."""
+        return self.stage == OrderStage.PAYMENT_PENDING and self.shop_order_id is not None
+
+    @property
     def may_still_be_paid(self) -> bool:
         waits = (OrderStage.PAYMENT_PENDING, OrderStage.NEEDS_CHECKING, OrderStage.PAYMENT_FAILED)
         return self.is_watched and self.stage in waits

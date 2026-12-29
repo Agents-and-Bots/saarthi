@@ -15,7 +15,7 @@ from saarthi.bot.speaking import Speaker
 from saarthi.db.cart_repository import CartRepository
 from saarthi.db.cook_repository import CookRepository
 from saarthi.db.database import get_session_factory
-from saarthi.db.models import Cart, Cook, Member, News
+from saarthi.db.models import Cart, Cook, Member, News, Order, OrderStage
 from saarthi.db.order_repository import OrderRepository
 from saarthi.db.repository import HouseholdRepository
 from saarthi.grocery_list import is_on_list
@@ -29,6 +29,10 @@ RESET_DONE = (
 ORDER_IS_FOLLOWED = (
     "The order of {buyer} for {total} is not finished yet. I did not change it, and I still "
     "follow it."
+)
+NOT_PAID = (
+    "The order of {buyer} for {total} is not paid. Please do not pay its old link. If somebody "
+    "pays it anyway, I will say it here."
 )
 SPLIT_WAITS = (
     "The split of the last order still waits for an approval. Until then, nobody can place a new "
@@ -103,11 +107,19 @@ async def _describe(session: AsyncSession, household_id: int) -> str:
     """Return the answer, with what still goes on from before."""
     orders = OrderRepository(session)
     followed = [
-        ORDER_IS_FOLLOWED.format(buyer=one.buyer.name, total=format_rupees(one.total_paise))
+        (NOT_PAID if _is_not_paid(one) else ORDER_IS_FOLLOWED).format(
+            buyer=one.buyer.name, total=format_rupees(one.total_paise)
+        )
         for one in await orders.list_unpaid(household_id)
     ]
     waiting = [SPLIT_WAITS] if await orders.list_waiting(household_id) else []
     return " ".join([RESET_DONE, *followed, *waiting, WHAT_NEXT])
+
+
+def _is_not_paid(order: Order) -> bool:
+    """Check if the shop has the order, and clearly says that nobody has paid it."""
+    has_failed = order.stage == OrderStage.PAYMENT_FAILED and order.shop_order_id is not None
+    return order.waits_for_payment or (has_failed and not order.is_paid_otherwise)
 
 
 def _forget_chat(app: Application, chat_id: int) -> None:
