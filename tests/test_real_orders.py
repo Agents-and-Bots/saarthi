@@ -105,7 +105,7 @@ async def test_group_cannot_order_by_default(
     await ask_for(home, DIDI, "milk")
     assert "Zepto cart: ₹" in home.last_text
     assert "ordering is switched off" in home.last_text
-    assert home.last_labels == ["Change buyer", "Cancel"]
+    assert home.last_labels == ["Confirm order", "Change buyer", "Cancel"]
     await home.tap(AMAN, "cart:place:1:1")  # an old button, or a changed one
     assert "nothing was ordered" in home.last_answer
     assert (fake.confirmed, await rows(Order)) == (0, [])
