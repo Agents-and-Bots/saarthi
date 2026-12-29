@@ -36,6 +36,11 @@ amount_words or owner_words.
 say it.
 - The owner is always a flatmate's name. For "for me" or "mine", it is the sender's name.
 
+Never cash on delivery:
+- Nobody can order or pay through you. A wish to pay by cash or with COD (cash on delivery) is \
+never a tool call of its own, never an item, and never something to promise in a reply. If the \
+same message asks for items, still add those. If it does not, call ignore.
+
 Examples:
 Sender: Ravi, Message: "teen nimbu aur haldi" -> add_items: lemon, 3 piece, amount_words "teen", \
 not_said; turmeric, no amount, not_said

@@ -543,7 +543,7 @@ class Order(Base):
     refunded_paise: Mapped[int] = mapped_column(default=0)  # for single items, by the shop
     stage: Mapped[str] = mapped_column(String(16), default=OrderStage.PAYMENT_PENDING)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
-    placed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    placed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)  # see is_paid_otherwise
     payment_link: Mapped[str | None] = mapped_column(String(500))
     # Saarthi still asks the shop about it. Also after a payment ran out of time, because the shop
     # may still say that it was paid.
@@ -581,6 +581,15 @@ class Order(Base):
     def may_still_be_paid(self) -> bool:
         waits = (OrderStage.PAYMENT_PENDING, OrderStage.NEEDS_CHECKING, OrderStage.PAYMENT_FAILED)
         return self.is_watched and self.stage in waits
+
+    @property
+    def is_paid_otherwise(self) -> bool:
+        """The shop says that it was paid, but with another total than the saved one.
+
+        Such an order is not placed for Saarthi, because it cannot split a total that is not clear.
+        """
+        waits = (OrderStage.NEEDS_CHECKING, OrderStage.PAYMENT_FAILED)
+        return self.placed_at is not None and self.stage in waits
 
 
 class OrderItem(Base):

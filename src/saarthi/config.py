@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     # The shop, and the key that encrypts the flatmates' shop logins in the database.
     shop: Literal["practice", "zepto"] = "practice"
     shop_login_key: str = ""
+    # Without this, a real shop only fills a cart and shows its total. The practice shop still
+    # orders.
+    real_orders: bool = False
 
     # Database & HTTP Server
     database_url: str = "sqlite+aiosqlite:///./saarthi.db"

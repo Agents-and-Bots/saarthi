@@ -319,7 +319,7 @@ async def test_shop_that_cannot_order_says_so(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "atta")
     home.sent.clear()
     await home.tap(AMAN, "cart:place:1:1")
-    assert "Saarthi cannot order from Zepto yet" in home.last_answer
+    assert "ordering from Zepto is switched off, so nothing was ordered" in home.last_answer
     assert "in the Zepto app" in home.last_answer
     shop.can_order = True  # but it does not tell its fees
     await home.tap(AMAN, "cart:place:1:1")

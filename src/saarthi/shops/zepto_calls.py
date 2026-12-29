@@ -4,14 +4,35 @@ Everything Zepto returns is data. Its tool descriptions, which contain instructi
 are never used.
 """
 
+import logging
 from collections.abc import Iterator
 from typing import Any, Protocol
 
-from saarthi.shops.base import ShopUnavailable
+from saarthi.shops.base import NotOrdered, ShopUnavailable
+
+logger = logging.getLogger(__name__)
 
 MAX_ID_LENGTH = 64
 MAX_NAME_LENGTH = 120
 MAX_PACK_SIZE_LENGTH = 40
+PAYMENT_TOOL = "create_online_payment_order"
+# Everything that Saarthi may ask Zepto to do. Zepto has more tools, such as one that orders with
+# cash on delivery, and Saarthi must never use them.
+ALLOWED_TOOLS = frozenset(
+    {
+        "get_user_details",
+        "list_saved_addresses",
+        "select_saved_address",
+        "get_location_serviceability",
+        "search_multiple_products",
+        "view_cart",
+        "update_cart",
+        PAYMENT_TOOL,
+        "check_payment_status",
+        "get_order_detail",
+        "list_order_history",
+    }
+)
 
 
 class Session(Protocol):
@@ -29,9 +50,16 @@ async def call(session: Session, tool: str, arguments: dict[str, Any]) -> Any:
 
 
 async def call_for_all(
-    session: Session, tool: str, arguments: dict[str, Any]
+    session: Session, tool: str, arguments: dict[str, Any], *, can_order: bool = False
 ) -> tuple[Any | None, str]:
-    """Return both the data and the text of an answer."""
+    """Return both the data and the text of an answer.
+
+    NotOrdered means that Saarthi may not do this, so Zepto was not asked.
+    """
+    is_preview = arguments.get("confirmOrder") is False
+    if tool not in ALLOWED_TOOLS or (tool == PAYMENT_TOOL and not is_preview and not can_order):
+        logger.error("Saarthi may not use this tool of Zepto now, so nothing was sent")
+        raise NotOrdered
     result = await session.call_tool(tool, arguments)
     if result.is_error:
         raise ToolRefused

@@ -8,10 +8,9 @@ from collections import Counter
 from typing import Any
 
 from saarthi.shops.base import CartPrice, Line, ShopUnavailable
-from saarthi.shops.zepto_calls import Session, call, call_for_all, is_count, is_id
+from saarthi.shops.zepto_calls import PAYMENT_TOOL, Session, call, call_for_all, is_count, is_id
 
 DEVICE_ID = "local-mcp-client"  # only a name; Zepto finds the cart by the account
-PAYMENT_TOOL = "create_online_payment_order"
 
 NO_CLEAR_TOTAL = "Zepto did not give a clear total."
 NOT_TOGETHER = "Zepto gives no total for these items. Maybe it cannot deliver them together."
@@ -116,13 +115,15 @@ async def read_price(session: Session, lines: list[Line], address_id: str) -> Ca
     return _check_preview(await call(session, PAYMENT_TOOL, arguments), lines, address_id)
 
 
-async def create_order(session: Session, address_id: str) -> tuple[Any | None, str]:
+async def create_order(
+    session: Session, address_id: str, *, can_order: bool
+) -> tuple[Any | None, str]:
     """Order what is in the cart, and return the data and the text of the answer.
 
     This is the only code that orders from Zepto. Only ZeptoShop.place_order() may use it.
     """
     arguments = _payment(address_id) | {"confirmOrder": True}
-    return await call_for_all(session, PAYMENT_TOOL, arguments)
+    return await call_for_all(session, PAYMENT_TOOL, arguments, can_order=can_order)
 
 
 def _payment(address_id: str) -> dict[str, Any]:

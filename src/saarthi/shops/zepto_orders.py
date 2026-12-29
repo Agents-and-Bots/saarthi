@@ -42,11 +42,12 @@ NEAR = timedelta(hours=1)
 ORDERS_ON_A_PAGE = 10
 MAX_PAGES = 3
 
-# The tool's description names the first three. "PENDING" is a guess.
+# The tool's description names the first three. "EXPIRED" and "PENDING" are guesses.
 PAYMENT_STATES = {
     "SUCCESS": OrderState.PLACED,
     "FAILED": OrderState.PAYMENT_REFUSED,
     "CANCELLED": OrderState.PAYMENT_REFUSED,
+    "EXPIRED": OrderState.PAYMENT_REFUSED,
     "PENDING": OrderState.UNPAID,
 }
 # What get_order_detail says about an order that was paid.
@@ -60,8 +61,8 @@ _UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 _ID_IN_TEXT = re.compile(rf"(?i)\border\s*id\W{{0,10}}({_UUID})")
 _LINK_IN_TEXT = re.compile(r"https://[^\s<>()\[\]\"'`*]+")
 _STATUS_IN_TEXT = re.compile(r"(?im)^\W*payment\s+status\W*:\W*([a-z_]+)\W*$")
-# Not the general names "link" and "url", which can also belong to a picture or a help page.
 _LINK_NAMES = {"paymentlink", "paymenturl", "paymentlinkurl"}
+_GENERAL_NAMES = {"link", "url"}  # can also belong to a picture or a help page
 _MAX_LOGGED_FIELDS = 60
 
 # Saarthi asks about an order every minute, so each problem is only logged once.
@@ -108,9 +109,16 @@ def _find_link(data: Any, text: str) -> str | None:
     fields = [(simple_name(name), value) for name, value in list_fields(data)]
     found = {value for name, value in fields if name in _LINK_NAMES and is_safe_link(value)}
     if not found:
-        in_text = {link.rstrip(".,;:!") for link in _LINK_IN_TEXT.findall(text)}
-        found = {link for link in in_text if is_safe_link(link)}
+        in_text = {_clean_link(link) for link in _LINK_IN_TEXT.findall(text)}
+        # The text can repeat the data, and there the name says that a link is for something else.
+        names = {*_LINK_NAMES, *_GENERAL_NAMES}
+        others = {_clean_link(v) for name, v in fields if _is_text(v) and name not in names}
+        found = {link for link in in_text - others if is_safe_link(link)}
     return _only_one(found)
+
+
+def _clean_link(link: str) -> str:
+    return link.strip().rstrip(".,;:!")
 
 
 def _only_one(found: set[Any]) -> Any | None:
@@ -154,10 +162,11 @@ async def find_saved_order(session: Session, order: SavedOrder) -> ShopOrder:
         state = _read_state(detail, order_id)
         # Something that was delivered was also paid, whatever the payment status is called.
         if payment != OrderState.PLACED and state != OrderState.DELIVERED:
-            return ShopOrder(payment, order_id)
+            is_cancelled = state == OrderState.CANCELLED
+            return ShopOrder(OrderState.PAYMENT_REFUSED if is_cancelled else payment, order_id)
         if detail.get("grandTotalAmount") != order.total_paise:
             _log_once(order_id, "A Zepto order has another total than the saved one")
-            return ShopOrder(OrderState.UNKNOWN, order_id)
+            return ShopOrder(OrderState.OTHER_TOTAL, order_id)
     refunds = {} if state == OrderState.CANCELLED else _read_refunds(detail, order, order_id)
     return ShopOrder(state, order_id, refunds=refunds)
 

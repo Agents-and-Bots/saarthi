@@ -54,6 +54,12 @@ AMOUNTS_FROM_CODE = (
     "I am not sure about the amounts in my answer, so here is exactly what I have saved."
 )
 
+HOW_TO_ORDER = (
+    "- Order: only the buyer can tap Place order or Cancel under the cart, and then pays the shop."
+)
+HOW_TO_CANCEL = (
+    "- Close the open list without an order: only the buyer can tap Cancel under the cart."
+)
 HOW_TO = Section(
     Line("What people can do. Saarthi cannot do these things for them in an answer:"),
     [
@@ -62,8 +68,6 @@ HOW_TO = Section(
             'Add an item: write or say it, for example "add 2 packets coffee" or "shampoo for me".',
             'Remove an item: write "remove the milk".',
             'Say who an item is for: write "the bread is mine", or tap Not mine under the list.',
-            "Order: only the buyer can tap Place order or Cancel under the cart, and then pays the "
-            "shop.",
             "Change the buyer: any flatmate taps Change buyer under the cart or under /buyer.",
             "Approve or correct a split: any flatmate taps Approve or Change under it. /balance "
             "shows it again.",
@@ -113,6 +117,14 @@ CANNOT_FOR_COOK = Section(
         Line("- Remember earlier questions. Every message must say what it is about."),
     ],
 )
+TEST_MODE = (
+    "Test mode: ordering is switched off, so nobody can order with Saarthi now. It only fills a "
+    "real {shop} cart and shows the real total. There is no button Place order."
+)
+STOP_ONLY = (
+    "was not paid. The buyer can tap Stop, but not Try again, because ordering is switched off"
+)
+PAID_OTHERWISE = "was paid, but the shop shows another total, so Saarthi cannot split it"
 ORDER_STATES = {
     OrderStage.PAYMENT_PENDING: "waits for the buyer's payment",
     OrderStage.NEEDS_CHECKING: "the shop gave no clear answer, so Saarthi keeps asking it",
@@ -148,29 +160,35 @@ async def collect_facts(
     repo = HouseholdRepository(session)
     grocery_list = await GroceryList.load(session, household, asker)
     staples = await repo.list_staples(household.id)
-    for_people = await _describe_all_money(session, household, grocery_list, str)
+    for_people = await _describe_all_money(session, household, grocery_list, shop, str)
     balances = await describe_money(session, household)  # these say it if nobody owes anything
     sections = [
         await _describe_people(repo, household, asker),
         _describe_shop(shop),
         Section(Line("The buyer:"), _lines(await describe_buyer(session, household, shop, _write))),
         await _describe_accounts(session, household, shop),
-        *await _describe_all_money(session, household, grocery_list, _write),
+        *await _describe_all_money(session, household, grocery_list, shop, _write),
         *await _describe_goods(session, household),
         Section(Line("Regular items:"), _lines([describe_staple(one, _write) for one in staples])),
     ]
-    text = _join([*map(_shorten, sections), HOW_TO, CANNOT])
+    buttons = Line(HOW_TO_ORDER if shop.can_order else HOW_TO_CANCEL)
+    how_to = Section(HOW_TO.heading, [buttons, *HOW_TO.lines])
+    text = _join([*map(_shorten, sections), how_to, CANNOT])
     money = [one for one in for_people if one in balances or RUPEE in one.plain]
     return Facts(text, [_shorten(section) for section in money])
 
 
 async def _describe_all_money(
-    session: AsyncSession, household: Household, grocery_list: GroceryList, write: WriteName
+    session: AsyncSession,
+    household: Household,
+    grocery_list: GroceryList,
+    shop: Shop,
+    write: WriteName,
 ) -> list[Section]:
     items = [*grocery_list.items, *grocery_list.shown_extra_items]
     return [
         _describe_list(grocery_list.cart, items, write),
-        *await _describe_open_orders(session, household, write),
+        *await _describe_open_orders(session, household, shop, write),
         *await _describe_waiting_splits(session, household, write),
         *await describe_money(session, household, write),
         *await _describe_suggestion(session, household, write),
@@ -212,12 +230,18 @@ async def _collect_for_cook(
 
 async def _list_being_ordered(session: AsyncSession, household: Household) -> list[str]:
     orders, lines = OrderRepository(session), []
-    for cart in await CartRepository(session).list_unfinished(household.id):
-        tries = await orders.list_for_cart(cart.id) if cart.stage == CartStage.ORDERING else []
-        lines += [
-            f"- {_write(i.name)}" for i in (await orders.list_items(tries[-1].id) if tries else [])
-        ]
+    for order in await _find_open_orders(session, household):
+        lines += [f"- {_write(item.name)}" for item in await orders.list_items(order.id)]
     return list(dict.fromkeys(lines))
+
+
+async def _find_open_orders(session: AsyncSession, household: Household) -> list[Order]:
+    """Return the newest try of each cart that is being ordered, if its end can still come."""
+    newest = []
+    for cart in await CartRepository(session).list_unfinished(household.id):
+        if cart.stage == CartStage.ORDERING:
+            newest += (await OrderRepository(session).list_for_cart(cart.id))[-1:]
+    return [one for one in newest if one.is_watched or not one.is_paid_otherwise]
 
 
 def _join(sections: list[Section]) -> str:
@@ -259,7 +283,7 @@ async def _describe_people(
 
 
 def _describe_shop(shop: Shop) -> Section:
-    can_order = "Saarthi can order there." if shop.can_order else "Saarthi cannot order there yet."
+    can_order = "Saarthi can order there." if shop.can_order else TEST_MODE.format(shop=shop.name)
     lines = [Line(can_order)] + ([Line(f"{shop.warning}.")] if shop.warning else [])
     if shop.can_order:
         how = "Only the buyer can order, with the button Place order. Then the buyer pays the shop."
@@ -328,22 +352,16 @@ def _describe_wish(item: CartItem, write: WriteName) -> str:
 
 
 async def _describe_open_orders(
-    session: AsyncSession, household: Household, write: WriteName
+    session: AsyncSession, household: Household, shop: Shop, write: WriteName
 ) -> list[Section]:
     """Describe the orders that the shop has not confirmed. Payment links are not for the model."""
-    orders = OrderRepository(session)
     lines = []
-    for cart in await CartRepository(session).list_unfinished(household.id):
-        tries = await orders.list_for_cart(cart.id) if cart.stage == CartStage.ORDERING else []
-        if tries and tries[-1].stage in ORDER_STATES:
-            items = await orders.list_items(tries[-1].id)
-            names = [write(item.name) for item in items]
-            lines.append(
-                Line(
-                    f"- {_name_order(tries[-1], write)}: {ORDER_STATES[tries[-1].stage]}. Items: "
-                    f"{', '.join(names)}"
-                )
-            )
+    for order in await _find_open_orders(session, household):
+        if order.stage in ORDER_STATES:
+            items = await OrderRepository(session).list_items(order.id)
+            names = ", ".join(write(item.name) for item in items)
+            state = _describe_state(order, shop)
+            lines.append(Line(f"- {_name_order(order, write)}: {state}. Items: {names}"))
     return (
         [
             Section(
@@ -356,6 +374,14 @@ async def _describe_open_orders(
         if lines
         else []
     )
+
+
+def _describe_state(order: Order, shop: Shop) -> str:
+    if order.is_paid_otherwise:
+        return PAID_OTHERWISE
+    if order.stage == OrderStage.PAYMENT_FAILED and not shop.can_order:
+        return STOP_ONLY
+    return ORDER_STATES[order.stage]
 
 
 async def _describe_waiting_splits(

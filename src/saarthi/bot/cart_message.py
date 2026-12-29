@@ -18,6 +18,7 @@ from saarthi.pricing.choosing import MAX_PACKS, Problem
 from saarthi.pricing.reprice import CartView
 from saarthi.shops import Shop
 
+TEST_MODE = "Test mode: this is a real {shop} cart, but ordering is switched off."
 QUESTION = "Does anyone want to add something?"
 # If the cart needs more than one message, product names are first made shorter.
 PRODUCT_NAME_LENGTHS = (50, 25, 12)
@@ -28,7 +29,8 @@ def write_cart(view: CartView, shop: Shop) -> list[Draft]:
     tries = [write_drafts(_sections(view, shop, length)) for length in PRODUCT_NAME_LENGTHS]
     drafts = next((drafts for drafts in tries if len(drafts) == 1), tries[0])
     # At the end, so that the buttons are always under the last message.
-    can_order = any(item.packs for item in view.items) and not _has_price_problem(view)
+    has_products = any(item.packs for item in view.items)
+    can_order = shop.can_order and has_products and not _has_price_problem(view)
     drafts[-1].buttons += cart_buttons(view.cart, can_order)
     return drafts
 
@@ -55,7 +57,10 @@ def _sections(view: CartView, shop: Shop, name_length: int) -> list[Section]:
         sections.append(_fees(view.cart))
     if _has_price_problem(view):
         sections.append(Section(_price_problem(view, shop)))
-    return [*sections, *_other_items(view, ready, found), Section(Line(_ending(view)))]
+    sections += _other_items(view, ready, found)
+    if not shop.can_order:
+        sections.append(Section(Line(TEST_MODE.format(shop=shop.name))))
+    return [*sections, Section(Line(_ending(view)))]
 
 
 def _ending(view: CartView) -> str:

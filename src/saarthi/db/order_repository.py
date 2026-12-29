@@ -160,15 +160,19 @@ class OrderRepository:
 
         Only orders that were open at the same time count. Buying milk again next week is normal.
         The group must already know the other order. So of two orders, only the one that is posted
-        last has a warning, whatever happened to them in the meantime.
+        last has a warning, whatever happened to them in the meantime. An order that was paid with
+        another total counts too.
         """
+        is_known = or_(
+            and_(Order.stage.in_(AT_THE_SHOP), Order.is_split_posted),
+            and_(Order.stage.not_in((*AT_THE_SHOP, OrderStage.CANCELLED)), Order.is_posted),
+        )
         others = await self.session.scalars(
             select(Order).where(
                 Order.household_id == order.household_id,
                 Order.id != order.id,
-                Order.stage.in_(AT_THE_SHOP),
-                Order.is_split_posted,
-                Order.placed_at > order.created_at,
+                is_known,
+                Order.placed_at > order.created_at,  # empty if it was not paid
             )
         )
         bought = {_key(item) for other in others for item in await self.list_items(other.id)}

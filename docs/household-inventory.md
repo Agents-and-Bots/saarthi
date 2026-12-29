@@ -70,11 +70,13 @@ Saarthi checks both shops at the same time, using **this week's buyer's accounts
 - **Preferred brands:** a preferred brand is chosen first, if it is in stock and matches.
 - **Not available:** if nothing matches or there is not enough stock, the cart says so and the rest continues.
 - **Nothing hidden:** the cart shows every product it charges for, with the number of packs and the price.
-- **Fair price comparison:** prices are compared per kg or litre, so a small pack does not look cheaper than it is.
+- **Fair price comparison:** prices are compared per kg or litre, so a small pack does not look cheaper than it is. If the two shops sell different pack sizes, the cart says so.
 - **Coupons:** available coupons are included.
 - **Real total:** Saarthi compares the final amount to pay, including delivery, handling and small-cart fees.
 
-**First version:** only Zepto is used, so there is no comparison yet. Swiggy Instamart will be added later.
+**Which shop is chosen:** first the shop that has more of the requested items, and then the one with the lower amount to pay. See [Comparing the two shops](architecture.md#comparing-the-two-shops).
+
+**For now:** Swiggy does not let Saarthi in yet, so only Zepto can be used with real prices.
 
 If the buyer has connected only one shop, Saarthi uses that shop and tells the group that no comparison was possible.
 

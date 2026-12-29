@@ -6,6 +6,7 @@
             payment_pending -> payment_failed   then the buyer can open the cart again, or stop.
                                                 also if the shop was not even asked to order
             payment_failed  -> placed           if the payment only arrived late
+            payment_failed  -> needs_checking   if it was paid late, but with another total
 
 "Placed" is saved in one step with the stock and with the people who share the costs. Then the
 split waits for a flatmate's approval, and until then no other cart can be ordered. A cancelled
@@ -81,6 +82,7 @@ logger = logging.getLogger(__name__)
 PAYMENT_TIME = timedelta(minutes=15)
 DELIVERY_TIME = timedelta(days=2)  # after this, one more look is enough
 REFUND_TIME = timedelta(days=14)  # the same for an order that was delivered
+OTHER_TOTAL_TIME = timedelta(days=7)  # how long Saarthi asks about an order that was paid otherwise
 TIME_BETWEEN_REFUND_CHECKS = timedelta(hours=1)
 PLACE_SECONDS = 150  # longer than all time limits inside a shop, which know what was asked
 FIND_SECONDS = 30
@@ -350,7 +352,7 @@ async def check_earlier_orders(shop: Shop, cart_id: int) -> list[ListNews | None
         orders = await OrderRepository(session).list_for_cart(cart_id)
     list_news = []
     for order in orders:
-        if order.may_still_be_paid:
+        if order.may_still_be_paid or order.is_paid_otherwise:
             answer = await _find(await _with_account(shop, order), order)
             list_news.append(await _save_answer(order.id, answer))
             if not _is_clear(answer):
@@ -447,7 +449,7 @@ def _are_amounts(refunds: Any) -> bool:
 
 
 def _is_clear(answer: ShopOrder | None) -> bool:
-    unclear = (OrderState.UNKNOWN, OrderState.PAYMENT_UNCLEAR)
+    unclear = (OrderState.UNKNOWN, OrderState.PAYMENT_UNCLEAR, OrderState.OTHER_TOTAL)
     return answer is not None and answer.state not in unclear
 
 
@@ -457,18 +459,30 @@ async def _save_answer(order_id: int, answer: ShopOrder | None) -> ListNews | No
         order = await session.get(Order, order_id)
         old_stage = order.stage
         stage = _next_stage(order, answer.state if answer else None)
+        if stage == OrderStage.NEEDS_CHECKING and old_stage == OrderStage.PAYMENT_FAILED:
+            tries = await OrderRepository(session).list_for_cart(order.cart_id)
+            if any(one.stage in IN_PAYMENT for one in tries):
+                stage = old_stage  # the database allows only one such order of a cart
         link = _safe_link(answer.payment_link) if answer else None
         can_pay_now = stage == OrderStage.PAYMENT_PENDING and link and not order.payment_link
-        has_news = stage != old_stage or can_pay_now
+        has_other_total = answer is not None and answer.state == OrderState.OTHER_TOTAL
+        is_known = has_other_total and order.is_paid_otherwise
+        has_changed = stage != old_stage or (has_other_total and not is_known)
         values: dict[str, Any] = {
             "stage": stage,
             "payment_link": order.payment_link or link,  # never a second link for one order
             "shop_order_id": order.shop_order_id or (answer.shop_order_id if answer else None),
-            "is_posted": order.is_posted and not has_news,
         }
-        if stage in (*AT_THE_SHOP, OrderStage.CANCELLED):
+        if has_other_total or old_stage in AT_THE_SHOP:
             values["placed_at"] = order.placed_at or clock.now()
+        elif stage in (*AT_THE_SHOP, OrderStage.CANCELLED):
+            values["placed_at"] = clock.now()
+        elif _is_clear(answer):
+            values["placed_at"] = None  # so it was not paid with another total either
         values["is_watched"] = _must_ask_again(order, stage, answer, values.get("placed_at"))
+        stops_asking = has_other_total and order.is_watched and not values["is_watched"]
+        has_news = (has_changed and not is_known) or can_pay_now or stops_asking
+        values["is_posted"] = order.is_posted and not has_news
         if stage == OrderStage.DELIVERED:  # only a refund can still come, and it has time
             values["ask_again_at"] = clock.now() + TIME_BETWEEN_REFUND_CHECKS
         result = await session.execute(
@@ -477,7 +491,7 @@ async def _save_answer(order_id: int, answer: ShopOrder | None) -> ListNews | No
         if result.rowcount != 1:
             return None
         await session.refresh(order)
-        news = await _follow_up(session, order, old_stage) if stage != old_stage else None
+        news = await _follow_up(session, order, old_stage) if has_changed else None
         if answer and answer.refunds and stage in AT_THE_SHOP:
             await splits.record_refunds(session, order, answer.refunds)
         return news
@@ -494,6 +508,8 @@ def _next_stage(order: Order, state: OrderState | None) -> str:
         return OrderStage.PLACED  # the next check sees that it is already delivered
     if state == OrderState.CANCELLED:
         return OrderStage.CANCELLED  # it was placed and cancelled since the last check
+    if state == OrderState.OTHER_TOTAL:
+        return OrderStage.NEEDS_CHECKING
     has_failed = state in (OrderState.FAILED, OrderState.PAYMENT_REFUSED)
     if has_failed or order.stage == OrderStage.PAYMENT_FAILED:
         return OrderStage.PAYMENT_FAILED
@@ -519,6 +535,8 @@ def _must_ask_again(
     It stops after a time, but only with a clear answer that came after that time. So a long break
     never hides the end of an order.
     """
+    if answer is not None and answer.state == OrderState.OTHER_TOTAL:
+        return clock.now() - order.created_at < OTHER_TOTAL_TIME
     if stage in IN_PAYMENT:
         return True
     if stage == OrderStage.PLACED:
@@ -571,7 +589,7 @@ async def _finish_ordered_cart(session: AsyncSession, order: Order) -> ListNews 
     """
     cart = await session.get(Cart, order.cart_id)
     tries = await OrderRepository(session).list_for_cart(cart.id)
-    if any(one.stage in IN_PAYMENT for one in tries):
+    if any(one.stage in IN_PAYMENT and not one.is_paid_otherwise for one in tries):
         return None
     bought = [one for one in tries if one.stage in AT_THE_SHOP]
     stages = {CartStage.ORDERING, *LIST_STAGES}
@@ -582,6 +600,7 @@ async def _finish_ordered_cart(session: AsyncSession, order: Order) -> ListNews 
         return None
     cart.stage = CartStage.ORDERED
     repo = OrderRepository(session)
+    bought += [one for one in tries if one.is_paid_otherwise]
     items = [item for one in bought for item in await repo.list_items(one.id)]
     return await _move_rest(session, cart, items)
 

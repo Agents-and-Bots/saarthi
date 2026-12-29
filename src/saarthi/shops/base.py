@@ -130,6 +130,7 @@ class OrderState(StrEnum):
     FAILED = "failed"  # it was never placed, and cannot be paid any more
     PAYMENT_REFUSED = "payment refused"  # but the buyer may pay again with the same link
     PAYMENT_UNCLEAR = "payment unclear"  # the shop has the order, but its status is not known here
+    OTHER_TOTAL = "other total"  # it was paid, but costs something else than the saved order
     PLACED = "placed"
     DELIVERED = "delivered"
     CANCELLED = "cancelled"  # by the shop, after it was placed
@@ -171,7 +172,7 @@ class Shop(Protocol):
     key: str  # its name in the database
     name: str
     warning: str  # shown in every cart, or empty
-    can_order: bool  # if False, the last two methods do not exist
+    can_order: bool  # if False, nothing may be ordered, but find_order() can still be used
     max_extra_tries: int  # how often price_cart() may be asked to find an item that saves a fee
 
     async def start_sign_in(self) -> SignIn:

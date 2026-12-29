@@ -71,7 +71,6 @@ class ZeptoShop:
     key = "zepto"
     name = "Zepto"
     warning = ""
-    can_order = True
     max_extra_tries = 2  # each one fills the buyer's real cart for a moment
 
     def __init__(
@@ -79,7 +78,10 @@ class ZeptoShop:
         account: Account | None = None,
         connect: Connect = connect_to_zepto,
         cart_lock: asyncio.Lock | None = None,
+        *,
+        can_order: bool = False,
     ) -> None:
+        self.can_order = can_order  # real orders cost real money, so they must be switched on
         self._account = account
         self._connect = connect
         # Two flats can use the same account, and Zepto keeps only one cart for it. So only one
@@ -87,7 +89,7 @@ class ZeptoShop:
         self._cart_lock = cart_lock or asyncio.Lock()
 
     def for_account(self, account: Account | None) -> "ZeptoShop":
-        return ZeptoShop(account, self._connect, self._cart_lock)
+        return ZeptoShop(account, self._connect, self._cart_lock, can_order=self.can_order)
 
     # --- Accounts ---
 
@@ -194,6 +196,8 @@ class ZeptoShop:
         Zepto accepts no reference from us. After it was asked, every problem means that the order
         may exist. A problem with the cart or the connection after its answer changes nothing.
         """
+        if not self.can_order:
+            raise NotOrdered
         is_asked, answer = False, None
         try:
             async with self._filled_cart(lines) as cart:
@@ -201,7 +205,9 @@ class ZeptoShop:
                     raise ShopUnavailable
                 _allow(cart.time_limit, ORDER_SECONDS)
                 is_asked = True
-                data, text = await zepto_cart.create_order(cart.session, self._require_address())
+                data, text = await zepto_cart.create_order(
+                    cart.session, self._require_address(), can_order=self.can_order
+                )
                 answer = read_new_order(data, text, price.total_paise)
         except Exception:
             if not is_asked:

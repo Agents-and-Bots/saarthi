@@ -35,6 +35,7 @@ class SmallShop:
     key = "practice"
     name = "Small shop"
     warning = ""
+    can_order = True
     max_extra_tries = 6
 
     def __init__(self, products: list[Product], fee: int | None = 35, limit: int = 450) -> None:

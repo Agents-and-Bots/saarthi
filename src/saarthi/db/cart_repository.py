@@ -119,6 +119,7 @@ class CartRepository:
             .where(
                 Order.household_id == household_id,
                 Order.stage.in_(IN_PAYMENT),
+                Order.is_watched,
                 OrderItem.owner_member_id == owner_id,
             )
         )

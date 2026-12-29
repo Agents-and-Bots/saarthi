@@ -13,11 +13,13 @@ from saarthi.db.models import (
     LedgerEntry,
     Member,
     Order,
+    OrderStage,
     PaymentStatus,
     SavingsEntry,
     Settlement,
     SettlementPayment,
 )
+from saarthi.db.order_repository import AT_THE_SHOP
 
 NOT_FINISHED = (PaymentStatus.OPEN, PaymentStatus.MARKED_PAID)
 
@@ -77,7 +79,10 @@ class MoneyRepository:
         """Return the newest orders that were placed, also if the shop cancelled them later."""
         orders = await self.session.scalars(
             select(Order)
-            .where(Order.household_id == household_id, Order.placed_at.is_not(None))
+            .where(
+                Order.household_id == household_id,
+                Order.stage.in_((*AT_THE_SHOP, OrderStage.CANCELLED)),
+            )
             .order_by(Order.placed_at.desc(), Order.id.desc())
             .limit(count)
         )

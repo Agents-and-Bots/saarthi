@@ -144,7 +144,7 @@ A flatmate without a connected shop account can still order and share costs, but
 
 | Type of saving | How it is calculated |
 | :--- | :--- |
-| **Cheaper shop and coupons** | The more expensive shop's total minus the chosen shop's total, for the same items and including fees |
+| **Cheaper shop and coupons** | The more expensive shop's total minus the chosen shop's total, for the same items and amounts, and including fees |
 | **Repeat purchases avoided** | The estimated price of recently bought items that were removed after the check |
 | **Fees avoided** | The fees removed by adding a useful item. The price of that item is shown separately. |
 

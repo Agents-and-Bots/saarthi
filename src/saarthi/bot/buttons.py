@@ -175,12 +175,12 @@ def new_buyer_buttons(flatmates: list[Member]) -> InlineKeyboardMarkup:
     )
 
 
-def cart_buttons(cart: Cart, has_products: bool) -> list[InlineKeyboardButton]:
+def cart_buttons(cart: Cart, can_order: bool) -> list[InlineKeyboardButton]:
     """The buttons at the end of a cart. An old cart has an old version, so its buttons stop."""
     which = f"{cart.id}:{cart.version}"
     place = InlineKeyboardButton("Place order", callback_data=f"cart:place:{which}")
     cancel = InlineKeyboardButton("Cancel", callback_data=f"cart:cancel:{which}")
-    return [*([place] if has_products else []), change_buyer_button(), cancel]
+    return [*([place] if can_order else []), change_buyer_button(), cancel]
 
 
 def empty_cart_button(cart: Cart, shop_name: str) -> InlineKeyboardButton:

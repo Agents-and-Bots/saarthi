@@ -10,7 +10,7 @@ from mcp.client.oauth import AuthorizationRequiredError, InMemoryOAuthStore
 
 from saarthi import clock
 from saarthi.bot.app import OLD_BUTTON, prepare
-from saarthi.db.models import Cart, Order, OrderItem, ShopAccount
+from saarthi.db.models import Cart, LedgerEntry, Order, OrderItem, ShopAccount
 from saarthi.shops import (
     Account,
     AddressMissing,
@@ -54,7 +54,7 @@ def fake() -> PretendZepto:
 
 
 def _shop(fake: PretendZepto, address: str | None = ADDRESS) -> ZeptoShop:
-    return ZeptoShop(Account(InMemoryOAuthStore(), address), fake.connect)
+    return ZeptoShop(Account(InMemoryOAuthStore(), address), fake.connect, can_order=True)
 
 
 # --- The price ---
@@ -517,7 +517,7 @@ async def test_delivery_proves_the_payment(fake: PretendZepto, time: Clock, paym
     saved = _saved(time, shop_order_id=ORDER_ID)
     assert (await _shop(fake).find_order(saved)).state == OrderState.DELIVERED
     order["grandTotalAmount"] += 1
-    assert (await _shop(fake).find_order(saved)).state == OrderState.UNKNOWN
+    assert (await _shop(fake).find_order(saved)).state == OrderState.OTHER_TOTAL
 
 
 @pytest.mark.parametrize("total", [252_64, 300_00, None, "25265"])
@@ -528,7 +528,7 @@ async def test_order_with_another_total(
     fake.payment = "SUCCESS"
     for _ in range(2):
         answer = await _shop(fake).find_order(_saved(time, shop_order_id=ORDER_ID))
-        assert answer.state == OrderState.UNKNOWN
+        assert answer.state == OrderState.OTHER_TOTAL
     assert caplog.text.count("another total") == 1
     assert str(total) not in caplog.text
 
@@ -654,7 +654,7 @@ async def test_refund_for_one_of_two_equal_names(fake: PretendZepto, time: Clock
 
 @pytest.fixture
 async def group(home: FakeTelegram, fake: PretendZepto) -> FakeTelegram:
-    home.app.bot_data["shop"] = ZeptoShop(connect=fake.connect)
+    home.app.bot_data["shop"] = ZeptoShop(connect=fake.connect, can_order=True)
     await connect_account(AMAN, shop="zepto", login="login", flat_address_id=ADDRESS)
     return home
 
@@ -787,9 +787,11 @@ async def test_paid_order_with_another_total_is_never_split(
     await group.tick()
     await group.tick()
     [text] = group.texts_since(count)
-    assert text.startswith("Aman, Zepto gave no clear answer")
-    assert "or showed another total" in text
+    assert text.startswith("Aman, Zepto says that the order for ₹252.65 was paid")
+    assert "it shows another total. So I cannot split it" in text
+    assert "Please do not order these items again" in text
     assert await _stages() == ["needs_checking"]
+    assert await rows(LedgerEntry) == []
 
 
 async def test_lost_answer_after_an_equal_order_that_is_saved(

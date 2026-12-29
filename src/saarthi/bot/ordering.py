@@ -41,8 +41,8 @@ logger = logging.getLogger(__name__)
 
 ONLY_BUYER = "Sorry, only {name} can do this. Any flatmate can tap Change buyer."
 CANNOT_ORDER = (
-    "Saarthi cannot order from {shop} yet, so nothing was ordered. "
-    "Please order this list yourself in the {shop} app."
+    "Test mode: ordering from {shop} is switched off, so nothing was ordered. "
+    "If you need these items, please order them yourself in the {shop} app."
 )
 NOTHING_FOUND = "The shop has none of these items, so there is nothing to order."
 FEES_UNKNOWN = "The shop did not tell its fees, so Saarthi cannot order this cart."
@@ -211,6 +211,8 @@ async def failed_order_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE
         person = next((buyer for buyer in allowed if buyer.telegram_user_id == user_id), None)
         if person is None:
             raise Refused(ONLY_BUYER.format(name=allowed[0].name))
+        if choice == "again" and not speaker.shop.can_order:
+            raise Refused(CANNOT_ORDER.format(shop=speaker.shop.name))
     if choice == "stop":
         async with get_session_factory().begin() as session:
             await orders.stop_order(session, order_id, by=person)
@@ -305,19 +307,21 @@ async def _post_split(speaker: Speaker, order: Order) -> bool:
     if not await speaker.post(drafts):
         return False
     warnings = []
-    if any(one.stage in IN_PAYMENT for one in tries):
+    if any(one.stage in IN_PAYMENT and not one.is_paid_otherwise for one in tries):
         warnings.append("this list is ordered now. Please do not pay the other link.")
     if paid_twice:
-        names = join_short(paid_twice, MAX_ITEMS_LENGTH)
-        warnings.append(
-            f"these items were paid twice: {names}. You can cancel one of the orders at the shop."
-        )
+        warnings.append(_warn_about_two_payments(paid_twice))
     if warnings and not order.is_split_posted:
         if not await speaker.tell(order.buyer, "\n".join(warnings)):
             return False
     async with get_session_factory().begin() as session:
         await OrderRepository(session).set_split_posted(order)
     return True
+
+
+def _warn_about_two_payments(names: list[str]) -> str:
+    items = join_short(names, MAX_ITEMS_LENGTH)
+    return f"these items were paid twice: {items}. You can cancel one of the orders at the shop."
 
 
 async def _post_refund(speaker: Speaker, order: Order) -> bool:
@@ -334,10 +338,16 @@ async def _post_stage(speaker: Speaker, order: Order) -> bool:
     async with get_session_factory()() as session:
         cart = await session.get(Cart, order.cart_id)
         tries = await OrderRepository(session).list_for_cart(order.cart_id)
+        paid_twice = await OrderRepository(session).list_bought_twice(order)
     text = _describe(order, speaker.shop.name)
     if order.stage == OrderStage.DELIVERED:
         return await speaker.announce(text)
     is_failed = order.stage == OrderStage.PAYMENT_FAILED
+    if order.is_paid_otherwise and order.is_watched:
+        if any(one.stage in IN_PAYMENT and one.id != order.id for one in tries):
+            text += "\nPlease do not pay the other link for these items."
+        if paid_twice:
+            text += f"\nAlso, {_warn_about_two_payments(paid_twice)}"
     can_retry = is_failed and cart.stage == CartStage.ORDERING and tries[-1].id == order.id
     needs_login = order.may_still_be_paid and await _has_expired_login(order)
     if needs_login:
@@ -354,14 +364,25 @@ async def _has_expired_login(order: Order) -> bool:
 def _describe(order: Order, shop: str) -> str:
     """Return the news about an order. Most of it is for the buyer, whose name comes before it."""
     total = format_rupees(order.total_paise)
+    if order.is_paid_otherwise and order.is_watched:
+        return (
+            f"{shop} says that the order for {total} was paid, but it shows another total. So I "
+            "cannot split it. Please do not order these items again, and look at the order in the "
+            f"{shop} app. I keep asking, and will tell you here if this changes."
+        )
+    if order.is_paid_otherwise:
+        return (
+            f"{shop} still shows another total for the order for {total}, so I have stopped "
+            f"asking. I did not split it. Please look in the {shop} app what it cost, and settle "
+            "it yourselves."
+        )
     match order.stage:
         case OrderStage.PAYMENT_PENDING:
             where = f"here: {order.payment_link}" if order.payment_link else f"in the {shop} app."
             return f"please pay {total} {where}\nI will say here when {shop} confirms the order."
         case OrderStage.NEEDS_CHECKING:
             return (
-                f"{shop} gave no clear answer about the order for {total}, or showed another "
-                "total. The order may exist, so "
+                f"{shop} gave no clear answer about the order for {total}. The order may exist, so "
                 f"please do not order these items again. Please look in the {shop} app if it is "
                 "there. I keep asking, and will tell you here."
             )
