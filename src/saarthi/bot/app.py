@@ -29,6 +29,7 @@ from saarthi.bot import (
     lists,
     ordering,
     requests,
+    reset,
     settling,
     splits,
 )
@@ -127,6 +128,7 @@ def add_handlers(app: Application) -> None:
         "leave": leaving.leave_command,
         "stock": lists.stock_command,
         "staples": lists.staples_command,
+        "reset": reset.reset_command,
     }
     for name, command in commands.items():
         app.add_handler(CommandHandler(name, command, in_group))
@@ -142,6 +144,7 @@ def add_handlers(app: Application) -> None:
     # Only the cook and people with an invite link have a private chat.
     app.add_handler(CommandHandler("start", cook.private_start, in_private))
     app.add_handler(CommandHandler("stock", lists.stock_command, in_private))
+    app.add_handler(CommandHandler("reset", reset.reset_command, in_private))
     anything_else = in_private & ~filters.StatusUpdate.ALL
     app.add_handler(MessageHandler(anything_else, cook.private_message))
 

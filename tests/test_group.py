@@ -75,7 +75,7 @@ async def test_refused_messages_about_the_admin_right(telegram: FakeTelegram) ->
 
 
 COMMANDS = ["/brands Amul", "/cook", "/connect", "/disconnect", "/buyer", "/balance", "/stock"]
-COMMANDS += ["/start", "/staples", "/staples add दूध", "/leave"]
+COMMANDS += ["/start", "/staples", "/staples add दूध", "/leave", "/reset"]
 
 
 @pytest.mark.parametrize("command", COMMANDS)

@@ -203,6 +203,7 @@ Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` 
 - Waiting is safe. While Saarthi waits for an answer, nothing is running. If Saarthi restarts, it continues from what is saved.
 - A message is saved completely or not at all. If something fails halfway, nothing changes.
 - Each request has a limit on how many tools it can use, so the agent cannot run forever.
+- **`/reset` starts again, for testing.** Any flatmate can send it in the group. Saarthi forgets the recent conversation of the group and of the cook's private chat, closes the open list in any stage and a list whose payment failed, and deletes news that Telegram still refuses. Household data, stock, orders and money do not change, and a cart whose order may exist is not touched. The closed list stays in the database as cancelled, so its old buttons can never change a new item. In the cook's private chat, `/reset` only forgets that conversation.
 - LangSmith, an online service that can record an agent's messages, stays switched off to protect the flat's privacy.
 
 ---
@@ -252,6 +253,7 @@ stateDiagram-v2
 ```
 
 - A cart closes 24 hours after it was opened if nobody places the order.
+- `/reset` closes the open list in every stage before the order: Collecting, Comparing, Open or Rechecking. After a failed payment, it closes the list like **Stop**. It does not contact the shop.
 - A button tap in Telegram never marks an order as paid. Only the shop's own answer does.
 - If the shop's answer is unclear, Saarthi looks for the order at the shop before doing anything else. It never repeats an order automatically.
 - Tapping **Place order** twice still creates only one order.

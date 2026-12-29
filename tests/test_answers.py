@@ -446,7 +446,7 @@ async def test_every_command_is_explained(home: FakeTelegram) -> None:
     facts = await _get_facts(home)
     handlers = [handler for group in home.app.handlers.values() for handler in group]
     commands = {c for h in handlers if isinstance(h, CommandHandler) for c in h.commands}
-    assert len(commands) == 10
+    assert len(commands) == 11
     assert [command for command in commands if f"- /{command} " not in facts] == []
 
 

@@ -67,6 +67,19 @@ class OrderRepository:
         """
         return await self._is_unpaid(Order.buyer_id == member_id)
 
+    async def list_unpaid(self, household_id: int) -> list[Order]:
+        """Return the flat's orders for which may_still_be_paid is true."""
+        orders = await self.session.scalars(
+            select(Order)
+            .where(
+                Order.household_id == household_id,
+                Order.stage.in_((*IN_PAYMENT, OrderStage.PAYMENT_FAILED)),
+                Order.is_watched,
+            )
+            .order_by(Order.id)
+        )
+        return list(orders)
+
     async def is_item_being_paid(self, owner_id: int) -> bool:
         """Check if a personal item of this person is in an order that may still be paid."""
         with_item = select(OrderItem.order_id).where(OrderItem.owner_member_id == owner_id)

@@ -100,6 +100,7 @@ class Life:
         self.known_orders: set[int] = set()
         self.known_splits: set[int] = set()
         self.changes_of_cook = 1
+        self.reset_carts: set[int] = set()  # closed by /reset, which does not list the items
         self.corrected: set[int] = set()  # items that were for someone else at some time
         self.kinds: list[tuple[int, Callable[[], Any]]] = [
             (20, self.ask),
@@ -122,6 +123,7 @@ class Life:
             (4, lambda: self.tap(self.random.choice(FLATMATES), "payment:missing:")),
             (4, lambda: self.home.tap(self.anyone(), "settle:now")),
             (3, lambda: self.home.write(self.anyone(), "/balance")),
+            (2, self.reset),
             (4, self.ask_a_question),
             (4, self.come_or_go),
             (5, self.suggest_a_cook),
@@ -160,6 +162,17 @@ class Life:
         elif said := self.home.heard_since(count, who):  # or Telegram is down, or a stop
             allowed = ("Please tap Join first", "Are you the cook?", "not confirmed yet")
             assert any(words in said[-1] for words in allowed)
+
+    async def reset(self) -> None:
+        told = {cart.id for cart in await rows(Cart) if self._is_closed_and_told(cart)}
+        try:
+            await self.home.write(self.anyone(), "/reset")
+        finally:  # it can be saved although it was stopped later
+            now = {cart.id for cart in await rows(Cart) if self._is_closed_and_told(cart)}
+            self.reset_carts |= now - told
+
+    def _is_closed_and_told(self, cart: Cart) -> bool:
+        return cart.stage == CartStage.CANCELLED and cart.is_posted
 
     async def suggest_a_cook(self) -> None:
         """Somebody sends the link, and one of the two cooks opens it."""
@@ -504,7 +517,7 @@ class Life:
             assert order.is_approval_posted == (order.split_approved_by_id is not None)
         for cart in await rows(Cart):
             assert cart.is_posted
-            if cart.stage == CartStage.CANCELLED:
+            if cart.stage == CartStage.CANCELLED and cart.id not in self.reset_carts:
                 closed = [text for text in texts if "Not ordered:" in text]
                 for item in self._wanted_in(cart):
                     assert any(item.name in text for text in closed)

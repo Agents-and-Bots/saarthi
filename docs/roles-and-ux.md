@@ -47,6 +47,7 @@ The admin and the buyer are also flatmates, so they can do everything a flatmate
 | Ask Saarthi something | Yes | Yes | Yes | Yes, but not about money |
 | Add the first cook and manage the regular items list | No | Yes | No | No |
 | Suggest a new cook, and approve or refuse one | Yes | Yes | Yes | No |
+| Start again with `/reset` | Yes | Yes | Yes | Only their private chat |
 
 *\*The cook can say that an item is for a certain flatmate. That person is tagged in the group and can correct it.*
 
@@ -63,6 +64,26 @@ If the admin is also this week's buyer, they have both sets of permissions.
 5. **Check the buyer order and regular items.** Saarthi shows who buys in which week, and a starter list of regular items that will not spoil.
 
 A flatmate without a connected shop account can still order and share costs, but cannot be the buyer. Saarthi skips their turn and tells the group.
+
+---
+
+## Starting Again With `/reset`
+
+This command is for testing. If a conversation went wrong, any flatmate sends `/reset` in the group. There is no confirmation button.
+
+| | What happens |
+| :--- | :--- |
+| **Cleared** | The recent conversation of the group and of the cook's private chat, the open list with its items and questions, a list whose payment failed, and news that Telegram still refuses |
+| **Kept** | Flatmates, the cook, the buyer, shop accounts, stock, regular items, every order, splits, savings and debts |
+
+> Reset done. I have forgotten our conversation and closed the open list. Flatmates, stock, past orders and money records are unchanged. What do you need?
+
+- If an order may still be paid, `/reset` does not change it. Saarthi names it in the answer and still follows it.
+- A split that waits for an approval still stops the next order. Saarthi says so in the answer.
+- Stock is kept, so Saarthi still asks about items that were bought recently.
+- If the cook had asked for something on the closed list, Saarthi asks them in the private chat to say again what is needed.
+- Buttons under older messages about the closed list do nothing any more.
+- If the cook sends `/reset` in the private chat, Saarthi only forgets that conversation. The list does not change.
 
 ---
 

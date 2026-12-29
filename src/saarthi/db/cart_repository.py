@@ -12,11 +12,13 @@ from saarthi.db.models import (
     CartItem,
     CartStage,
     InventoryItem,
+    Member,
     Order,
     OrderItem,
+    OrderStage,
     Request,
 )
-from saarthi.db.order_repository import IN_PAYMENT
+from saarthi.db.order_repository import IN_PAYMENT, OrderRepository
 
 CART_LIFETIME = timedelta(hours=24)
 
@@ -63,6 +65,29 @@ class CartRepository:
             )
         )
         return list(carts)
+
+    async def close_silently(self, household_id: int, by: Member) -> list[Cart]:
+        """Close the open list in any stage, and say nothing about it or about older closed lists.
+
+        A list whose payment failed is closed too, as with the button Stop. A cart whose order may
+        exist is not touched. The rows stay: a new item could get the ID of a deleted one, and then
+        an old button would change it.
+        """
+        closed = await self.list_closed_unposted(household_id)
+        for cart in await self.list_unfinished(household_id):
+            if cart.stage == CartStage.ORDERING and not await self._has_failed(cart):
+                continue
+            cart.stage = CartStage.CANCELLED
+            cart.closed_by_id = by.id
+            closed.append(cart)
+        for cart in closed:
+            cart.is_posted = True
+        await self.session.flush()
+        return closed
+
+    async def _has_failed(self, cart: Cart) -> bool:
+        tries = await OrderRepository(self.session).list_for_cart(cart.id)
+        return bool(tries) and tries[-1].stage == OrderStage.PAYMENT_FAILED
 
     async def find_unfinished(self, cart_id: int) -> Cart | None:
         """Return a cart that people can still change."""

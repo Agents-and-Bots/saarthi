@@ -37,6 +37,7 @@ class Action(StrEnum):
     SETTLE_NOW = "settle_now"
     ANSWER_PAYMENT = "answer_payment"  # answer_payment() checks that it is their own payment
     LEAVE = "leave"
+    RESET = "reset"  # forget the conversation and close the open list, for testing
     ORDER = "order"  # only a first check: code also checks that this is the buyer
 
 
@@ -60,6 +61,7 @@ _ALLOWED: dict[Action, set[Role]] = {
     Action.ANSWER_PAYMENT: {Role.FORMER_FLATMATE, Role.FLATMATE, Role.ADMIN},
     Action.SEE_MONEY: {Role.FORMER_FLATMATE, Role.FLATMATE, Role.ADMIN},
     Action.LEAVE: {Role.FLATMATE, Role.ADMIN},
+    Action.RESET: {Role.FLATMATE, Role.ADMIN},
     Action.ORDER: {Role.FLATMATE, Role.ADMIN},
 }
 
@@ -91,6 +93,7 @@ _REFUSALS: dict[Action, str] = {
     Action.CHECK_SPLIT: "Sorry, only flatmates can approve or change a split.",
     Action.SETTLE_NOW: "Sorry, only flatmates who have tapped Join can do this.",
     Action.LEAVE: "You are not a flatmate here, so you do not need to leave.",
+    Action.RESET: "Sorry, only flatmates who have tapped Join can reset the conversation.",
     Action.ORDER: "Sorry, only the buyer can do this.",
 }
 

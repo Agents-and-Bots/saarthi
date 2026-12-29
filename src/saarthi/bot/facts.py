@@ -84,6 +84,8 @@ HOW_TO = Section(
             "remove <name>.",
             "/brands Amul, Tata saves a flatmate's own preferred brands.",
             "/leave lets a flatmate leave the flat, after everything is approved and settled.",
+            "/reset lets a flatmate start again: Saarthi forgets the conversation and closes the "
+            "open list. Orders, stock and money stay.",
             "/cook makes a link that works once and for 24 hours. Forward it to the cook. They "
             "open it, and then ask for groceries in a private chat with Saarthi. The admin adds "
             "the first cook. Any flatmate can suggest a new one, and then all must approve.",
@@ -106,6 +108,7 @@ HOW_TO_FOR_COOK = Section(
         Line("- Answer if something that was bought recently was found or is still needed."),
         Line("- Ask what is on the list, what was ordered, and what is at home."),
         Line("- /stock shows what is at home or on the way. /start changes the language."),
+        Line("- /reset makes Saarthi forget the conversation in this chat. The list stays."),
     ],
 )
 CANNOT_FOR_COOK = Section(
