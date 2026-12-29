@@ -197,6 +197,7 @@ async def _start(
                 cart.buyer_id, comparison_shop
             )
         cart.stage = CartStage.COMPARING
+        cart.is_posted = False
         cart.forget_prices()
         cart.version += 1
     regular_items = []

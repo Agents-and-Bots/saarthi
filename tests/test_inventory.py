@@ -74,7 +74,7 @@ def test_peas_and_matar_are_the_same_item(name: str) -> None:
 
 
 def test_names_in_other_scripts_are_kept() -> None:
-    assert normalize_item_name(" चीनी! ") == "चीनी"
+    assert normalize_item_name(" मसाला! ") == "मसाला"
     assert normalize_item_name("நல்ல  எண்ணெய்") == "நல்ல எண்ணெய்"
     assert normalize_item_name("!!! 🥛") == ""
 

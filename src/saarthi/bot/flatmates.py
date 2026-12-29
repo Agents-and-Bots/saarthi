@@ -37,7 +37,7 @@ async def join_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             raise Refused(COOK_CANNOT_JOIN)
         role = await repo.find_role(household.id, user.id)
         flat_has_admin = await repo.find_admin(household.id) is not None
-    if role != Role.VISITOR and flat_has_admin:
+    if role not in (Role.VISITOR, Role.FORMER_FLATMATE) and flat_has_admin:
         await _answer_repeated_join(query, "You have already joined.")
         return
 
@@ -52,7 +52,7 @@ async def join_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
         await ask_again_if_open(session, household.id)
     is_admin = member.role == Role.ADMIN
-    if role != Role.VISITOR and not is_admin:
+    if role not in (Role.VISITOR, Role.FORMER_FLATMATE) and not is_admin:
         await _answer_repeated_join(
             query, "You have already joined. A Telegram group admin must join too."
         )

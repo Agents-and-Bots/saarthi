@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from saarthi.bot.access import require
+from saarthi.bot.access import NOT_SET_UP, Refused, require
 from saarthi.bot.buttons import paid_button, received_buttons
 from saarthi.bot.drafts import Line, Section, write_drafts
 from saarthi.bot.ordering import tell_news
@@ -38,7 +38,7 @@ from saarthi.db.order_repository import OrderRepository
 from saarthi.db.repository import HouseholdRepository
 from saarthi.leaving import describe_balance
 from saarthi.money import format_rupees
-from saarthi.permissions import Action
+from saarthi.permissions import Action, Role, refusal
 from saarthi.settling import Answer, answer_payment, settle_if_due, settle_now
 from saarthi.splits import show_again
 
@@ -143,10 +143,18 @@ def _describe_payment(payment: SettlementPayment, write_name: WriteName = str) -
 
 async def payment_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle "I paid", "Received" and "Not received"."""
+    user = update.effective_user
+    if user is None or user.is_bot:
+        return
     answer, payment_id = Answer(context.match.group(1)), int(context.match.group(2))
     async with get_session_factory().begin() as session:
-        household = await _require(session, update, Action.ANSWER_PAYMENT)
-        await answer_payment(session, household, payment_id, answer, update.effective_user.id)
+        repo = HouseholdRepository(session)
+        household = await repo.find_household(update.effective_chat.id)
+        if household is None:
+            raise Refused(NOT_SET_UP)
+        if await repo.find_member(household.id, user.id) is None:
+            raise Refused(refusal(Role.VISITOR, Action.ANSWER_PAYMENT))
+        await answer_payment(session, household, payment_id, answer, user.id)
     with continue_after_refusal():
         await answer_tap(update.callback_query, "Saved.")
     await replace_buttons(update.callback_query, buttons_without(update.callback_query, payment_id))
@@ -155,6 +163,9 @@ async def payment_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def settle_now_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Settle before Sunday, for example because someone wants to leave."""
+    user = update.effective_user
+    if user is None or user.is_bot:
+        return
     async with get_session_factory().begin() as session:
         household = await _require(session, update, Action.SETTLE_NOW)
         await settle_now(session, household)
@@ -176,6 +187,9 @@ async def _require(session: AsyncSession, update: Update, action: Action) -> Hou
 
 async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show who owes money, unfinished payments, the newest orders and the splits that wait."""
+    user = update.effective_user
+    if user is None or user.is_bot:
+        return
     async with get_session_factory().begin() as session:
         household = await _require(session, update, Action.SEE_MONEY)
         sections = await describe_money(session, household)

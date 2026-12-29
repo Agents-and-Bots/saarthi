@@ -386,14 +386,14 @@ async def test_question_to_the_cook_is_private(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "mustard oil")
     [question] = _heard(home, DIDI)
     assert "Is it still needed?" in question
-    assert home.all_texts_since(0)[0] == "Didi (cook) asked for: mustard oil."
-    assert "mustard oil (Didi: found it or still needed?)" in home.last_text
+    assert home.all_texts_since(0) == []  # unresolved cook conflict is not posted to group yet
     await home.tap(DEV, "recent:needed:1")
     assert "Sorry" in home.last_answer
     count = len(home.log)
     await home.tap_label(DIDI, "अब भी चाहिए")
     assert (await item_states())[0][1] == "needed"
     assert home.heard_since(count, DIDI) == []  # the button says it already
+    assert home.all_texts_since(0)[0] == "Didi (cook) asked for: mustard oil."
     assert home.last_text.startswith("Practice shop cart")
 
 
@@ -415,12 +415,22 @@ async def test_facts_for_the_cook_have_no_money_and_no_address(
     await ask_for(home, DEV, "bread", ownership="personal", owner="me", owner_words="mine")
     await home.write(DIDI, "what is there?")
     facts = home.sarvam.model.questions[-1][0].content.split("Facts about the flat:")[1]
-    for word in ("₹", "Rosegarden", "address in", "owes", "pays", "split", "saved", "http", "105"):
+    for word in (
+        "₹",
+        "Rosegarden",
+        "address in",
+        "owes",
+        "pays",
+        "split",
+        "saved",
+        "http",
+        "105",
+        "bread",
+    ):
         assert word.lower() not in facts.lower().replace(CANNOT_FOR_COOK.plain.lower(), ""), word
     for known in (
         'The sender is "Didi", the cook.',
         'This week\'s buyer is "Aman".',
-        '"bread": for "Dev", asked for by "Dev"',
         "Already ordered on 28 Dec",
         '"paneer"',
         "In stock.",

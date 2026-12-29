@@ -5,14 +5,14 @@ from zoneinfo import ZoneInfo
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from saarthi.bot.access import Refused, require
+from saarthi.bot.access import Refused, is_private, require
 from saarthi.bot.telegram_tools import WriteName
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Household, InventoryItem, RecurringStaple
 from saarthi.db.repository import HouseholdRepository
 from saarthi.domain.amounts import describe_packs
 from saarthi.domain.inventory import is_standard_name, normalize_item_name
-from saarthi.permissions import Action
+from saarthi.permissions import Action, Role
 
 EMPTY_STOCK = "There is no stock yet. Items appear here after an order."
 STAPLES_USAGE = "Please use: /staples, /staples add <name> or /staples remove <name>"
@@ -25,28 +25,44 @@ _STATUS_LABELS = {"on_the_way": "on the way", "in_stock": "in stock"}
 
 
 async def stock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if user is None or user.is_bot:
+        return
     async with get_session_factory().begin() as session:
         repo = HouseholdRepository(session)
-        household = await require(
-            repo, update.effective_chat.id, update.effective_user.id, Action.SEE_LISTS
+        household = await require(repo, update.effective_chat.id, user.id, Action.SEE_LISTS)
+        is_cook = is_private(update.effective_chat.id) or (
+            await repo.find_role(household.id, user.id) == Role.COOK
         )
-        stock = await describe_stock(repo, household)
+        stock = await describe_stock(repo, household, common_only=is_cook)
     sections = [_section(title, lines) for title, lines in stock.items()]
     await update.message.reply_text("\n\n".join(sections) or EMPTY_STOCK)
 
 
 async def describe_stock(
-    repo: HouseholdRepository, household: Household, write_name: WriteName = str
+    repo: HouseholdRepository,
+    household: Household,
+    write_name: WriteName = str,
+    *,
+    common_only: bool = False,
 ) -> dict[str, list[str]]:
     """Return a line for each item under "Common items:" and "Personal items:", if there are any."""
     stock = await repo.list_stock(household.id)
     timezone = ZoneInfo(household.timezone)
     common = [
-        _stock_line(item, None, timezone, write_name) for item, owner in stock if owner is None
+        _stock_line(item, None, timezone, write_name)
+        for item, owner in stock
+        if item.owner_member_id is None
     ]
-    personal = [
-        _stock_line(item, owner, timezone, write_name) for item, owner in stock if owner is not None
-    ]
+    personal = (
+        []
+        if common_only
+        else [
+            _stock_line(item, owner, timezone, write_name)
+            for item, owner in stock
+            if item.owner_member_id is not None
+        ]
+    )
     parts = {"Common items:": common, "Personal items:": personal}
     return {title: lines for title, lines in parts.items() if lines}
 
@@ -77,6 +93,9 @@ def _section(title: str, lines: list[str]) -> str:
 
 async def staples_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show the regular items, or let the admin add or remove one."""
+    user = update.effective_user
+    if user is None or user.is_bot:
+        return
     choice = context.args[0].lower() if context.args else "show"
     name = " ".join(context.args[1:])
     if choice == "show":
