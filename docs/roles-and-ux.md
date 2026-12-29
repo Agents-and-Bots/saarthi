@@ -10,6 +10,7 @@ Saarthi should make shared groceries easy for everyone. The flatmates and Saarth
 - **Any supported language:** everyone can type or send voice notes in the language they prefer.
 - **Short messages:** each cart or summary should fit on one phone screen.
 - **Buttons for simple answers:** common or personal, place order, change buyer, approve a split, I paid, received.
+- **Natural multi-turn follow-ups:** Saarthi remembers the active conversation in the group (and separately in the cook's private chat) until the order is confirmed, cancelled, or expires after 24 hours. You can name items in one message and follow up with *"yeah please order this for me"* in the next without repeating the whole list.
 - **One question for several items:** Saarthi does not send a separate message for each unclear item.
 - **Tag the right person:** when Saarthi needs an answer from one person, it tags them. Only that person's tap counts.
 - **Silent, unless it is needed:** Saarthi does not answer normal chat in the group. If someone tags it or replies to its message, it always answers. In the cook's private chat, it answers every message.
