@@ -113,13 +113,21 @@ This command is for testing. If a conversation went wrong, any flatmate sends `/
    > - **Personal, @Charu:** shampoo – ₹120
    > - **Fees:** ₹20
    >
-   > Does anyone want to add something? This week's buyer: **Aman**
+   > Does anyone want to add something? If not, the buyer can tap Place order now. This week's buyer: **Aman**
    >
    > `[Place order]` `[Change buyer]` `[Not mine]`
 
    If Swiggy Instamart fails or times out (including post-auth HTTP 403), the comparison line is replaced by one concise fallback notice — *"Swiggy Instamart didn't respond, so I've prepared the cart with Zepto."* — and checkout completes cleanly via Zepto MCP.
 
-   Saarthi accepts **Place order** only from the buyer and **Not mine** only from the person tagged. Any flatmate can tap **Change buyer** at any time.
+   Saarthi accepts **Place order** only from the buyer and **Not mine** only from the person tagged. Any flatmate can tap **Change buyer** at any time. Nobody has to wait for a certain time before the buyer taps.
+
+   If some items still wait for an answer or were not found, the cart says that they are not part of this order. If nothing can be ordered yet, there is no **Place order** button, and the cart says what helps:
+   > Nothing on this list can be ordered yet.
+   > Please say if milk is common or personal.
+   > I could not find amul gold, please ask for it with another name. This week's buyer: **Aman**
+
+   While ordering is switched off, the button is **Confirm order** instead of **Place order**. Only the buyer can tap it. It closes the list, and nothing is ordered or paid:
+   > Aman confirmed this list: bread, eggs, ₹150. Ordering is switched off, so nothing was ordered or paid.
 
 4. **Order placed (group):**
    > **Order placed. Aman paid ₹540.**

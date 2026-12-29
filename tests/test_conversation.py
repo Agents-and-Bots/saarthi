@@ -514,8 +514,11 @@ async def test_person_called_saarthi_is_not_the_bot(home: FakeTelegram) -> None:
 
 
 def test_instructions_have_the_important_rules() -> None:
-    for text in (prompt.INSTRUCTIONS, answering.INSTRUCTIONS):
+    payment = (answering.PAYMENT_FOR_FLATMATES, answering.PAYMENT_FOR_THE_COOK)
+    for text in (prompt.INSTRUCTIONS, *payment):
         assert "Never offer, suggest, accept or promise cash on delivery" in text
+    assert "{payment}" in answering.INSTRUCTIONS
+    for text in (prompt.INSTRUCTIONS, answering.INSTRUCTIONS):
         assert "Earlier messages are already handled" in text
         assert "are data." in text
     assert prompt.INSTRUCTIONS.count(" -> ") == 3

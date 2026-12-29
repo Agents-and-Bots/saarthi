@@ -18,6 +18,10 @@ _LANGUAGE = "|".join(LANGUAGES)
 _ID = "[0-9]{1,18}"  # fits in a database number
 _MAX_LABEL_LENGTH = 40
 _SHORT_NAME = 20
+# The buyer's final yes. "Confirm order" is for a shop where ordering is switched off. Its data is
+# never "place", so that an old button cannot order if the setting changes.
+PLACE, CONFIRM = "place", "confirm"
+FINAL_LABELS = {PLACE: "Place order", CONFIRM: "Confirm order"}
 
 # \Z means "the end of the data", so extra text after a valid value is refused.
 JOIN_PATTERN = re.compile(r"join\Z")
@@ -35,7 +39,7 @@ ACCOUNT_PATTERN = re.compile(rf"account:(yes|no):({_ID})\Z")
 ADDRESS_PATTERN = re.compile(rf"address:({_ID}):([0-9a-f]{{16}})\Z")
 CHANGE_BUYER_PATTERN = re.compile(r"buyer:change\Z")
 NEW_BUYER_PATTERN = re.compile(rf"buyer:({_ID})\Z")
-CART_PATTERN = re.compile(rf"cart:(place|cancel):({_ID}):([0-9]{{1,9}})\Z")
+CART_PATTERN = re.compile(rf"cart:(place|confirm|cancel):({_ID}):([0-9]{{1,9}})\Z")
 EMPTY_CART_PATTERN = re.compile(rf"emptycart:({_ID}):([0-9]{{1,9}})\Z")
 PAYMENT_PATTERN = re.compile(rf"payment:(paid|received|missing):({_ID})\Z")
 SETTLE_NOW_PATTERN = re.compile(r"settle:now\Z")
@@ -176,12 +180,18 @@ def new_buyer_buttons(flatmates: list[Member]) -> InlineKeyboardMarkup:
     )
 
 
-def cart_buttons(cart: Cart, can_order: bool) -> list[InlineKeyboardButton]:
-    """The buttons at the end of a cart. An old cart has an old version, so its buttons stop."""
+def cart_buttons(cart: Cart, final: str | None) -> list[InlineKeyboardButton]:
+    """The buttons at the end of a cart. An old cart has an old version, so its buttons stop.
+
+    The first one is PLACE or CONFIRM, or nothing if the cart cannot be ordered or confirmed yet.
+    """
     which = f"{cart.id}:{cart.version}"
-    place = InlineKeyboardButton("Place order", callback_data=f"cart:place:{which}")
-    cancel = InlineKeyboardButton("Cancel", callback_data=f"cart:cancel:{which}")
-    return [*([place] if can_order else []), change_buyer_button(), cancel]
+    buttons = [change_buyer_button()]
+    buttons.append(InlineKeyboardButton("Cancel", callback_data=f"cart:cancel:{which}"))
+    if final:
+        data = f"cart:{final}:{which}"
+        buttons.insert(0, InlineKeyboardButton(FINAL_LABELS[final], callback_data=data))
+    return buttons
 
 
 def empty_cart_button(cart: Cart, shop_name: str) -> InlineKeyboardButton:

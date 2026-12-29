@@ -1,6 +1,9 @@
 """Writes the priced cart. Everything that the total contains is shown."""
 
 from saarthi.bot.buttons import (
+    CONFIRM,
+    FINAL_LABELS,
+    PLACE,
     cart_buttons,
     empty_cart_button,
     not_mine_button,
@@ -9,9 +12,10 @@ from saarthi.bot.buttons import (
 )
 from saarthi.bot.drafts import Draft, Line, Section, write_drafts
 from saarthi.bot.list_message import describe_purchase, describe_question, is_or_was
+from saarthi.bot.telegram_tools import that_fit
 from saarthi.db.models import Cart, CartItem, Member, Ownership, RecentCheck
 from saarthi.domain.amounts import describe_amount
-from saarthi.grocery_list import is_ready
+from saarthi.grocery_list import is_ready, waits_for_recent_answer
 from saarthi.money import format_rupees
 from saarthi.permissions import Role
 from saarthi.pricing.choosing import MAX_PACKS, Problem
@@ -19,7 +23,20 @@ from saarthi.pricing.reprice import CartView
 from saarthi.shops import Shop
 
 TEST_MODE = "Test mode: this is a real {shop} cart, but ordering is switched off."
-QUESTION = "Does anyone want to add something?"
+QUESTION = "Does anyone want to add something? If not, the buyer can tap {button} now."
+NOT_INCLUDED = "Not part of this order yet: {names}."
+NOTHING_READY = "Nothing on this list can be ordered yet."
+# What people can do about items that are not ready, or that the shop does not have.
+SAY_WHOSE = "Please say if {names} {are} common or personal."
+SAY_IF_NEEDED = "Please check if {names} {are} still needed."
+WHAT_HELPS = {
+    Problem.NOT_FOUND: "I could not find {names}, please ask for {it} with another name.",
+    Problem.NOT_ENOUGH_STOCK: "The shop does not have enough {names}, please ask for less.",
+    Problem.TOO_LARGE: "The amount of {names} is too large, please ask for less.",
+}
+FEES_UNKNOWN = "{shop} did not tell its fees, so this cart cannot be ordered now."
+AFTER_PROBLEM = "When there is a total, the buyer can tap {button}."
+MAX_NAMES_LENGTH = 300  # for each sentence with names of items
 # If the cart needs more than one message, product names are first made shorter.
 PRODUCT_NAME_LENGTHS = (50, 25, 12)
 
@@ -29,15 +46,26 @@ def write_cart(view: CartView, shop: Shop) -> list[Draft]:
     tries = [write_drafts(_sections(view, shop, length)) for length in PRODUCT_NAME_LENGTHS]
     drafts = next((drafts for drafts in tries if len(drafts) == 1), tries[0])
     # At the end, so that the buttons are always under the last message.
-    has_products = any(item.packs for item in view.items)
-    can_order = shop.can_order and has_products and not _has_price_problem(view)
-    drafts[-1].buttons += cart_buttons(view.cart, can_order)
+    is_complete = bool(_found(view)) and _has_total(view)
+    drafts[-1].buttons += cart_buttons(view.cart, _final_button(shop) if is_complete else None)
     return drafts
+
+
+def _final_button(shop: Shop) -> str:
+    return PLACE if shop.can_order else CONFIRM
+
+
+def _found(view: CartView) -> list[CartItem]:
+    return [item for item in view.items if is_ready(item) and item.packs]
+
+
+def _has_total(view: CartView) -> bool:
+    return view.cart.total_paise is not None and not _has_price_problem(view)
 
 
 def _sections(view: CartView, shop: Shop, name_length: int) -> list[Section]:
     ready = [item for item in view.items if is_ready(item)]
-    found = [item for item in ready if item.packs]
+    found = _found(view)
     sections = [_title(view, shop, bool(found))]
 
     common = [item for item in found if item.ownership == Ownership.COMMON]
@@ -57,15 +85,59 @@ def _sections(view: CartView, shop: Shop, name_length: int) -> list[Section]:
         sections.append(_fees(view.cart))
     if _has_price_problem(view):
         sections.append(Section(_price_problem(view, shop)))
+    elif found and not _has_total(view):
+        line = Line(FEES_UNKNOWN.format(shop=shop.name), button=try_again_button())
+        sections.append(Section(line))
     sections += _other_items(view, ready, found)
     if not shop.can_order:
         sections.append(Section(Line(TEST_MODE.format(shop=shop.name))))
-    return [*sections, Section(Line(_ending(view)))]
+    return [*sections, _ending(view, shop)]
 
 
-def _ending(view: CartView) -> str:
+def _ending(view: CartView, shop: Shop) -> Section:
+    """Say what happens next: who can finish the list, or what must be answered or changed first."""
+    button = FINAL_LABELS[_final_button(shop)]
+    left_out = [item for item in view.items if not is_ready(item) or not item.packs]
+    if not _found(view):
+        lines = [NOTHING_READY, *_what_helps(view, left_out)]
+    elif not _has_total(view):
+        lines = [AFTER_PROBLEM.format(button=button)]
+    else:
+        names = _join_names(left_out)
+        lines = [NOT_INCLUDED.format(names=names)] if left_out else []
+        lines.append(QUESTION.format(button=button))
     whose = "This week's buyer" if view.is_this_weeks_buyer else "The buyer of this cart"
-    return f"{QUESTION} {whose}: {view.cart.buyer.name}"
+    lines[-1] += f" {whose}: {view.cart.buyer.name}"
+    return Section(Line(lines[0]), [Line(line) for line in lines[1:]])
+
+
+def _what_helps(view: CartView, items: list[CartItem]) -> list[str]:
+    """Return a sentence for each reason why items cannot be ordered yet."""
+    waiting = [item for item in items if not is_ready(item)]
+    by_sentence = {
+        SAY_IF_NEEDED: [item for item in waiting if waits_for_recent_answer(item)],
+        SAY_WHOSE: [item for item in waiting if not waits_for_recent_answer(item)],
+    }
+    for problem, sentence in WHAT_HELPS.items():
+        by_sentence[sentence] = [i for i in items if view.problems.get(i.id) == problem]
+    return [
+        sentence.format(
+            names=_join_names(affected),
+            are="is" if len({item.name for item in affected}) == 1 else "are",
+            it="it" if len({item.name for item in affected}) == 1 else "them",
+        )
+        for sentence, affected in by_sentence.items()
+        if affected
+    ]
+
+
+def _join_names(items: list[CartItem]) -> str:
+    """Return names such as "milk, eggs and bread", or "milk, eggs and 12 more"."""
+    names = list(dict.fromkeys(item.name for item in items))
+    shown = that_fit(names, MAX_NAMES_LENGTH)
+    if hidden := len(names) - len(shown):
+        shown.append(f"{hidden} more")
+    return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
 
 
 def _title(view: CartView, shop: Shop, has_products: bool) -> Section:

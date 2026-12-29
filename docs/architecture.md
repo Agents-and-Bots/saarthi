@@ -222,7 +222,7 @@ Every order passes the same checks, whether the cook or a flatmate started it. T
 2. **Recent-order check.** If an item was bought recently, ask the person to look again. Keep it only if they confirm it is needed.
 3. **Common or personal check.** Every item must be marked common or personal. If this is unclear, Saarthi asks.
 4. **Compare prices.** Get real totals from both shops, using the current buyer's accounts.
-5. **Open the cart in the group.** Ask whether anyone wants to add something. Added items go through steps 2 to 4.
+5. **Open the cart in the group.** Ask whether anyone wants to add something, and say what the buyer can tap. Added items go through steps 2 to 4. If nothing can be ordered yet, the cart says why and what helps.
 6. **Final yes.** Only the current buyer can place the order.
 7. **Check the price again.** If the total or an item changed, show the new cart and ask again.
 8. **Place the order and pay.** This happens in the buyer's shop account.
@@ -242,7 +242,7 @@ stateDiagram-v2
     Open --> Collecting: someone adds an item
     Open --> Comparing: the buyer changes
     Open --> Rechecking: the buyer says yes
-    Open --> Cancelled: the buyer cancels
+    Open --> Cancelled: the buyer cancels, or confirms while ordering is switched off
     Rechecking --> Open: price or stock changed
     Rechecking --> PaymentPending: price is the same
     PaymentPending --> Placed: the shop confirms the order
@@ -271,6 +271,7 @@ stateDiagram-v2
 
 - **Only for the buyer's own tap.** Code creates an order in one place, after the buyer has tapped **Place order**. The AI cannot start it.
 - **Switched off by default.** Real orders need the setting `REAL_ORDERS=true`. Without it, Saarthi fills a real cart and shows the real total, but has no **Place order** button. The code that talks to the shop also refuses to order.
+- **Confirm order while ordering is switched off.** If the cart has a total, the buyer can tap **Confirm order** instead. This only closes the list: Saarthi tells the group what was confirmed, and that nothing was ordered or paid. It saves no order, stock, split or savings. Items that wait for an answer or were not found move to a new list. This button never orders, also not if ordering is switched on later.
 - **Never cash on delivery, at any shop.** The agent's instructions forbid it, and the model has no payment tool. Code only allows the shop tools on a short list, and the one for cash orders is not on it.
 - **Only with the online payment link.** Saarthi also never uses Zepto Cash, UPI Reserve Pay or a tip.
 - **The real total.** Saarthi puts the items in the cart that Zepto keeps for connected programs, asks for the preview, and empties the cart again. If Zepto gives no clear total or cannot deliver the items together, the cart says so and cannot be ordered.

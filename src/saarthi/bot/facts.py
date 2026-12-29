@@ -57,9 +57,12 @@ AMOUNTS_FROM_CODE = (
 HOW_TO_ORDER = (
     "- Order: only the buyer can tap Place order or Cancel under the cart, and then pays the shop."
 )
-HOW_TO_CANCEL = (
-    "- Close the open list without an order: only the buyer can tap Cancel under the cart."
+HOW_TO_CONFIRM = (
+    "- Finish the open list: only the buyer can tap Confirm order under the cart, at any time. "
+    "This closes the list, but nothing is ordered or paid, because ordering is switched off. The "
+    "button is only there if the shop tells the total, and has an item that waits for no answer."
 )
+HOW_TO_CANCEL = "- Drop the open list: only the buyer can tap Cancel under the cart."
 HOW_TO = Section(
     Line("What people can do. Saarthi cannot do these things for them in an answer:"),
     [
@@ -120,7 +123,8 @@ CANNOT_FOR_COOK = Section(
 )
 TEST_MODE = (
     "Test mode: ordering is switched off, so nobody can order with Saarthi now. It only fills a "
-    "real {shop} cart and shows the real total. There is no button Place order."
+    "real {shop} cart and shows the real total. There is no button Place order. The buyer can tap "
+    "Confirm order, which only closes the list."
 )
 STOP_ONLY = (
     "was not paid. The buyer can tap Stop, but not Try again, because ordering is switched off"
@@ -172,8 +176,8 @@ async def collect_facts(
         *await _describe_goods(session, household),
         Section(Line("Regular items:"), _lines([describe_staple(one, _write) for one in staples])),
     ]
-    buttons = Line(HOW_TO_ORDER if shop.can_order else HOW_TO_CANCEL)
-    how_to = Section(HOW_TO.heading, [buttons, *HOW_TO.lines])
+    buttons = [HOW_TO_ORDER] if shop.can_order else [HOW_TO_CONFIRM, HOW_TO_CANCEL]
+    how_to = Section(HOW_TO.heading, [*_lines(buttons), *HOW_TO.lines])
     text = _join([*map(_shorten, sections), how_to, CANNOT])
     money = [one for one in for_people if one in balances or RUPEE in one.plain]
     return Facts(text, [_shorten(section) for section in money])

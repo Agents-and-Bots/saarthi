@@ -12,7 +12,7 @@ from telegram.ext import ContextTypes
 
 from saarthi import orders
 from saarthi.bot.access import Refused, require
-from saarthi.bot.buttons import order_buttons, try_again_button
+from saarthi.bot.buttons import CONFIRM, order_buttons, try_again_button
 from saarthi.bot.drafts import Line
 from saarthi.bot.list_message import NOTHING_NEEDED
 from saarthi.bot.speaking import MAX_ITEMS_LENGTH, Speaker
@@ -26,6 +26,7 @@ from saarthi.bot.telegram_tools import (
 from saarthi.buyers import get_week, is_expired, open_account
 from saarthi.db.buyer_repository import BuyerRepository
 from saarthi.db.cart_repository import CartRepository
+from saarthi.db.cook_repository import CookRepository
 from saarthi.db.database import get_session_factory
 from saarthi.db.models import Cart, CartItem, CartStage, Household, Member, Order, OrderStage
 from saarthi.db.order_repository import AT_THE_SHOP, IN_PAYMENT, OrderRepository
@@ -48,6 +49,16 @@ NOTHING_FOUND = "The shop has none of these items, so there is nothing to order.
 FEES_UNKNOWN = "The shop did not tell its fees, so Saarthi cannot order this cart."
 CHANGED = "the price or the stock has changed, so nothing was ordered. Please look at the new cart."
 NOT_ORDERED = "I could not check the price again, so nothing was ordered."
+NO_TOTAL = "This cart has no total yet, so it cannot be confirmed."
+CONFIRMED = (
+    "{name} confirmed this list: {items}, {total}. "
+    "Ordering is switched off, so nothing was ordered or paid."
+)
+ORDERING_IS_ON = (
+    "Ordering is switched on now, so this button does not work any more, and nothing was ordered. "
+    "Please add or remove an item. Then the new cart has the button Place order."
+)
+NOT_CONFIRMED = "These items were not on the confirmed list. I kept them on a new list."
 LEFT_OVER = "These items were not in the order. I kept them on a new list."
 ADDED = "Not everything was in the order. I added the rest to this list."
 APPROVE_FIRST = (
@@ -63,11 +74,11 @@ SIGN_IN_AGAIN = (
 )
 
 
-# --- Place order and Cancel ---
+# --- Place order, Confirm order and Cancel ---
 
 
 async def cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle Place order and Cancel under the open cart."""
+    """Handle Place order, Confirm order and Cancel under the open cart."""
     choice = context.match.group(1)
     cart_id, version = int(context.match.group(2)), int(context.match.group(3))
     speaker = Speaker(update.effective_chat, context)
@@ -75,6 +86,9 @@ async def cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         household = await _find_flat(session, update)
         # Saved even if the tap is refused, so a cart that is too old stays closed.
         await CartRepository(session).find_open_cart(household.id)
+    if choice == CONFIRM:
+        await _confirm(update, speaker, household, cart_id, version)
+        return
     async with get_session_factory().begin() as session:
         cart = await session.get(Cart, cart_id)
         buyer = _check_tap(cart, household, version, update.effective_user.id)
@@ -100,6 +114,35 @@ async def cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await _place(speaker, household, cart_id, version, buyer)
     else:
         await tell_about_closed_lists(speaker, household.id)
+
+
+async def _confirm(
+    update: Update, speaker: Speaker, household: Household, cart_id: int, version: int
+) -> None:
+    """Close the list with the buyer's yes, while ordering is switched off. Nothing is ordered."""
+    async with get_session_factory().begin() as session:
+        cart = await session.get(Cart, cart_id)
+        buyer = _check_tap(cart, household, version, update.effective_user.id)
+        if speaker.shop.can_order:
+            raise Refused(ORDERING_IS_ON)
+        if not any(item.packs for item in await CartRepository(session).list_items(cart)):
+            raise Refused(NOTHING_FOUND)
+        if cart.total_paise is None:
+            raise Refused(NO_TOTAL)
+        items, news = await orders.confirm_list(session, cart_id, version, buyer)
+        names = join_short(list(dict.fromkeys(i.name for i in items)), MAX_ITEMS_LENGTH)
+        total = format_rupees(cart.total_paise)
+        # Saved in the same step, so that the timer sends it if Telegram refuses it now.
+        CookRepository(session).tell_group(
+            household.id, CONFIRMED.format(name=buyer.name, items=names, total=total)
+        )
+    with continue_after_refusal():
+        await answer_tap(update.callback_query)
+    await speaker.close_cart_messages(cart_id)
+    await speaker.post_news(household.id)
+    if news:  # without new prices, so that no shop is asked
+        note = Line(NOT_CONFIRMED, button=try_again_button())
+        await speaker.post_without_prices(news.cart_id, note)
 
 
 async def empty_cart_tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

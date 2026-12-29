@@ -22,7 +22,9 @@ from tests.fake_telegram import AMAN, BELA, CHARU, DEV, DIDI, OTHER_BOT, FakeTel
 from tests.helpers import ask_for, buy_recently, item_states, listed, refuse_part, rows
 
 FOR_CHARU = {"ownership": "personal", "owner": "Charu", "owner_words": "for Charu"}
-QUESTION = "\n\nDoes anyone want to add something? This week's buyer: Aman"
+BUYER = " This week's buyer: Aman"
+ASK = "Does anyone want to add something? If not, the buyer can tap Place order now." + BUYER
+QUESTION = f"\n\n{ASK}"
 CART_BUTTONS = ["Place order", "Change buyer", "Cancel"]
 WARNING = "\n(Practice shop - not real prices)"
 
@@ -75,7 +77,8 @@ async def test_whole_cart_message(home: FakeTelegram) -> None:
         "Fees: none\n\n"
         "Not found:\n- jam\n\n"
         "Waiting for an answer:\n- coffee (Dev: common or personal?)\n\n"
-        "Checked:\n- bread was bought 3 days ago, but the cook checked and it is needed" + QUESTION
+        "Checked:\n- bread was bought 3 days ago, but the cook checked and it is needed\n\n"
+        "Not part of this order yet: coffee and jam.\n" + ASK
     )
     [tag] = message["entities"]
     assert tag["user"]["id"] == CHARU["id"]
@@ -132,8 +135,11 @@ async def test_discount_and_fees_are_shown(home: FakeTelegram) -> None:
 async def test_nothing_found_is_said(home: FakeTelegram) -> None:
     await ask_for(home, DIDI, "saffron")
     assert home.last_text == (
-        "Practice shop cart: nothing found" + WARNING + "\n\nNot found:\n- saffron" + QUESTION
+        "Practice shop cart: nothing found" + WARNING + "\n\nNot found:\n- saffron\n\n"
+        "Nothing on this list can be ordered yet.\n"
+        "I could not find saffron, please ask for it with another name." + BUYER
     )
+    assert home.last_labels == ["Change buyer", "Cancel"]
 
 
 async def test_too_little_stock_is_said_separately(home: FakeTelegram) -> None:

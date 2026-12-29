@@ -12,6 +12,9 @@
 split waits for a flatmate's approval, and until then no other cart can be ordered. A cancelled
 order loses its stock and its split in one step too.
 
+If ordering is switched off, the buyer can only confirm the list. See confirm_list(): it closes the
+cart, and never comes near an order.
+
 Each step is saved before the next one starts, and only one tap can win a step. The order is saved
 before the shop hears about it. So after a stop at any point, Saarthi looks for it at the shop: by
 our own reference, or by its time, total and items. It never sends the same order again.
@@ -148,6 +151,36 @@ async def cancel_cart(session: AsyncSession, cart_id: int, version: int, by: Mem
     return result.rowcount == 1
 
 
+async def confirm_list(
+    session: AsyncSession, cart_id: int, version: int, buyer: Member
+) -> tuple[list[CartItem], ListNews | None]:
+    """Close an open cart that the buyer agrees to, while ordering is switched off.
+
+    This orders nothing: it knows no shop, and saves no order, stock, split or savings. Return the
+    confirmed items, with the news about the list that got everything else.
+    """
+    result = await session.execute(
+        update(Cart)
+        .where(
+            Cart.id == cart_id,
+            Cart.stage == CartStage.OPEN,
+            Cart.version == version,
+            Cart.buyer_id == buyer.id,
+            Cart.total_paise.is_not(None),
+            Cart.is_posted,  # nobody can say yes to a cart that the group has not seen
+        )
+        # It stays posted, because the caller saves its own news for the group.
+        .values(stage=CartStage.CANCELLED, closed_by_id=buyer.id)
+    )
+    if result.rowcount != 1:
+        raise Refused(CART_CHANGED)
+    cart = await session.get(Cart, cart_id)
+    items = _to_order(await CartRepository(session).list_items(cart))
+    if not items:
+        raise Refused(CART_CHANGED)
+    return items, await _move_rest(session, cart, {(i.name, i.owner_member_id) for i in items})
+
+
 # --- 2. The price is checked again ---
 
 
@@ -241,7 +274,7 @@ async def create_order(
         for item, discount in zip(items, discounts, strict=True)
     ]
     session.add_all(copies)
-    return order, await _move_rest(session, cart, copies)
+    return order, await _move_rest(session, cart, _names_and_owners(copies))
 
 
 def _turn(item: CartItem, buyer_id: int) -> int:
@@ -271,24 +304,29 @@ def _copy(item: CartItem, order_id: int, discount: int, people: int) -> OrderIte
     )
 
 
+def _names_and_owners(items: list[OrderItem]) -> set[tuple[str, int | None]]:
+    return {(item.name, item.listed_owner_id) for item in items}
+
+
 async def _move_rest(
-    session: AsyncSession, cart: Cart, ordered: list[OrderItem]
+    session: AsyncSession, cart: Cart, done: set[tuple[str, int | None]]
 ) -> ListNews | None:
-    """Move everything that was not ordered to the open list, or to a new one.
+    """Move everything that was not ordered or confirmed to the open list, or to a new one.
+
+    What is done is known by its name and the owner on the list.
 
     An open question must still find its request, so the request moves too. The ordered items of
     the same message then get a copy of it.
     """
     await session.flush()
     carts = CartRepository(session)
-    keys = {(copy.name, copy.listed_owner_id) for copy in ordered}
     items = await carts.list_items(cart)
     rest = [
         item
         for item in items
         if is_on_list(item)
         and not item.is_fee_filler
-        and not (item.ownership != Ownership.UNKNOWN and (item.name, item.owner_member_id) in keys)
+        and not (item.ownership != Ownership.UNKNOWN and (item.name, item.owner_member_id) in done)
     ]
     if not rest:
         return None
@@ -610,7 +648,7 @@ async def _finish_ordered_cart(session: AsyncSession, order: Order) -> ListNews 
     repo = OrderRepository(session)
     bought += [one for one in tries if one.is_paid_otherwise]
     items = [item for one in bought for item in await repo.list_items(one.id)]
-    return await _move_rest(session, cart, items)
+    return await _move_rest(session, cart, _names_and_owners(items))
 
 
 async def ask_if_still_needed(session: AsyncSession, household_id: int) -> ListNews | None:
