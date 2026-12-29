@@ -198,8 +198,11 @@ Normal chat in the group gets no answer. But when someone **tags Saarthi** (`@` 
 
 ### How the agent remembers
 
-- After every message, the items, the open questions and the answers are saved in Saarthi's own database. This is the only record.
-- For each new message, the agent gets a fresh summary from the database: who lives in the flat, what is on the list and which questions are open. It does not keep old chat messages.
+- After every message, the items, the open questions and the answers are saved in Saarthi's own database.
+- **Bounded active-conversation memory (`ConversationTurn`):** Saarthi retains recent active conversation turns in the database, capped per turn and per conversation, so multi-turn follow-ups (such as naming items in one message and confirming *"yeah please order this for me"* in the next) work naturally without repeating the whole list.
+- **Strict isolation and hygiene:** Group chat turns and private cook turns are strictly separated (and purged when a cook is replaced). Slash commands, login URLs/tokens, payment links, forwarded messages, and messages from unjoined users are never stored.
+- **Automatic purge:** Active conversation turns are automatically deleted when the order is confirmed/placed, when the cart is cancelled or emptied, or when the conversation/cart expires (24 hours).
+- For each new message, the agent receives both a fresh database summary (who lives in the flat, what is on the list, and which questions are open) and the bounded active turns for that chat scope. Amount and ownership quote checks run only against human turns (and same-sender turns for personal ownership).
 - Waiting is safe. While Saarthi waits for an answer, nothing is running. If Saarthi restarts, it continues from what is saved.
 - A message is saved completely or not at all. If something fails halfway, nothing changes.
 - Each request has a limit on how many tools it can use, so the agent cannot run forever.
@@ -573,7 +576,7 @@ People write in any language, but **the database stores groceries only in Englis
 - Sarvam translates the name. **Code checks it** before saving: only English letters, numbers and simple signs are allowed. If the name is not usable, Sarvam is asked once more. After that, Saarthi asks the person to use another word. It never saves the name in another script.
 - **One name field.** The database does not keep a second name or a translation.
 - **Standard pack sizes in the stock:** a number of packs, and the size of one pack in `g`, `ml` or `piece`. *"1 kg"* and *"1000 gm"* are both `1000 g`. If the shop's text is not clear, the size is one `pack`.
-- **Messages are not saved**, only the items from them.
+- **Bounded active turns only:** recent active conversation turns (`ConversationTurn`) are kept temporarily (capped per turn and per conversation, strictly isolated between group and cook chats) and automatically purged when the order is confirmed/placed, cancelled, or expires (24h).
 - Fixed values, such as `in_stock`, are always the same English words.
 
 Saarthi still answers each person in their own language. The words are translated when it writes the message. Names of people stay as they are written in Telegram, and product names stay as the shop writes them.
@@ -616,7 +619,7 @@ Saarthi still answers each person in their own language. The words are translate
 5. **A login link belongs to one person.** Everyone in the group can see the link, so it expires quickly and works once. The flatmate it was made for must confirm the connected account before Saarthi uses it.
 6. **Saarthi never holds money.** The buyer pays the shop, and flatmates pay each other directly.
 7. **Everything about shared money is visible.** Each order's split and each settlement is posted in the group, with the name of the flatmate who approved or corrected a split.
-8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. When somebody tags Saarthi, it also sends the facts about the flat that are needed for the answer, such as names, the list and who owes what. It says so when it joins the group and when a cook opens the private chat. Forwarded messages and messages from people who have not joined are not sent. Messages are not saved, only the grocery items from them.
+8. **Messages go to Sarvam AI.** Saarthi sends text and voice notes from flatmates and the cook to Sarvam to find grocery requests. When somebody tags Saarthi, it also sends the facts about the flat that are needed for the answer, such as names, the list and who owes what. It says so when it joins the group and when a cook opens the private chat. Forwarded messages and messages from people who have not joined are not sent. Active conversation turns are retained only in bounded form (`ConversationTurn`, capped per turn and per conversation, strictly separated between group and private cook chats, never storing commands, tokens, or payment links) and are automatically purged when the order is confirmed/placed, cancelled, or expires (24h).
 9. **Outside text is not trusted.** Product names, shop replies and chat messages can never change permissions or rules.
 
 ---
