@@ -67,7 +67,7 @@ The bread is marked `not_said`, so code makes sure Saarthi asks whether it is co
 
 - **Amounts:** if a message gives no amount, code chooses the pack size for the flat. The agent must not guess.
 - **Speed:** Sarvam-105B can "think" before it answers. In our trials, this took up to 18 seconds and sometimes cut off the answer. We turn it off, and an answer now takes about half a second.
-- **Cut-off answers:** if an answer is incomplete, Saarthi treats it as an error and says so. It never ignores a request silently.
+- **Cut-off answers:** if an answer is incomplete, Saarthi treats it as an error and says so. In normal group chat it says this only once, until it can read a message again. Otherwise an error would follow every message there. The cook, and anyone who tags Saarthi, always hear it.
 - **If Sarvam does not answer:** Saarthi says so in the group and asks the person to try again. Nothing is ordered.
 
 ---

@@ -195,7 +195,7 @@ async def _read(
     except Exception:  # nothing was saved
         await _say_sarvam_failed(update, context, sender, UnusableAnswer())
         raise  # so that it is logged
-    context.chat_data["sarvam_is_down"] = False
+    context.chat_data.pop("told_failures", None)
     await speaker.post_update(result.update, person)
     if result.reply and isinstance(person, Cook) and names_money(result.reply):
         await speaker.say(person, NO_MONEY_HERE)
@@ -269,15 +269,16 @@ async def _say_sarvam_failed(
 ) -> None:
     """Tell the chat that a message was not read.
 
-    An outage is only announced once until Sarvam works again, so that Saarthi does not answer
-    every normal message with an error. But the cook, and who tagged Saarthi, always hear it.
+    Each problem is only announced once until a message is read again, so that Saarthi does not
+    answer every normal message with an error. But the cook, and who tagged Saarthi, always hear it.
     """
     speaker, person, is_down = sender.speaker, sender.person, not isinstance(error, UnusableAnswer)
-    was_down = context.chat_data.get("sarvam_is_down", False)
-    context.chat_data["sarvam_is_down"] = is_down
     text = SARVAM_IS_DOWN if is_down else unusable_text
+    told: set[str] = context.chat_data.setdefault("told_failures", set())
+    was_told = text in told
+    told.add(text)
     if not sender.must_answer:
-        if not (is_down and was_down):
+        if not was_told:
             await update.message.reply_text(text)
         return
     if isinstance(person, Cook) and not is_down:
