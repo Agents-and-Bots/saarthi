@@ -100,7 +100,8 @@ class Item(BaseModel):
         description='flatmate name, only if personal. For "for me", the sender\'s name'
     )
     owner_words: str | None = Field(
-        description="words copied exactly from the message that say who it is for, or null"
+        description="words copied exactly from the message that say who it is for. Needed for "
+        "common and personal, for each item that they are about. null only for not_said"
     )
 
 

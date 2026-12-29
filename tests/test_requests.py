@@ -218,6 +218,21 @@ NO_WORDS = {"ownership": "common"}
         # The words are often copied for one item only.
         ("milk and eggs for everyone", [("milk", FOR_ALL), ("eggs", NO_WORDS)], ["common"] * 2),
         ("eggs and milk for everyone", [("eggs", NO_WORDS), ("milk", FOR_ALL)], ["common"] * 2),
+        (
+            "milk, eggs and put it in common, one dettol handwash",
+            [
+                ("milk", {"ownership": "common", "owner_words": "put it in common"}),
+                ("eggs", NO_WORDS),
+                ("dettol handwash", {}),
+            ],
+            ["common", "common", "unknown"],
+        ),
+        # Here "common" is only a part of the item's name.
+        (
+            "add common salt",
+            [("common salt", {"ownership": "common", "owner_words": "common"})],
+            ["unknown"],
+        ),
         # Without any real words about it, the model only guesses.
         ("milk and eggs", [("milk", NO_WORDS), ("eggs", NO_WORDS)], ["unknown"] * 2),
         ("milk and eggs", [("milk", FOR_ALL), ("eggs", NO_WORDS)], ["unknown"] * 2),
@@ -267,6 +282,14 @@ async def test_common_counts_for_the_other_items_of_the_call(
     await home.write(DEV, message)
     saved = [i for i in await rows(CartItem) if not i.is_fee_filler]
     assert [i.owner.name if i.owner else i.ownership for i in saved] == whose
+
+
+async def test_model_is_told_to_quote_who_an_item_is_for(home: FakeTelegram) -> None:
+    """The real model left the words out for "put it in common", so nothing was common."""
+    await _add_with_words(home, DEV, "milk", item("milk"))
+    [tool] = [t for t in home.sarvam.model.options["tools"] if t["function"]["name"] == "add_items"]
+    fields = tool["function"]["parameters"]["properties"]["items"]["items"]["properties"]
+    assert "Needed for common and personal" in fields["owner_words"]["description"]
 
 
 async def test_cook_who_names_a_flatmate_is_asked_also_next_to_common_items(
